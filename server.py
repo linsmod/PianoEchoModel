@@ -160,6 +160,8 @@ class Handler(BaseHTTPRequestHandler):
                         "dirs": vst_search_dirs()})
         elif path == "/api/state":
             self._json(engine.snapshot())
+        elif path == "/api/record/state":
+            self._json(engine.recorder_state())
         elif path == "/api/stream":
             self._sse(sess)
         else:
@@ -243,6 +245,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(store.note_off(sess.sid, note, channel))
         elif path == "/api/notes/off":
             self._json(engine.all_notes_off(int(body.get("channel", 0))))
+        elif path == "/api/record/start":
+            # 监听输入 RMS 超阈值自动录制训练数据（见 recorder.SessionRecorder）
+            self._json(engine.rec_start(
+                float(body.get("threshold", 0.02)),
+                float(body.get("seconds", 5.0)),
+                body.get("out_dir") or None))
+        elif path == "/api/record/stop":
+            self._json(engine.rec_stop())
+        elif path == "/api/record/state":
+            self._json(engine.recorder_state())
         elif path == "/api/midi/open":
             # MIDI 设备绑定到会话+槽位（0/1 两路）：会话结束（关闭/超时）时随会话释放
             self._json(store.midi_open(sess.sid, int(body.get("index", -1)),

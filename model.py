@@ -1,0 +1,130 @@
+# -*- coding: utf-8 -*-
+"""
+model.py -- PianoSoundLLM 补全模型（PianoSoundLLM.md §3.2 + §3.3 + §5A + §10）
+
+阶段 A：纯 MIDI 掩码补全（无音频）。
+  frame_emb_t = NoteEmb(note) + OnsetEmb(onset) + VelEmb(vel) + PedalEmb(pedal) + PosEmb(t)
+  其中各子流先线性投影到 d，被掩码的子流位置换成本流的 [MASK] 向量。
+  主干：decoder-only Transformer（causal），规约成「自回归去噪」语义，与 §6 推理对齐。
+  输出 4 个并行头（§3.2）：
+    note     [B,T,88]   sigmoid      （每键是否按下）
+    onset    [B,T,88]   sigmoid      （该帧新按下）
+    velocity [B,T,88,32] softmax     （仅 onset 处算损失）
+    pedal    [B,T,3]    sigmoid      （sustain/sostenuto/soft）
+
+阶段 B 预留：audio_dim>0 时把音频连续向量投影到 d 并加到 frame_emb（§4.3 拼接融合），
+            并保留 audio_dropout 接口（训练时随机置零防忽略）。
+"""
+import torch
+import torch.nn as nn
+
+
+class PianoSoundLLM(nn.Module):
+    def __init__(self, d=768, n_heads=12, n_layers=12, max_len=4096,
+                 n_notes=88, n_vel=32, n_pedal=3, dropout=0.1,
+                 causal=True, audio_dim=0):
+        super().__init__()
+        self.d = d
+        self.n_notes = n_notes
+        self.n_vel = n_vel
+        self.n_pedal = n_pedal
+        self.causal = causal
+
+        # 各子流线性投影到 d（§3.2 「线性投影到 d」选项）
+        self.note_proj = nn.Linear(n_notes, d)
+        self.onset_proj = nn.Linear(n_notes, d)
+        self.vel_proj = nn.Linear(n_notes, d)
+        self.pedal_proj = nn.Linear(n_pedal, d)
+
+        # 每子流在「输入空间」的 [MASK] 向量：被掩位置先把对应键/踏板替成它，再投影到 d
+        self.mask_note_in = nn.Parameter(torch.zeros(n_notes))
+        self.mask_onset_in = nn.Parameter(torch.zeros(n_notes))
+        self.mask_vel_in = nn.Parameter(torch.zeros(n_notes))
+        self.mask_pedal_in = nn.Parameter(torch.zeros(n_pedal))
+
+        # 绝对位置嵌入
+        self.pos_emb = nn.Parameter(torch.zeros(max_len, d))
+
+        # 可选音频融合（阶段 B）
+        self.audio_dim = audio_dim
+        if audio_dim and audio_dim > 0:
+            self.audio_proj = nn.Linear(audio_dim, d)
+        else:
+            self.audio_proj = None
+
+        # decoder-only Transformer（用 Encoder 实现 causal 自注意力）
+        layer = nn.TransformerEncoderLayer(
+            d_model=d, nhead=n_heads, dim_feedforward=4 * d,
+            dropout=dropout, batch_first=True, activation="gelu")
+        self.transformer = nn.TransformerEncoder(layer, num_layers=n_layers)
+
+        # 4 个并行输出头
+        self.note_head = nn.Linear(d, n_notes)
+        self.onset_head = nn.Linear(d, n_notes)
+        self.vel_head = nn.Linear(d, n_notes * n_vel)
+        self.pedal_head = nn.Linear(d, n_pedal)
+
+        self._init_weights()
+
+    def _init_weights(self):
+        for p in (self.mask_note_in, self.mask_onset_in,
+                  self.mask_vel_in, self.mask_pedal_in):
+            nn.init.normal_(p, std=0.02)
+        nn.init.normal_(self.pos_emb, std=0.02)
+
+    def _embed(self, note, onset, velocity, pedal, masks, audio):
+        # note/onset/velocity: [B,T,n_notes]; pedal: [B,T,n_pedal]
+        # 掩码在投影前作用到输入空间：被掩键/踏板 -> 该子流的 [MASK] 向量
+        if masks is not None:
+            note = torch.where(masks["note"], self.mask_note_in, note)
+            onset = torch.where(masks["onset"], self.mask_onset_in, onset)
+            velocity = torch.where(masks["vel"], self.mask_vel_in, velocity)
+            pedal = torch.where(masks["pedal"], self.mask_pedal_in, pedal)
+
+        e_note = self.note_proj(note)
+        e_onset = self.onset_proj(onset)
+        e_vel = self.vel_proj(velocity)
+        e_pedal = self.pedal_proj(pedal)
+
+        T = note.shape[1]
+        x = e_note + e_onset + e_vel + e_pedal + self.pos_emb[:T]
+        if audio is not None and self.audio_proj is not None:
+            x = x + self.audio_proj(audio)
+        return x
+
+    def forward(self, note, onset, velocity, pedal, masks=None, audio=None):
+        x = self._embed(note, onset, velocity, pedal, masks, audio)
+        T = x.shape[1]
+        src_mask = None
+        if self.causal and T > 1:
+            src_mask = nn.Transformer.generate_square_subsequent_mask(
+                T, device=x.device)
+        h = self.transformer(x, mask=src_mask)   # [B,T,d]
+
+        note_logits = self.note_head(h)                       # [B,T,88]
+        onset_logits = self.onset_head(h)                     # [B,T,88]
+        vel_logits = self.vel_head(h).view(-1, T, self.n_notes,
+                                           self.n_vel)        # [B,T,88,32]
+        pedal_logits = self.pedal_head(h)                     # [B,T,3]
+        return {
+            "note": note_logits,
+            "onset": onset_logits,
+            "velocity": vel_logits,
+            "pedal": pedal_logits,
+        }
+
+    @torch.no_grad()
+    def num_params(self):
+        return sum(p.numel() for p in self.parameters())
+
+
+def build_model(preset="base", **overrides):
+    """preset: base(~100M) / mid(~5M，小数据基线) / small(冒烟用)。"""
+    cfgs = {
+        "base": dict(d=768, n_heads=12, n_layers=12),
+        "mid": dict(d=256, n_heads=8, n_layers=4),
+        "small": dict(d=128, n_heads=4, n_layers=2),
+    }
+    cfg = dict(cfgs[preset])
+    cfg.update(overrides)
+    return PianoSoundLLM(**cfg)

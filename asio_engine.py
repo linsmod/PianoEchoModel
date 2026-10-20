@@ -32,6 +32,7 @@ import numpy as np
 
 from vst_host import VSTPlugin
 from midi_input import MidiInput, enumerate_midi_devices
+from recorder import SessionRecorder
 
 try:
     import winreg
@@ -676,7 +677,7 @@ def audio_stats(x):
 _STATUS_CMDS = frozenset((
     "open", "close", "start", "stop",
     "vstload", "vstunload", "midiopen", "midiclose",
-    "panel", "tone",
+    "panel", "tone", "recstart", "recstop",
 ))
 
 
@@ -807,6 +808,8 @@ class AsioEngine(object):
         self._last_audio_error = ""
         # 现场取证：/api/probe 期间，把“插件渲染出来的”和“最终写进驱动的”各录一份
         self._probe = None
+        # 训练数据采集器（二阶段数据合成入口，前置版）：监听输入 RMS 触发录制
+        self.recorder = None
 
         # VST 插件：在音频回调（bufferSwitch）内处理，替代测试音/静音
         self.vst = None
@@ -1045,6 +1048,22 @@ class AsioEngine(object):
         return self._post("probe", {"seconds": float(seconds)},
                           timeout=float(seconds) + 15.0)
 
+    # ---------------- 训练数据采集（二阶段数据合成入口） ----------------
+    def rec_start(self, threshold=0.02, seconds=5.0, out_dir=None):
+        """监听输入 RMS，超过阈值自动录 N 秒；同时落 out.wav / out_with_env.wav /
+        events.jsonl（见 recorder.SessionRecorder 与 _do_recstart）。"""
+        return self._post("recstart", {"threshold": float(threshold),
+                                       "seconds": float(seconds),
+                                       "out_dir": out_dir})
+
+    def rec_stop(self):
+        return self._post("recstop", {})
+
+    def recorder_state(self):
+        if self.recorder is None:
+            return {"armed": False, "state": "off"}
+        return self.recorder.state_info()
+
     # ---------------- VST / 钢琴 ----------------
     # 说明：vst_load / vst_unload 走引擎命令队列（与 ASIO open/start 同线程串行）。
     # 曾改为“在 HTTP 线程直接加载”以与 ASIO 连接并行，实测会与时序竞争导致
@@ -1243,6 +1262,7 @@ class AsioEngine(object):
             "active_notes": self.active_notes(),
             "midi_queue": self.midi_queue_info(),
             "audio": self.audio_info(),
+            "recorder": self.recorder_state(),
         }
 
     def audio_info(self):
@@ -1316,6 +1336,7 @@ class AsioEngine(object):
             "capture_inputs": self.capture_inputs,
             "active_notes": self.active_notes(),
             "audio": self.audio_info(),
+            "recorder": self.recorder_state(),
         }
 
     def push_status(self):
@@ -2110,6 +2131,29 @@ class AsioEngine(object):
 
         return self._ui_call(run)
 
+    # ---------------- 训练数据采集命令 ----------------
+    def _do_recstart(self, args):
+        if self.state != "running":
+            return {"ok": False, "error": "音频流未启动，请先 /api/start"}
+        out_dir = args.get("out_dir") or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "recordings")
+        os.makedirs(out_dir, exist_ok=True)
+        self.recorder = SessionRecorder(
+            out_dir,
+            threshold=float(args.get("threshold", 0.02)),
+            seconds=float(args.get("seconds", 5.0)),
+        )
+        self.recorder.arm()
+        return {"ok": True, "out_dir": out_dir,
+                "threshold": self.recorder.threshold,
+                "seconds": self.recorder.seconds,
+                "note": "监听输入 RMS，超阈值自动录 %ds" % self.recorder.seconds}
+
+    def _do_recstop(self, args):
+        if self.recorder is not None:
+            self.recorder.disarm()
+        return {"ok": True, "captured": self.recorder._count if self.recorder else 0}
+
     # ---------------- MIDI 输入命令 ----------------
     def _do_midiopen(self, args):
         with self._midi_lock:
@@ -2200,6 +2244,13 @@ class AsioEngine(object):
                 # CC / 弯音 / 程序变更等原样转发（延音踏板、音色选择都能用）
                 if ready:
                     v.send_midi(b0, b1, b2)
+        # 训练数据采集：把 MIDI 事件也收录进录制窗口（与音频同一时钟对齐）
+        rec = self.recorder
+        if rec is not None:
+            try:
+                rec.on_midi(b0, b1, b2)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ---------------- bufferSwitch 回调（驱动线程） ----------------
     def _audio_tick(self, index, pos=None):
@@ -2275,6 +2326,13 @@ class AsioEngine(object):
 
         # 输出：VST 优先，其次测试音，最后静音
         probe = self._probe
+        # 训练数据采集：监听输入 RMS 触发、整块收录（VST 输出 + 麦克风输入）
+        rec = self.recorder
+        if rec is not None:
+            try:
+                rec.on_block(in_floats, vst_outs, rms, sr, n, time.monotonic())
+            except Exception:  # noqa: BLE001  回调里绝不能抛
+                pass
         if probe is not None and vst_outs is not None and len(vst_outs) >= 2:
             try:
                 probe["vst_l"].append(np.array(vst_outs[0][:n], dtype=np.float32, copy=True))

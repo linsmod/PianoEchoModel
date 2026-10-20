@@ -1,0 +1,302 @@
+H:\Python\Python310\lib\site-packages\pretty_midi\instrument.py:11: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+H:\Python\Python310\lib\site-packages\pretty_midi\instrument.py:11: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+H:\Python\Python310\lib\site-packages\pretty_midi\instrument.py:11: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+H:\Python\Python310\lib\site-packages\pretty_midi\instrument.py:11: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+H:\Python\Python310\lib\site-packages\pretty_midi\instrument.py:11: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+H:\Python\Python310\lib\site-packages\pretty_midi\instrument.py:11: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+H:\Python\Python310\lib\site-packages\pretty_midi\instrument.py:11: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+H:\Python\Python310\lib\site-packages\pretty_midi\instrument.py:11: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+H:\Python\Python310\lib\site-packages\pretty_midi\instrument.py:11: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+H:\Python\Python310\lib\site-packages\pretty_midi\instrument.py:11: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+H:\Python\Python310\lib\site-packages\pretty_midi\instrument.py:11: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+Process SpawnPoolWorker-6:
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 131, in worker
+    put((job, i, result))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 314, in _bootstrap
+    self.run()
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 136, in worker
+    put((job, i, (False, wrapped)))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+Process SpawnPoolWorker-1:
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 131, in worker
+    put((job, i, result))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 314, in _bootstrap
+    self.run()
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 136, in worker
+    put((job, i, (False, wrapped)))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+Process SpawnPoolWorker-5:
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 131, in worker
+    put((job, i, result))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 314, in _bootstrap
+    self.run()
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 136, in worker
+    put((job, i, (False, wrapped)))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+Process SpawnPoolWorker-9:
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 131, in worker
+    put((job, i, result))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 314, in _bootstrap
+    self.run()
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 136, in worker
+    put((job, i, (False, wrapped)))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+Process SpawnPoolWorker-4:
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 131, in worker
+    put((job, i, result))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 314, in _bootstrap
+    self.run()
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 136, in worker
+    put((job, i, (False, wrapped)))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+Process SpawnPoolWorker-10:
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 131, in worker
+    put((job, i, result))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 314, in _bootstrap
+    self.run()
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 136, in worker
+    put((job, i, (False, wrapped)))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+Process SpawnPoolWorker-8:
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 131, in worker
+    put((job, i, result))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 314, in _bootstrap
+    self.run()
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 136, in worker
+    put((job, i, (False, wrapped)))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+Process SpawnPoolWorker-2:
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 131, in worker
+    put((job, i, result))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 314, in _bootstrap
+    self.run()
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 136, in worker
+    put((job, i, (False, wrapped)))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+Process SpawnPoolWorker-7:
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 131, in worker
+    put((job, i, result))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 314, in _bootstrap
+    self.run()
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 136, in worker
+    put((job, i, (False, wrapped)))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+Process SpawnPoolWorker-3:
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 131, in worker
+    put((job, i, result))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 314, in _bootstrap
+    self.run()
+  File "H:\Python\Python310\lib\multiprocessing\process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "H:\Python\Python310\lib\multiprocessing\pool.py", line 136, in worker
+    put((job, i, (False, wrapped)))
+  File "H:\Python\Python310\lib\multiprocessing\queues.py", line 374, in put
+    self._writer.send_bytes(obj)
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 205, in send_bytes
+    self._send_bytes(m[offset:offset + size])
+  File "H:\Python\Python310\lib\multiprocessing\connection.py", line 285, in _send_bytes
+    ov, err = _winapi.WriteFile(self._handle, buf, overlapped=True)
+BrokenPipeError: [WinError 232] 管道正在被关闭。
