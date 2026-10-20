@@ -1,0 +1,349 @@
+# -*- coding: utf-8 -*-
+"""
+server.py -- ASIO -> SSE 服务器（仅 Python 标准库 + numpy）
+
+用法：
+    pip install -r requirements.txt      # 只需 numpy
+    python server.py [端口]              # 默认 8080，建议用 32 位 Python
+
+接口：
+    GET  /                前端页面
+    GET  /api/devices     枚举 ASIO 设备
+    GET  /api/state       当前状态快照
+    GET  /api/stream      SSE：每个 bufferSwitch 推送一帧 RMS/Peak 电平
+    GET  /api/session     当前会话信息 + 全部会话
+    POST /api/session/keepalive  手动续期
+    POST /api/session/close      结束会话并回收其全部资源（页面关闭时用 sendBeacon）
+    POST /api/open        {"index": 0}
+    POST /api/start       创建缓冲并开始采集
+    POST /api/stop        停止并释放缓冲
+    POST /api/close       关闭驱动
+    POST /api/panel       打开驱动控制面板
+    POST /api/tone        {"enable": true}  输出 440Hz 测试音
+
+会话模型：
+    cookie `asio_sid` 标识会话；会话持有 SSE 队列与音符记账。
+    还有 SSE 连接或还在请求就续期；断线后 TTL 内重连复用同一会话；
+    会话结束（显式关闭 / TTL 到期 / 服务退出）时释放该会话全部资源，
+    最后一个会话消失才关闭 ASIO 设备、卸载 VST。
+"""
+
+import json
+import os
+import queue
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from asio_engine import AsioEngine, enumerate_drivers
+from midi_input import enumerate_midi_devices
+from sessions import SessionStore, CLOSE_SENTINEL
+from vst_host import enumerate_vst_plugins, vst_search_dirs
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+
+COOKIE_NAME = "asio_sid"
+# 会话保持时长：页面关掉/断网后 TTL 内重连复用同一会话，超时才回收全部资源
+# （临时调成 10s 便于观察回收；要恢复改回 60，或用环境变量 ASIO_SESSION_TTL 覆盖）
+SESSION_TTL = float(os.environ.get("ASIO_SESSION_TTL", "10"))
+
+engine = AsioEngine()
+engine.start()
+store = SessionStore(engine, ttl=SESSION_TTL)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "AsioSse/1.0"
+    _pending_cookie = None
+
+    # ---------- 会话 ----------
+    def _cookies(self):
+        out = {}
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k:
+                out[k] = v
+        return out
+
+    def _ensure_session(self):
+        """取（或新建）会话；新会话会下发 cookie。"""
+        sid = self._cookies().get(COOKIE_NAME)
+        sess, created = store.get_or_create(sid)
+        if created or sess.sid != sid:
+            self._pending_cookie = (
+                "%s=%s; Path=/; Max-Age=86400; SameSite=Lax" % (COOKIE_NAME, sess.sid))
+        return sess
+
+    def _flush_cookie(self):
+        if self._pending_cookie:
+            self.send_header("Set-Cookie", self._pending_cookie)
+            self._pending_cookie = None
+
+    @staticmethod
+    def _wants_session(path):
+        if path in ("/", "/index.html", "/piano", "/piano.html"):
+            return True
+        return path.startswith("/api/")
+
+    # ---------- 工具 ----------
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self._flush_cookie()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_body(self):
+        try:
+            n = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            n = 0
+        raw = self.rfile.read(n) if n > 0 else b""
+        if not raw:
+            return {}          # 无体：等价于 {}（/api/midi/close 这类不需要参数）
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            # 坏 JSON 不能当成 {}：以前静默吞掉，请求会被当成“参数全默认”执行
+            sys.stderr.write("[warn] 请求体不是合法 JSON: %r\n" % raw[:200])
+            return {}
+        return body if isinstance(body, dict) else {}
+
+    def _send_file(self, path, content_type):
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            self._json({"error": "not found"}, 404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        # 禁缓存：否则浏览器会用启发式缓存旧版 index.html，前端修复不生效
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        self._flush_cookie()
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, fmt, *args):
+        # HTTP 访问日志关闭：控制台只留会话回收原因（sessions.py）与真正的错误
+        pass
+
+    # ---------- GET ----------
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        sess = self._ensure_session() if self._wants_session(path) else None
+        if path in ("/", "/index.html", "/piano", "/piano.html"):
+            self._send_file(os.path.join(STATIC_DIR, "piano.html"), "text/html; charset=utf-8")
+        elif path == "/api/session":
+            info = sess.info() if sess else None
+            self._json({"ok": True, "sid": sess.sid if sess else None,
+                        "ttl": store.ttl, "session": info,
+                        "all": store.stats()})
+        elif path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif path == "/api/devices":
+            self._json({"devices": enumerate_drivers()})
+        elif path == "/api/midi/devices":
+            self._json({"devices": enumerate_midi_devices()})
+        elif path == "/api/vst":
+            self._json({"plugins": enumerate_vst_plugins(),
+                        "dirs": vst_search_dirs()})
+        elif path == "/api/state":
+            self._json(engine.snapshot())
+        elif path == "/api/stream":
+            self._sse(sess)
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    # ---------- POST ----------
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        body = self._read_body()
+        sid_in = self._cookies().get(COOKIE_NAME)
+        # close/keepalive 只作用于“已存在”的会话，不能因为 cookie 过期就新建会话
+        no_create = path in ("/api/session/close", "/api/session/keepalive")
+        if no_create:
+            sess = None
+        else:
+            sess = self._ensure_session() if self._wants_session(path) else None
+        if path == "/api/session/close":
+            # 页面关闭时 sendBeacon 打过来：立刻回收本会话全部资源
+            r = (store.close(sid_in, "beacon") if sid_in
+                 else {"ok": True, "closed": False, "reason": "no-cookie"})
+            self._json(r)
+        elif path == "/api/session/keepalive":
+            alive = store.touch(sid_in) if sid_in else False
+            self._json({"ok": True, "alive": alive, "ttl": store.ttl})
+        elif path == "/api/open":
+            self._json(engine.open(int(body.get("index", -1))))
+        elif path == "/api/close":
+            self._json(engine.close())
+        elif path == "/api/start":
+            # capture=false 时只创建输出缓冲（钢琴页：只发声，不采集输入）
+            self._json(engine.start_stream(bool(body.get("capture", True))))
+        elif path == "/api/stop":
+            self._json(engine.stop_stream())
+        elif path == "/api/panel":
+            self._json(engine.control_panel())
+        elif path == "/api/tone":
+            self._json(engine.set_test_tone(bool(body.get("enable"))))
+        elif path == "/api/probe":
+            # 现场取证：播放时录 2 秒，插件输出与驱动写出各存一份 WAV
+            self._json(engine.probe(float(body.get("seconds", 2.0))))
+        elif path == "/api/vst/load":
+            self._json(engine.vst_load(body.get("path", "")))
+        elif path == "/api/vst/unload":
+            self._json(engine.vst_unload())
+        elif path == "/api/vst/program":
+            self._json(engine.vst_set_program(int(body.get("index", 0))))
+        elif path == "/api/vst/param":
+            self._json(engine.vst_set_param(int(body.get("index", 0)),
+                                            float(body.get("value", 0.0))))
+        elif path == "/api/vst/editor":
+            # 打开/关闭插件界面：Kontakt 这类空宿主必须在这里加载音色库
+            self._json(engine.vst_editor())
+        elif path == "/api/vst/save":
+            # 手动保存音源配置（chunk）；平时在卸载/切换/退出时也会自动保存
+            self._json(engine.vst_save_state())
+        elif path == "/api/note":
+            # 弹奏：低延迟路径，不走 engine 命令队列；但按会话记账，
+            # 会话结束时由 SessionStore 补发 note_off，避免残音
+            # 参数必须显式给出：以前 note 默认 60、on 默认 True，
+            # 任何空体/坏体的请求都会凭空弹出一个 C4 并记进会话（最后变成残音）
+            try:
+                note = int(body["note"])
+                channel = int(body.get("channel", 0))
+            except (KeyError, TypeError, ValueError):
+                self._json({"ok": False, "error": "缺少或非法的 note"}, 400)
+                return
+            if not 0 <= note <= 127:
+                self._json({"ok": False, "error": "note 超出 0-127"}, 400)
+                return
+            if body.get("on", False):
+                self._json(store.note_on(sess.sid, note,
+                                         int(body.get("velocity", 100)), channel))
+            else:
+                self._json(store.note_off(sess.sid, note, channel))
+        elif path == "/api/notes/off":
+            self._json(engine.all_notes_off(int(body.get("channel", 0))))
+        elif path == "/api/midi/open":
+            # MIDI 设备绑定到会话+槽位（0/1 两路）：会话结束（关闭/超时）时随会话释放
+            self._json(store.midi_open(sess.sid, int(body.get("index", -1)),
+                                       body.get("slot", 0)))
+        elif path == "/api/midi/close":
+            # 不带 slot = 关闭本会话的全部两路；带 slot 只关那一路
+            self._json(store.midi_close(sess.sid, body.get("slot")))
+        else:
+            self._json({"error": "not found"}, 404)
+
+    # ---------- SSE ----------
+    def _sse(self, sess):
+        if sess is None:
+            self._json({"error": "会话已结束"}, 410)
+            return
+        q = store.attach_sse(sess.sid)
+        if q is None:                      # 会话正好被回收
+            self._json({"error": "会话已结束"}, 410)
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self._flush_cookie()
+        self.end_headers()
+
+        sid = sess.sid
+        try:
+            # 首帧告知会话标识，前端可显示/排障
+            self.wfile.write(("data: %s\n\n" % json.dumps(
+                {"session": sid, "ttl": store.ttl})).encode("utf-8"))
+            # 紧接着推一帧当前状态：连上即有,前端无需再轮询 /api/state
+            # （之后每次状态变更由引擎在命令执行完后 push_status 广播）
+            self.wfile.write(("data: %s\n\n" % json.dumps(
+                store.engine.status(), ensure_ascii=False)).encode("utf-8"))
+            self.wfile.write(b"retry: 1000\n\n")
+            self.wfile.flush()
+            last_touch = 0.0
+            while True:
+                try:
+                    frame = q.get(timeout=0.5)
+                except queue.Empty:
+                    # 心跳同时续期：SSE 连着就说明页面还活着。
+                    # 必须写成**数据帧**而不是注释行：注释不会进 onmessage，
+                    # 前端拿不到“流还活着”的证据（引擎空闲时没有电平帧，
+                    # 浏览器自己的 onerror 又要等 TCP 超时，可能几十秒才报）。
+                    # 间隔 0.5s 是为了让前端能在 1s 内判定“流死了”（见 piano.html 看门狗）。
+                    store.touch(sid)
+                    self.wfile.write(b'data: {"kind": "ping"}\n\n')
+                    self.wfile.flush()
+                    continue
+                if frame.get("__close__"):   # 会话被回收：主动收尾断开
+                    break
+                # 有帧流时 touch 只在空闲分支走不到：限流 1s 续一次，
+                # 否则引擎在跑时 last_seen 冻结，会话会被 TTL 误杀
+                now = time.time()
+                if now - last_touch > 1.0:
+                    store.touch(sid)
+                    last_touch = now
+                payload = json.dumps(frame, ensure_ascii=False)
+                self.wfile.write(("data: %s\n\n" % payload).encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            store.detach_sse(sid, q)
+            # SSE 结束后直接关闭连接，避免回到 keep-alive 读请求时踩到客户端中止
+            self.close_connection = True
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        # 浏览器刷新/关闭页面会中断 SSE keep-alive 连接，属正常现象，不刷 traceback
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def main():
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
+    srv = Server(("0.0.0.0", port), Handler)
+    store.start_sweeper()
+    print("ASIO SSE server listening on http://127.0.0.1:%d" % port)
+    print("会话保持 TTL=%ds（环境变量 ASIO_SESSION_TTL 可调）" % store.ttl)
+    print("提示：ASIO 驱动多为 32 位 COM 组件，若枚举正常但打不开设备，请改用 32 位 Python。")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nbye")
+        # 关闭服务：逐个回收会话（含补 note_off），最后释放引擎
+        for s in store.stats()["sessions"]:
+            store.close(s["sid"], "server-shutdown")
+        engine.close()
+        engine.stop_ui()      # 关插件界面并停掉 UI 线程
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()
