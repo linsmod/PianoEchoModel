@@ -56,6 +56,13 @@ class PianoInference(object):
         self.load_sec = 0.0
         self.n_infer = 0
         self.last_ms = None
+        self._loaded_sig = None      # 当前在用模型的 (mtime,size) 签名
+        self.ckpt_time = None        # 在用模型的 ckpt 文件时间戳（秒）
+        self.epoch = None            # 在用模型的训练 epoch（ckpt 里记录的）
+        self._reloading = False
+        self.compat = None           # 最近一次校验结果（ckpt 契约）
+        self._watch = None
+        self._watch_thread = None
 
     # ---------------- 状态 ----------------
     @property
@@ -65,11 +72,16 @@ class PianoInference(object):
     def status(self):
         return {"ready": self.ready, "starting": self.starting,
                 "error": self.error,
-                "ckpt": os.path.relpath(self._abs(self.ckpt), HERE)
+                "ckpt": os.path.relpath(self._abs(self.ckpt),
+                                        HERE).replace(os.sep, "/")
                 if self.ckpt else "",
                 "device": self.device or "", "rounds": self.rounds,
                 "n_infer": self.n_infer, "last_ms": self.last_ms,
-                "load_sec": round(self.load_sec, 1)}
+                "load_sec": round(self.load_sec, 1),
+                "ckpt_time": self.ckpt_time,
+                "epoch": self.epoch,
+                "compat": self.compat,
+                "watch": self.watch_status()}
 
     @staticmethod
     def _abs(p):
@@ -98,14 +110,12 @@ class PianoInference(object):
         finally:
             self.starting = False
 
-    def load(self):
-        """同步加载模型（幂等）。返回 self。"""
-        if self.ready:
-            return self
+    def _build(self):
+        """读盘 + 构造模型，**不改动 self 的在用状态**（热替换用）。"""
         t0 = time.time()
         try:
             import torch
-            from infer_stageB import denoise, frames_to_events, load_ckpt
+            from infer_stageB import denoise, frames_to_events
         except Exception as e:      # noqa: BLE001
             self.error = ("当前 Python 没有 torch（server 请用 H:\\Python\\Python310\\"
                           "python.exe 启动）: %s" % e)
@@ -115,26 +125,218 @@ class PianoInference(object):
         if not os.path.exists(ckpt_path):
             self.error = "ckpt 不存在: %s" % ckpt_path
             raise FileNotFoundError(self.error)
+        import json
         with open(stats_path, encoding="utf-8") as f:
-            import json
             st = json.load(f)
-        self._stats = {
+        stats = {
             "mel_mean": np.asarray(st["mel_in_mean"], np.float32),
             "mel_std": np.asarray(st["mel_in_std"], np.float32),
             "cqt_mean": np.asarray(st["cqt_in_mean"], np.float32),
             "cqt_std": np.asarray(st["cqt_in_std"], np.float32),
         }
+        # 先读契约再建模型：架构/阶段/统计口径对不上就不加载（保留旧模型）
+        from ckpt_meta import verify
+        ck_cpu = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        compat = verify(ck_cpu, stats_path=stats_path, expect_stage="B")
+        self.compat = compat
+        if not compat["ok"]:
+            raise RuntimeError("模型不兼容：\n  - " + "\n  - ".join(compat["errors"]))
         dev = self.device or ("cuda" if torch.cuda.is_available() else "cpu")
-        model, ck = load_ckpt(ckpt_path, dev)
+        from model import build_model
+        model = build_model(ck_cpu.get("preset", "mid"),
+                            **(ck_cpu.get("model_cfg") or {})).to(dev)
+        model.load_state_dict(ck_cpu["model"])
         model.eval()
-        self._torch, self.model, self.device = torch, model, dev
-        self._denoise, self._frames_to_events = denoise, frames_to_events
-        self.load_sec = time.time() - t0
-        self.loaded_at = time.time()
-        self.error = ""
-        print("[inference] 模型就绪 ep=%s device=%s %.1fs"
-              % (ck.get("epoch"), dev, self.load_sec), flush=True)
+        ep = ck_cpu.get("epoch")
+        del ck_cpu
+        return {"torch": torch, "model": model, "device": dev,
+                "denoise": denoise, "frames_to_events": frames_to_events,
+                "stats": stats, "sec": time.time() - t0, "epoch": ep}
+
+    def _swap(self, new):
+        """把新模型换上去（锁内）：正在跑的推理用旧模型跑完，之后的请求用新的。"""
+        old = self.model
+        with self._lock:
+            self._torch = new["torch"]
+            self.model = new["model"]
+            self.device = new["device"]
+            self._denoise = new["denoise"]
+            self._frames_to_events = new["frames_to_events"]
+            self._stats = new["stats"]
+            self.load_sec = new["sec"]
+            self.loaded_at = time.time()
+            self.error = ""
+            self._loaded_sig = self._file_sig()
+            self.epoch = new["epoch"]
+            try:
+                mt = self._loaded_sig[0]
+                self.ckpt_time = (mt[0] / 1e9) if mt else None
+            except Exception:       # noqa: BLE001
+                self.ckpt_time = None
+            if self._watch is not None:      # 任何加载都算一次，避免紧接着重建
+                self._watch["last_load"] = time.time()
+        if old is not None:
+            del old
+            try:
+                new["torch"].cuda.empty_cache()
+            except Exception:       # noqa: BLE001
+                pass
+            print("[inference] 模型已热替换 ep=%s device=%s %.1fs"
+                  % (new["epoch"], new["device"], new["sec"]), flush=True)
+        else:
+            print("[inference] 模型就绪 ep=%s device=%s %.1fs"
+                  % (new["epoch"], new["device"], new["sec"]), flush=True)
+
+    def load(self):
+        """同步加载模型（幂等）。返回 self。"""
+        if self.ready:
+            return self
+        self._swap(self._build())
         return self
+
+    # ---------------- 切换 ckpt（前端「选择模型」） ----------------
+    def set_ckpt(self, path):
+        """换一个 ckpt 文件（stats 不变），立刻后台重建并热替换。
+
+        切换前先在 CPU 上读契约校验：架构/阶段/归一化口径不合就直接拒绝，
+        **不改动当前在用的模型**（避免切到一个跑不起来的 pt）。
+        """
+        if not path:
+            return {"ok": False, "error": "空路径"}
+        p = self._abs(path)
+        if not os.path.exists(p):
+            return {"ok": False, "error": "ckpt 不存在: %s" % path}
+        if not os.path.isfile(p):
+            return {"ok": False, "error": "不是文件: %s" % path}
+        try:
+            import torch
+            from ckpt_meta import verify
+            ck = torch.load(p, map_location="cpu", weights_only=False)
+            v = verify(ck, stats_path=self._abs(self.stats), expect_stage="B")
+            del ck
+        except Exception as e:      # noqa: BLE001
+            return {"ok": False, "error": "读取失败: %s: %s" % (type(e).__name__, e)}
+        if not v["ok"]:
+            return {"ok": False, "compat": v,
+                    "error": "模型不兼容：\n  - " + "\n  - ".join(v["errors"])}
+        self.ckpt = os.path.relpath(p, HERE).replace(os.sep, "/")
+        self._loaded_sig = None
+        self.reload_async()
+        return {"ok": True, "ckpt": self.ckpt, "compat": v}
+
+    def reload_async(self):
+        """后台重建 + 热替换（同一时间只跑一个）。"""
+        if getattr(self, "_reloading", False):
+            return False
+        self._reloading = True
+
+        def run():
+            try:
+                with self._load_lock:
+                    self._swap(self._build())
+                if self._watch is not None:
+                    self._watch["reloads"] += 1
+                    self._watch["error"] = ""
+                    self._watch["failed_sig"] = None
+            except Exception as e:      # noqa: BLE001
+                self.error = "%s: %s" % (type(e).__name__, e)
+                if self._watch is not None:
+                    self._watch["error"] = self.error
+                print("[inference] 切换模型失败（继续用旧模型）: %s"
+                      % self.error, flush=True)
+            finally:
+                self._reloading = False
+
+        threading.Thread(target=run, daemon=True, name="inference-reload").start()
+        return True
+
+    # ---------------- 监听 ckpt：训练一结束就无感换成新模型 ----------------
+    def _file_sig(self):
+        """(ckpt mtime_ns, size, stats mtime_ns, size)，用来发现文件变化。"""
+        out = []
+        for p in (self._abs(self.ckpt), self._abs(self.stats)):
+            try:
+                st = os.stat(p)
+                out.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                out.append(None)
+        return tuple(out)
+
+    def watch_status(self):
+        w = getattr(self, "_watch", None) or {}
+        sig = self._file_sig()
+        return {"enabled": bool(w.get("enabled")),
+                "interval": w.get("interval", 0.0),
+                "reloads": int(w.get("reloads", 0)),
+                "error": str(w.get("error", "")),
+                "pending": w.get("pending") is not None,
+                "ckpt_mtime": (sig[0] or [None, None])[0],
+                "loaded_mtime": (self._loaded_sig[0] or [None, None])[0]
+                if self._loaded_sig else None}
+
+    def start_watch(self, interval=2.0, min_interval=0.0):
+        """启动监听线程（幂等）。文件写完且稳定后自动热替换，失败保留旧模型。
+
+        min_interval: 两次热替换的最小间隔（训练中每个 epoch 都刷 best.pt 时，
+        避免频繁重建模型抢 GPU；默认 0 = 变一次换一次）。
+        """
+        if getattr(self, "_watch_thread", None) is not None:
+            return self
+        self._watch = {"enabled": True, "interval": float(interval),
+                       "min_interval": float(min_interval),
+                       "reloads": 0, "error": "", "pending": None,
+                       "last_load": 0.0, "failed_sig": None}
+        self._loaded_sig = self._file_sig() if self.ready else None
+        self._watch_thread = threading.Thread(target=self._watch_loop, daemon=True,
+                                              name="inference-watch")
+        self._watch_thread.start()
+        return self
+
+    def _watch_loop(self):
+        iv = max(0.5, float(self._watch["interval"]))
+        while True:
+            time.sleep(iv)
+            sig = None
+            try:
+                if not self._watch["enabled"]:
+                    continue
+                sig = self._file_sig()
+                if sig == self._loaded_sig and self.ready:
+                    self._watch["pending"] = None      # 没变化 / 已经是最新
+                    continue
+                if sig[0] is None or sig[1] is None:  # ckpt 或 stats 缺失
+                    continue
+                if sig == self._watch.get("failed_sig"):
+                    continue                           # 同一份坏文件，不反复重试
+                # 两次轮询看到同一个签名才认为写完了（torch.save 中间态不读）
+                if sig != self._watch["pending"]:
+                    self._watch["pending"] = sig
+                    continue
+                self._watch["pending"] = None
+                # 乐观并发：页面/手动加载可能刚刚装上了同一份文件，别再装一遍
+                if self.ready and sig == self._loaded_sig:
+                    continue
+                gap_min = max(3.0, float(self._watch.get("min_interval") or 0.0))
+                if self.ready and time.time() - self._watch["last_load"] < gap_min:
+                    continue                           # 刚换过，别连着重启
+                with self._load_lock:                  # 与手动切换串行，避免装两次
+                    if self.ready and sig == self._loaded_sig:
+                        continue
+                    new = self._build()                # 失败会抛，旧模型继续服务
+                    if new["model"] is None:
+                        continue
+                    self._swap(new)
+                self._watch["reloads"] += 1
+                self._watch["last_load"] = time.time()
+                self._watch["error"] = ""
+                self._watch["failed_sig"] = None
+            except Exception as e:      # noqa: BLE001
+                # 保留旧模型；记下坏签名，等训练脚本写入新内容再试
+                self._watch["error"] = "%s: %s" % (type(e).__name__, e)
+                self._watch["failed_sig"] = sig
+                self._watch["pending"] = None
+                print("[inference] 热替换失败（继续用旧模型）: %s"
+                      % self._watch["error"], flush=True)
 
     # ---------------- 推理 ----------------
     def _features(self, pcm, sr):
@@ -204,6 +406,7 @@ class PianoInference(object):
             except Exception:      # noqa: BLE001
                 pass
         self.loaded_at = 0.0
+        self._loaded_sig = None
         return self.status()
 
     def warmup(self):

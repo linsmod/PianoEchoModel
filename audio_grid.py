@@ -117,6 +117,55 @@ class AudioGrid(object):
     def analyze(self, x):
         return self.stats(x)
 
+    # ---------------- 逐键能量包络（桥接张量） ----------------
+    def key_mats(self, max_h=12, harm_hz=4000.0):
+        """88 键 -> bin 的归属矩阵，三种口径（都是 [88,n_bins] 0/1）：
+
+        W0: 基频带（该半音的 3 个 bin）——键归属最干净
+        Wh: 谐波求和（h ≤ max_h 且 h·f_k ≤ harm_hz）——响度/力度
+            必须限谐波数：不限的话低音键（27.5Hz 有 291 个谐波）会覆盖
+            125/295 个 bin，等于把整条谱又加一遍，失去区分度。
+        Wa: attack 带（2–5kHz 的谐波）——窗短（10–25ms），用于 onset 定时；
+            只对基频 ≥ 220Hz 的键有意义（更低键在该带的谐波太多，等于全谱）
+        """
+        key = (max_h, harm_hz)
+        if getattr(self, "_keymats_key", None) == key:
+            return self._keymats
+        nb, bpo, f0 = self.n_bins, self.bpo, float(self.freqs[0])
+        W0 = np.zeros((88, nb), dtype=np.float32)
+        Wh = np.zeros((88, nb), dtype=np.float32)
+        Wa = np.zeros((88, nb), dtype=np.float32)
+        for k in range(88):
+            fk = 440.0 * 2.0 ** ((21 + k - 69) / 12.0)
+            h = 1
+            while h <= max_h and h * fk <= harm_hz:
+                c = int(round(bpo * np.log2(h * fk / f0)))
+                if 0 <= c < nb:
+                    lo, hi = max(0, c - 1), min(nb - 1, c + 1)
+                    Wh[k, lo:hi + 1] = 1.0
+                    if h == 1:
+                        W0[k, lo:hi + 1] = 1.0
+                    if fk >= 220.0 and 2000.0 <= h * fk <= 5000.0:
+                        Wa[k, lo:hi + 1] = 1.0
+                h += 1
+        self._keymats = (W0, Wh, Wa)
+        self._keymats_key = key
+        return self._keymats
+
+    def keyenv(self, db):
+        """db [T,B] -> 逐键能量 [T,88]（线性功率）+ dB 版。
+
+        返回 dict: E0/Eh/Ea（线性）, e0db/ehdb（dB，便于当损失目标）
+        """
+        p = 10.0 ** (np.asarray(db, dtype=np.float32) / 10.0)     # 功率
+        W0, Wh, Wa = self.key_mats()
+        out = {}
+        for name, W in (("E0", W0), ("Eh", Wh), ("Ea", Wa)):
+            out[name] = (p @ W.T).astype(np.float32)              # [T,88]
+        out["e0db"] = (10.0 * np.log10(out["E0"] + 1e-10)).astype(np.float32)
+        out["ehdb"] = (10.0 * np.log10(out["Eh"] + 1e-10)).astype(np.float32)
+        return out
+
 
 # ---------------- 试水报告 ----------------
 def find_wavs(root, limit=0, shuffle_seed=0):
@@ -355,6 +404,94 @@ def build_cache(root, cache_dir, limit=0, workers=8, bpo=36, fmax=8000.0,
     return 0
 
 
+def keyenv_check(root, limit, bpo, fmax, hop_ms, seed=0):
+    """S1 验收：逐键能量包络的「键归属」与「时间锚点」。
+
+    用 features.npz 的 note/onset 当锚，检查：
+      1. 单音起音后 argmax_k E0 是否就是那个键（键归属）
+      2. E0 / Ea 从 onset 到半峰值需要几帧（时间锚点延迟）
+      3. 和弦帧里 GT 的键是否落在 E0 的 top-N（多音能否分开）
+    """
+    g = AudioGrid(bpo=bpo, fmax=fmax, hop_ms=hop_ms)
+    wavs = find_wavs(root, limit, shuffle_seed=seed)
+    if not wavs:
+        print("没找到 out.wav", flush=True)
+        return 1
+    print("keyenv: 88 键 × 3 口径（W0 基频 / Wh 谐波 h≤12 / Wa attack 2-5kHz）",
+          flush=True)
+    top1 = tot_single = 0
+    ranks = []
+    d0, da = [], []
+    hit = tot_notes = 0
+    for p in wavs:
+        fp = os.path.join(os.path.dirname(p), "features.npz")
+        if not os.path.exists(fp):
+            continue
+        x, sr = load_wav_mono(p)
+        if sr != 48000:
+            continue
+        d = g.analyze(x)
+        e = g.keyenv(d["db"])
+        feat = np.load(fp)
+        note, onset = feat["note"], feat["onset"]
+        T = min(d["db"].shape[0], note.shape[0])
+        note, onset = note[:T], onset[:T]
+        e0, ea = e["E0"][:T], e["Ea"][:T]
+        onset_cnt = onset.sum(axis=1)
+        steady = int(round(0.20 / (hop_ms / 1000.0)))   # +200ms：基频带已到稳态
+
+        # 1) 单音：稳态处看键归属（起音 15ms 处基频带还没起来，不能用）
+        for t in np.where((onset_cnt == 1) & (note.sum(axis=1) == 1))[0]:
+            if t + steady >= T:
+                continue
+            k = int(np.argmax(onset[t]))
+            if note[t + steady].sum() != 1:
+                continue
+            tot_single += 1
+            row = e0[t + steady]
+            order = np.argsort(-row)
+            rank = int(np.where(order == k)[0][0]) + 1
+            ranks.append(rank)
+            top1 += (rank == 1)
+            # 半峰延迟（400ms 窗内）
+            win = slice(t, min(T, t + 80))
+            for arr, sink in ((e0, d0), (ea, da)):
+                seg = arr[win, k]
+                mx = float(seg.max())
+                if mx > 0:
+                    sink.append(int(np.argmax(seg >= 0.5 * mx)) * hop_ms)
+
+        # 2) 和弦：稳态处 GT 键是否落在 E0 的 top-(n+1)
+        for t in np.where((note.sum(axis=1) >= 2) & (note.sum(axis=1) <= 6)
+                          & (onset_cnt >= 1))[0]:
+            tt = min(T - 1, t + steady)
+            gt = set(np.where(note[tt] > 0)[0].tolist())
+            if not gt:
+                continue
+            n = len(gt) + 1
+            pred = set(np.argsort(-e0[tt])[:n].tolist())
+            tot_notes += len(gt)
+            hit += len(gt & pred)
+
+    if tot_single:
+        a = np.array(ranks)
+        print("单音 %d 个（稳态 +200ms）：键归属 top1 = %.0f%%  top3 = %.0f%%  "
+              "中位排名 %.1f" % (tot_single, 100.0 * top1 / tot_single,
+                                100.0 * np.mean(a <= 3), np.median(a)), flush=True)
+    for name, arr in (("E0 基频带", d0), ("Ea attack带", da)):
+        if arr:
+            a = np.array(arr)
+            print("%s 半峰延迟：中位 %.0fms  p90 %.0fms  ≤30ms 占 %.0f%%"
+                  % (name, np.median(a), np.percentile(a, 90),
+                     100.0 * np.mean(a <= 30)), flush=True)
+    if tot_notes:
+        print("和弦帧：GT 键落在 top-N 的比例 = %.1f%%（%d 个键）"
+              % (100.0 * hit / tot_notes, tot_notes), flush=True)
+    print("说明：基频带窗长 = Q·fs/f（110Hz→458ms、440Hz→114ms），"
+          "所以低音区上升沿本来就慢；定时要用 Ea。", flush=True)
+    return 0
+
+
 def align_check(root, limit, bpo, fmax, hop_ms, seed=0):
     """验证「网格第 t 帧」与「MIDI 第 t 帧」对齐：dBFS 上升沿 vs note_on 时刻。
 
@@ -408,10 +545,24 @@ def main():
     ap.add_argument("--save", default="", help="把每段的网格缓存到该目录")
     ap.add_argument("--align", action="store_true",
                     help="只做帧对齐检查（dBFS 上升沿 vs note_on）")
+    ap.add_argument("--keyenv", action="store_true",
+                    help="S1 验收：逐键能量包络的键归属与时间锚点")
+    ap.add_argument("--build-cache", action="store_true",
+                    help="批量缓存网格 npz（+ norm.json）")
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--cache", default="cache/grid_prog")
     args = ap.parse_args()
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     if args.align:
         return align_check(root, args.limit, args.bpo, args.fmax, args.hop_ms,
+                           seed=args.seed)
+    if args.keyenv:
+        return keyenv_check(root, args.limit, args.bpo, args.fmax, args.hop_ms,
+                            seed=args.seed)
+    if args.build_cache:
+        cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
+        return build_cache(root, cache, limit=args.limit, workers=args.workers,
+                           bpo=args.bpo, fmax=args.fmax, hop_ms=args.hop_ms,
                            seed=args.seed)
     save_dir = ""
     if args.save:

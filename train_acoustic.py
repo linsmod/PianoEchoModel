@@ -1,0 +1,361 @@
+# -*- coding: utf-8 -*-
+"""
+train_acoustic.py -- 声学代理：MIDI 帧 -> CQT dB 网格（295 bin，3 bin/半音）
+
+为什么需要它：Pianoteq 不可微，没法把「MIDI 弹出来的声音对不对」直接变成梯度。
+这里用一个小因果 Transformer 学「MIDI -> 渲染音频的谱」这个确定性映射，
+冻结后当作主模型 loss 里的虚拟合成器（§5B 的声学条件）。
+
+输入（逐帧，全部来自 MIDI）：note(88) onset(88) offset(88) vel_now(88) pedal(3)
+输出：[T,295] 归一化 dB（每 bin 减均值除方差）
+
+损失：只在 dBFS>-50 的帧上算，按 bin 加权（活跃 1 / 静音 0.2），
+      并在 dB 域比较（不是归一化域），这样 1dB 就是 1dB。
+
+用法：
+  # 1) 先缓存网格（audio_grid.py --build-cache）
+  # 2) 训练
+  H:\\Python\\Python310\\python.exe train_acoustic.py --cache cache/grid_prog \
+      --root dataset/ardour8/progressions --epochs 30 --batch 8
+  # 只验证
+  ... --eval_only runs/acoustic/best.pt
+"""
+import argparse
+import glob
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from ckpt_meta import make_contract      # noqa: E402
+
+N_KEYS = 88
+NOTE_MIN = 21
+
+
+# ---------------------------------------------------------------- 数据
+def _rel_to_key(rel):
+    return rel.replace(os.sep, "__")
+
+
+class GridDataset(torch.utils.data.Dataset):
+    """配对：cache/*.npz（音频网格）+ dataset/**/features.npz（MIDI 帧）。"""
+
+    def __init__(self, cache_dir, root, split="train", window=512, stride=256,
+                 seed=0, ratios=(0.9, 0.05, 0.05)):
+        self.cache_dir = cache_dir
+        self.root = root
+        self.window = int(window)
+        self.stride = int(stride)
+        self.split = split
+        feats = {}
+        for p in glob.glob(os.path.join(root, "**", "features.npz"), recursive=True):
+            rel = os.path.relpath(os.path.dirname(p), root)
+            feats[_rel_to_key(rel)] = p
+        files = sorted(glob.glob(os.path.join(cache_dir, "*.npz")))
+        pairs = []
+        for p in files:
+            stem = os.path.splitext(os.path.basename(p))[0]
+            fp = feats.get(stem)
+            if fp:
+                pairs.append((p, fp))
+        if not pairs:
+            raise RuntimeError("缓存与 features.npz 没配上（%s / %s）"
+                               % (cache_dir, root))
+        n = len(pairs)
+        n_tr = int(round(n * ratios[0]))
+        n_va = int(round(n * ratios[1]))
+        sl = {"train": pairs[:n_tr],
+              "val": pairs[n_tr:n_tr + n_va],
+              "test": pairs[n_tr + n_va:]}[split]
+        self.pairs = sl
+        # 窗口索引（先在 __init__ 里读一遍长度，避免 __getitem__ 反复打开）
+        self.idx = []
+        for i, (cp, fp) in enumerate(self.pairs):
+            T = int(np.load(cp, mmap_mode="r")["db"].shape[0])
+            if T <= self.window:
+                self.idx.append((i, 0, T))
+            else:
+                step = self.stride if split == "train" else self.window
+                for s in range(0, T - self.window + 1, step):
+                    self.idx.append((i, s, self.window))
+        self._cache = {}
+        self._order = []
+        self.rng = np.random.RandomState(seed)
+
+    def __len__(self):
+        return len(self.idx)
+
+    def _load(self, i):
+        if i in self._cache:
+            return self._cache[i]
+        cp, fp = self.pairs[i]
+        g = np.load(cp)
+        db = g["db"]                     # [T,295] float16
+        dbfs = g["dbfs"]
+        f = np.load(fp)
+        note = f["note"]
+        onset = f["onset"]
+        vel = f["velocity"].astype(np.float32)
+        pedal = f["pedal"]
+        T = min(len(db), len(note))
+        note = note[:T].astype(np.float32)
+        onset = onset[:T].astype(np.float32)
+        vel = vel[:T] / 31.0
+        # 下降沿：note 从 1 变 0（offset 不在 features 里，派生即可）
+        off = np.zeros_like(note)
+        off[1:] = note[:-1] * (1.0 - note[1:])
+        # 当前按住音的力度（按 onset 前向填充）
+        vnow = np.maximum.accumulate(vel * onset, axis=0) * note
+        item = (db[:T], dbfs[:T].astype(np.float32), note, onset, off, vnow,
+                pedal[:T].astype(np.float32))
+        if len(self._order) >= 8:
+            self._cache.pop(self._order.pop(0), None)
+        self._cache[i] = item
+        self._order.append(i)
+        return item
+
+    def __getitem__(self, j):
+        i, s, w = self.idx[j]
+        db, dbfs, note, onset, off, vnow, pedal = self._load(i)
+        e = min(len(db), s + w)
+        sl = slice(s, e)
+        x = np.concatenate([note[sl], onset[sl], off[sl], vnow[sl], pedal[sl]],
+                           axis=1).astype(np.float32)       # [t, 267]
+        return {"x": torch.from_numpy(x),
+                "db": torch.from_numpy(db[sl].astype(np.float32)),
+                "dbfs": torch.from_numpy(dbfs[sl])}
+
+
+def collate(batch):
+    T = max(b["x"].shape[0] for b in batch)
+    out = {"x": [], "db": [], "dbfs": [], "mask": []}
+    for b in batch:
+        t = b["x"].shape[0]
+        pad = T - t
+        out["x"].append(F.pad(b["x"], (0, 0, 0, pad)))
+        out["db"].append(F.pad(b["db"], (0, 0, 0, pad)))
+        out["dbfs"].append(F.pad(b["dbfs"], (0, pad)))
+        m = torch.zeros(T, dtype=torch.bool)
+        m[:t] = True
+        out["mask"].append(m)
+    return {k: torch.stack(v) for k, v in out.items()}
+
+
+# ---------------------------------------------------------------- 模型
+class Block(nn.Module):
+    def __init__(self, d, n_heads, dropout):
+        super().__init__()
+        self.ln1 = nn.LayerNorm(d)
+        self.att = nn.MultiheadAttention(d, n_heads, dropout=dropout,
+                                         batch_first=True)
+        self.ln2 = nn.LayerNorm(d)
+        self.mlp = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(),
+                                 nn.Linear(4 * d, d), nn.Dropout(dropout))
+
+    def forward(self, x, causal_mask):
+        h = self.ln1(x)
+        a, _ = self.att(h, h, h, attn_mask=causal_mask, need_weights=False)
+        x = x + a
+        return x + self.mlp(self.ln2(x))
+
+
+class AcousticProxy(nn.Module):
+    """MIDI 帧 -> CQT dB 网格（因果，只看过去）。"""
+
+    def __init__(self, n_bins, d=256, n_layers=4, n_heads=8, dropout=0.1,
+                 in_dim=N_KEYS * 4 + 3, max_len=2048):
+        super().__init__()
+        self.inp = nn.Linear(in_dim, d)
+        self.pos = nn.Parameter(torch.zeros(1, max_len, d))
+        nn.init.normal_(self.pos, std=0.02)
+        self.blocks = nn.ModuleList([Block(d, n_heads, dropout)
+                                     for _ in range(n_layers)])
+        self.ln = nn.LayerNorm(d)
+        self.head = nn.Linear(d, n_bins)
+        self.max_len = max_len
+
+    def forward(self, x):
+        T = x.shape[1]
+        h = self.inp(x) + self.pos[:, :T]
+        mask = torch.triu(torch.ones(T, T, dtype=torch.bool, device=x.device), 1)
+        for b in self.blocks:
+            h = b(h, mask)
+        return self.head(self.ln(h))
+
+
+# ---------------------------------------------------------------- 训练
+def masked_db_loss(pred_norm, db, mask, mean, std, w_active=1.0, w_quiet=0.2):
+    """在 dB 域算 L1（pred_norm 反归一化），按帧 dBFS 与 bin 活跃度加权。"""
+    pred = pred_norm * std + mean                     # [B,T,B_bins]
+    m = mask.unsqueeze(-1).float()
+    active = (db > (db.amax(dim=-1, keepdim=True) - 50.0)).float()
+    w = (w_quiet + (w_active - w_quiet) * active) * m
+    # 静音帧（整帧都低于 -60dB）不参与
+    return (torch.abs(pred - db) * w).sum() / w.sum().clamp(min=1.0)
+
+
+@torch.no_grad()
+def evaluate(model, loader, mean, std, device, oct_idx):
+    """按八度报 MAE(dB) 与 R²：R² 用「每 bin 的均值为基准」，>0 表示学到东西。"""
+    model.eval()
+    tot_abs = tot_n = 0.0
+    per_oct_abs, per_oct_n = {}, {}
+    ss_res, ss_tot, s_g, s_g2, s_n = {}, {}, {}, {}, {}
+    octs = np.unique(oct_idx)
+    for o in octs:
+        per_oct_abs[o] = per_oct_n[o] = 0.0
+        ss_res[o] = ss_tot[o] = 0.0
+        s_g[o] = np.zeros(int((oct_idx == o).sum()))
+        s_g2[o] = np.zeros(int((oct_idx == o).sum()))
+        s_n[o] = 0
+    for b in loader:
+        x = b["x"].to(device)
+        db = b["db"].to(device)
+        mask = b["mask"].to(device)
+        pred = model(x) * std + mean
+        m = mask.unsqueeze(-1).float()
+        tot_abs += float((((pred - db).abs() * m).sum()))
+        tot_n += float(m.sum() * db.shape[-1])
+        p = pred.cpu().numpy()
+        g = db.cpu().numpy()
+        mk = mask.cpu().numpy()[:, :, None]
+        for o in octs:
+            sel = oct_idx == o
+            d = np.abs(p[:, :, sel] - g[:, :, sel]) * mk
+            per_oct_abs[o] += float(d.sum())
+            per_oct_n[o] += float(mk.sum() * int(sel.sum()))
+            gg = g[:, :, sel]
+            s_g[o] += gg.sum(axis=(0, 1))
+            s_g2[o] += (gg ** 2).sum(axis=(0, 1))
+            s_n[o] += gg.shape[0] * gg.shape[1]
+            ss_res[o] += float(((p[:, :, sel] - gg) ** 2).sum())
+    out = {"mae_db": tot_abs / max(1e-9, tot_n)}
+    for o in octs:
+        n = max(1, s_n[o])
+        mu = s_g[o] / n
+        var = np.maximum(s_g2[o] / n - mu * mu, 0.0)
+        ss_tot[o] = float(var.sum() * n)
+        out["oct%d_mae" % o] = per_oct_abs[o] / max(1e-9, per_oct_n[o])
+        out["oct%d_r2" % o] = 1.0 - ss_res[o] / max(1e-9, ss_tot[o])
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cache", default="cache/grid_prog")
+    ap.add_argument("--root", default="dataset/ardour8/progressions")
+    ap.add_argument("--epochs", type=int, default=30)
+    ap.add_argument("--batch", type=int, default=8)
+    ap.add_argument("--window", type=int, default=512)
+    ap.add_argument("--stride", type=int, default=256)
+    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--wd", type=float, default=0.01)
+    ap.add_argument("--dropout", type=float, default=0.1)
+    ap.add_argument("--d", type=int, default=256)
+    ap.add_argument("--layers", type=int, default=4)
+    ap.add_argument("--out", default="runs/acoustic")
+    ap.add_argument("--tag", default="prog3")
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--eval_only", default="")
+    ap.add_argument("--max_steps", type=int, default=0)
+    args = ap.parse_args()
+
+    cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
+    root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
+    out_dir = os.path.join(HERE, args.out, args.tag)
+    os.makedirs(out_dir, exist_ok=True)
+
+    with open(os.path.join(cache, "norm.json"), encoding="utf-8") as f:
+        norm = json.load(f)
+    mean_np = np.array(norm["mean"], dtype=np.float32)
+    std_np = np.array(norm["std"], dtype=np.float32).clip(min=0.5)
+    n_bins = len(mean_np)
+    print("cache=%s  n_bins=%d  有声帧=%d" % (cache, n_bins, norm["frames"]), flush=True)
+
+    freq_min = 27.5
+    bpo = int(norm["bpo"])
+    freqs = freq_min * 2.0 ** (np.arange(n_bins) / bpo)
+    oct_idx = np.floor(np.log2(freqs / 27.5)).astype(int)
+
+    ds_tr = GridDataset(cache, root, "train", args.window, args.stride, seed=1)
+    ds_va = GridDataset(cache, root, "val", args.window, args.stride, seed=2)
+    print("train=%d val=%d 窗口=%d" % (len(ds_tr), len(ds_va), args.window), flush=True)
+    if len(ds_tr) == 0 or len(ds_va) == 0:
+        print("样本不足", flush=True)
+        return 1
+    ld_tr = torch.utils.data.DataLoader(ds_tr, batch_size=args.batch, shuffle=True,
+                                        collate_fn=collate, drop_last=True)
+    ld_va = torch.utils.data.DataLoader(ds_va, batch_size=max(1, args.batch // 2),
+                                        shuffle=False, collate_fn=collate)
+    device = args.device
+    mean_t = torch.tensor(mean_np, device=device).view(1, 1, -1)
+    std_t = torch.tensor(std_np, device=device).view(1, 1, -1)
+
+    model = AcousticProxy(n_bins, d=args.d, n_layers=args.layers,
+                          dropout=args.dropout, max_len=args.window + 8).to(device)
+    print("params=%.2fM  device=%s" % (sum(p.numel() for p in model.parameters()) / 1e6,
+                                       device), flush=True)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
+    sched = torch.optim.lr_scheduler.OneCycleLR(
+        opt, max_lr=args.lr, total_steps=max(1, args.epochs * len(ld_tr)))
+
+    best = 1e9
+    history = []
+    t0 = time.time()
+    for ep in range(1, args.epochs + 1):
+        model.train()
+        tr = 0.0
+        nb = 0
+        for b in ld_tr:
+            x = b["x"].to(device)
+            db = b["db"].to(device)
+            mask = b["mask"].to(device)
+            pred = model(x)
+            loss = masked_db_loss(pred, db, mask, mean_t, std_t)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            sched.step()
+            tr += float(loss)
+            nb += 1
+        tr /= max(1, nb)
+        if True:      # 每个 epoch 都报，别让命令静默太久
+            vm = evaluate(model, ld_va, mean_t, std_t, device, oct_idx)
+            msg = "  ep %3d train=%.2fdB  val=%.2fdB  " % (ep, tr, vm["mae_db"])
+            octs = sorted(int(k[3:].split("_")[0]) for k in vm
+                          if k.startswith("oct") and k.endswith("_mae"))
+            msg += "  ".join("o%d %.2f/%.2f" % (o, vm["oct%d_mae" % o],
+                                                vm["oct%d_r2" % o]) for o in octs)
+            print(msg + "  %.1fmin" % ((time.time() - t0) / 60.0), flush=True)
+            history.append({"epoch": ep, "train": tr, **vm})
+            if vm["mae_db"] < best:
+                best = vm["mae_db"]
+                acfg = {"n_bins": n_bins, "d": args.d,
+                        "n_layers": args.layers, "window": args.window}
+                torch.save({"model": model.state_dict(),
+                            "cfg": acfg,
+                            "contract": make_contract(
+                                "acoustic", model, args=vars(args),
+                                stats_path=os.path.join(cache, "norm.json"),
+                                preset=None, model_cfg=acfg, hop_ms=args.hop_ms),
+                            "mean": mean_np, "std": std_np, "norm": norm,
+                            "val": vm, "epoch": ep},
+                           os.path.join(out_dir, "best.pt"))
+    with open(os.path.join(out_dir, "history.json"), "w", encoding="utf-8") as f:
+        json.dump({"args": vars(args), "history": history}, f, indent=2)
+    print("DONE best val MAE %.2f dB  %s" % (best, out_dir), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

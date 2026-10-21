@@ -41,6 +41,7 @@ from midi_input import enumerate_midi_devices
 from sessions import SessionStore, CLOSE_SENTINEL
 from vst_host import enumerate_vst_plugins, vst_search_dirs
 from echo_bridge import EchoBridge
+from model_index import list_models
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -57,6 +58,14 @@ store = SessionStore(engine, ttl=SESSION_TTL)
 # torch 延迟加载；server.py 需用 H:\Python\Python310\python.exe 启动）
 echo = EchoBridge(engine, {"ckpt": os.environ.get("ECHO_CKPT"),
                            "stats": os.environ.get("ECHO_STATS")})
+# 一直盯着 ckpt：训练脚本一覆盖文件就后台重建并热替换（正在跑的推理用旧模型
+# 跑完，之后的请求自动用新的；加载失败保留旧模型继续服务）
+try:
+    echo.infer.start_watch(
+        interval=float(os.environ.get("ECHO_WATCH_SEC", "2")),
+        min_interval=float(os.environ.get("ECHO_WATCH_MIN_SEC", "0")))
+except Exception as _e:      # noqa: BLE001
+    print("[inference] 监听 ckpt 失败: %s" % _e, flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -170,6 +179,19 @@ class Handler(BaseHTTPRequestHandler):
             self._json(engine.recorder_state())
         elif path == "/api/echo/state":
             self._json({"ok": True, "state": echo.state()})
+        elif path == "/api/models":
+            # 选模型用：runs/**/*.pt + 训练信息（epoch/val/参数量），按时间倒序
+            refresh = "refresh=1" in self.path
+            try:
+                models = list_models(refresh=refresh)
+            except Exception as e:      # noqa: BLE001
+                self._json({"ok": False, "error": "%s: %s"
+                            % (type(e).__name__, e), "models": []})
+                return
+            cur = echo.infer.ckpt
+            for m in models:
+                m["current"] = (m["path"] == cur)
+            self._json({"ok": True, "models": models, "current": cur})
         elif path == "/api/stream":
             self._sse(sess)
         else:
@@ -265,10 +287,19 @@ class Handler(BaseHTTPRequestHandler):
                 max_notes=body.get("max_notes"),
                 init=body.get("init"))})
         elif path == "/api/echo/model":
-            # 手动管理模型（仿 VST 的加载/卸载）：action=load|unload
+            # 手动管理模型（仿 VST 的加载/卸载）：action=load|unload|reload
+            # 带 path 时切换到指定 ckpt（前端「选择模型」）
             act = (body.get("action") or "load").lower()
+            p = body.get("path")
+            if p:
+                r = echo.infer.set_ckpt(p)
+                self._json({"ok": bool(r.get("ok")), "error": r.get("error"),
+                            "ckpt": r.get("ckpt"), "state": echo.state()})
+                return
             if act == "unload":
                 echo.infer.unload()
+            elif act == "reload":
+                echo.infer.reload_async()
             else:
                 echo.ensure_model()
                 if body.get("warmup"):

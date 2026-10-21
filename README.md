@@ -71,6 +71,43 @@ H:\Python\Python310\python.exe server.py 8080
 接口：`POST /api/echo/{config,trigger,panic,model}`、`GET /api/echo/state`
 （`/api/echo/model` 的 `action=load|unload` 对应模型的懒加载/释放显存）。
 
+### ckpt 契约（训练 / model.py / infer 三者一致）
+
+训练时把契约写进 `ckpt["contract"]`（`ckpt_meta.py`）：阶段、`arch_sig`（state_dict 的
+key+shape 指纹）、preset/model_cfg、`n_vel/n_notes/n_pedal`、`hop_ms`、
+`stats_md5`（dataset_stats.json 指纹）、`code`（model.py / infer_stageB.py 的 md5）。
+
+加载前校验，任一项不符就**拒绝**（保留旧模型）：
+
+| 检查 | 失败含义 |
+| :--- | :--- |
+| stage == B | 阶段A/声学代理没有音频分支，不能做复述 |
+| arch_sig（用当前 model.py 重建后比对） | pt 与现在的模型结构不同（改过层数/维度） |
+| hop_ms / n_vel | 时间网格或力度桶不一致，事件时间/力度会整体错 |
+| stats_md5 | 训练用的归一化统计与当前 `dataset_stats.json` 不同（最隐蔽的"过期"） |
+| code 指纹（warn） | model.py 训练后被改过，建议重训 |
+
+```powershell
+H:\Python\Python310\python.exe check_ckpts.py --refresh   # 列出所有 ckpt 能不能用及原因
+```
+
+前端「模型…」里不兼容的行会置灰、标红原因，点击拒绝切换；`POST /api/echo/model`
+即使绕过前端也会被服务端拒绝。
+
+### 模型热替换（训练时不用重启 server）
+
+server 启动即开始监听 ckpt（`ECHO_CKPT` 或 inference.py 默认路径）与 stats：
+
+```powershell
+$env:ECHO_WATCH_SEC="2"       # 轮询间隔（秒）
+$env:ECHO_WATCH_MIN_SEC="15"  # 两次热替换的最小间隔（训练中每 epoch 刷 best.pt 时防抖动）
+```
+
+- torch.save 写完（同一签名连续两次轮询）才加载；正在跑的推理用旧模型跑完，**之后的请求自动用新模型**；
+- 加载失败（文件写了一半/不是 ckpt）→ 记 `watch.error`，**继续用旧模型**，同一份坏文件不重试；
+- 状态：`GET /api/echo/state` → `state.model.watch = {enabled,reloads,error,ckpt_mtime,loaded_mtime}`，
+  以及 `state.model.{epoch, ckpt_time}`；卡片副标题显示在用模型的 `ep24 · 10-21 09:42`（ckpt 文件时间戳）。
+
 注意：
 - 采样率建议 48k（模型训练在 48k，不做重采样）。
 - 复述是**乐句级**：默认取最近 5 秒，推理实测 **~0.6s**，然后整段重弹（不是逐音实时跟随）。

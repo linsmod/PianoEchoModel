@@ -137,6 +137,59 @@
   #netmask.show { display: flex; }
   #netmask .load-sub { margin-bottom: 18px; }
   #netmask button { padding: 9px 20px; }
+
+  /* ---- 模型选择 overlay ---- */
+  #models-ov { position: fixed; inset: 0; z-index: 120; display: none;
+               background: rgba(9, 11, 15, .78); backdrop-filter: blur(2px);
+               align-items: center; justify-content: center; }
+  #models-ov.show { display: flex; }
+  .mv-panel { width: min(1000px, 94vw); max-height: 84vh; display: flex;
+              flex-direction: column; background: #151a22;
+              border: 1px solid var(--line); border-radius: 12px;
+              box-shadow: 0 18px 60px rgba(0, 0, 0, .6); overflow: hidden; }
+  .mv-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px;
+             border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .mv-head b { font-size: 14px; }
+  .mv-head input[type=text] { flex: 1; min-width: 160px; padding: 5px 8px;
+             background: #0f131a; color: var(--fg); border: 1px solid var(--line);
+             border-radius: 6px; font-size: 12px; }
+  .mv-head input[type=text]:focus { outline: none; border-color: var(--accent); }
+  .mv-tabs { display: flex; gap: 4px; padding: 6px 12px 0; }
+  .mv-tabs .tab { padding: 5px 12px; font-size: 12px; color: var(--dim);
+                  background: none; border: none; border-bottom: 2px solid transparent;
+                  cursor: pointer; border-radius: 0; }
+  .mv-tabs .tab:hover { color: var(--fg); }
+  .mv-tabs .tab.on { color: var(--fg); border-bottom-color: var(--accent); }
+  .mv-tabs .tab span { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .mv-body { overflow: auto; }
+  .mv-body table { width: 100%; border-collapse: collapse; font-size: 12px;
+                   font-variant-numeric: tabular-nums; }
+  .mv-body th { position: sticky; top: 0; background: #1a2029; color: var(--dim);
+                font-weight: 500; text-align: left; padding: 7px 10px;
+                border-bottom: 1px solid var(--line); white-space: nowrap;
+                cursor: pointer; user-select: none; }
+  .mv-body th:hover { color: var(--fg); }
+  .mv-body th .ar { opacity: .45; margin-left: 4px; }
+  .mv-body td { padding: 7px 10px; border-bottom: 1px solid #20262f;
+                white-space: nowrap; }
+  .mv-body tr[data-path] { cursor: pointer; }
+  .mv-body tr[data-path]:hover { background: #1d2430; }
+  .mv-body tr.current { background: rgba(90, 160, 255, .10); }
+  .mv-body tr.current td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+  .mv-path { color: var(--dim); font-size: 11px; max-width: 320px;
+             overflow: hidden; text-overflow: ellipsis; }
+  .mv-metric { color: #9fd6b0; }
+  .mv-bad { color: var(--err); }
+  .mv-body tr.bad { cursor: not-allowed; }
+  .mv-body tr.bad td { color: #6d737d; }
+  .mv-body tr.bad:hover { background: #1a1f27; }
+  .mv-ok { color: var(--ok); }
+  .mv-no { color: var(--err); }
+  .mv-foot { padding: 9px 14px; border-top: 1px solid var(--line);
+             color: var(--dim); font-size: 12px; display: flex; gap: 12px;
+             align-items: center; }
+  .mv-foot .grow { flex: 1; overflow: hidden; text-overflow: ellipsis;
+                   white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -232,10 +285,44 @@
     </label>
     <button class="mini" id="echo-go" title="立刻把最近这段送去复述（不用等停手）">复述一次</button>
     <button class="mini" id="echo-stop" title="停掉模型正在弹的音">停</button>
+    <button class="mini" id="echo-models" title="按路径选一个已有模型（按训练时间排序）">模型…</button>
   </div>
   <div id="keyboard"></div>
 </div>
 </div><!-- /.app -->
+
+<div id="models-ov">
+  <div class="mv-panel">
+    <div class="mv-head">
+      <b>选择复述模型</b>
+      <input type="text" id="mv-q" placeholder="过滤：路径 / tag / 阶段…">
+      <button class="mini" id="mv-refresh" title="重新读盘（会重新解析 ckpt 元信息）">重新扫描</button>
+      <button class="mini" id="mv-close">关闭</button>
+    </div>
+    <div class="mv-tabs">
+      <button class="tab on" data-tab="ok">可用 <span id="mv-n-ok">0</span></button>
+      <button class="tab" data-tab="all">全部 <span id="mv-n-all">0</span></button>
+    </div>
+    <div class="mv-body">
+      <table>
+        <thead><tr>
+          <th data-sort="mtime">训练时间<span class="ar">▼</span></th>
+          <th data-sort="stage">阶段</th>
+          <th data-sort="epoch">ep</th>
+          <th data-sort="params">参数量</th>
+          <th>指标（val）</th>
+          <th data-sort="size">大小</th>
+          <th>路径</th>
+        </tr></thead>
+        <tbody id="mv-tbody"></tbody>
+      </table>
+    </div>
+    <div class="mv-foot">
+      <span class="grow" id="mv-cur">当前：-</span>
+      <span id="mv-msg"></span>
+    </div>
+  </div>
+</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -1301,6 +1388,19 @@ function echoGapText(g) {
   return 'F1 ' + echoNum(g.f1, 2) + ' · 命中 ' + (g.matched || 0) + '/' +
          (g.gt_notes || 0) + ' · ' + dt + ' · 力度 ' + echoNum(g.vel_mae, 0);
 }
+// 在用模型的时间戳：ep24 · 10-21 09:42（ckpt 文件的 mtime，训练一更新就变）
+function echoStamp(m) {
+  const parts = [];
+  if (m && m.epoch !== null && m.epoch !== undefined) parts.push('ep' + m.epoch);
+  if (m && m.ckpt_time) {
+    const d = new Date(m.ckpt_time * 1000);
+    const p = n => String(n).padStart(2, '0');
+    parts.push(p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
+               p(d.getHours()) + ':' + p(d.getMinutes()));
+  }
+  return parts.join(' · ');
+}
+
 function paintEchoCard(st, errText) {
   if (!st) return;
   const sub = $('i-echo-sub');
@@ -1326,8 +1426,10 @@ function paintEchoCard(st, errText) {
   if (!st.enabled) {
     refreshCard('echo', 'idle', '模型已就绪，点击启动（启动后停手约 0.7s 自动复述）');
     $('i-echo').textContent = '就绪';
-    sub.textContent = (m.device || 'cuda') +
-      (m.load_sec ? ' · ' + m.load_sec + 's' : '') + ' · 点击启动';
+    const w = m.watch || {};
+    sub.textContent = [(m.device || 'cuda'), echoStamp(m),
+                       (w.error ? '换模型失败(用旧模型)' : ''), '点击启动']
+      .filter(Boolean).join(' · ');
     return;
   }
   if (st.busy) {
@@ -1348,7 +1450,8 @@ function paintEchoCard(st, errText) {
     refreshCard('echo', 'ok', st.auto ? '已启动（自动复述）：等你弹…' : '已启动：等你弹…');
   }
   $('i-echo').textContent = st.auto ? '自动' : '手动';
-  sub.textContent = g ? echoGapText(g) : '等你弹…';
+  sub.textContent = [g ? echoGapText(g) : '等你弹…', echoStamp(m)]
+    .filter(Boolean).join(' · ');
 }
 
 async function echoSet(on) {
@@ -1382,6 +1485,159 @@ async function echoTriggerOnce() {
 
 $('echo-sec').onchange = () => { if (echoOn) echoSet(true); };
 $('echo-go').onclick = () => echoTriggerOnce();
+
+// ---------------- 模型选择 overlay ----------------
+const MV = { list: [], sort: 'mtime', desc: true, cur: '', tab: 'ok' };
+
+function mvTime(t) {
+  const d = new Date(t * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
+         p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+function mvMetrics(m) {
+  const v = m.val || {};
+  if (v.mae_db !== undefined && v.mae_db !== null) {
+    return 'MAE ' + Number(v.mae_db).toFixed(2) + ' dB';
+  }
+  const parts = [];
+  if (v.note_best_f1 !== undefined) parts.push('note ' + Number(v.note_best_f1).toFixed(3));
+  if (v.onset_best_f1 !== undefined) parts.push('onset ' + Number(v.onset_best_f1).toFixed(3));
+  if (v.pedal_best_f1 !== undefined) parts.push('pedal ' + Number(v.pedal_best_f1).toFixed(3));
+  if (v.vel_mae !== undefined) parts.push('vel ' + Number(v.vel_mae).toFixed(1));
+  if (v.cond_dep !== undefined && v.cond_dep !== null) parts.push('Δcond ' + Number(v.cond_dep).toFixed(3));
+  return parts.join(' · ');
+}
+
+function mvRender() {
+  const q = ($('mv-q').value || '').trim().toLowerCase();
+  const okAll = MV.list.filter(m => (m.compat || {}).ok);
+  $('mv-n-ok').textContent = okAll.length;
+  $('mv-n-all').textContent = MV.list.length;
+  document.querySelectorAll('.mv-tabs .tab').forEach(b => {
+    b.classList.toggle('on', b.dataset.tab === MV.tab);
+  });
+  let rows = (MV.tab === 'all') ? MV.list.slice() : okAll.slice();
+  rows = rows.filter(m => !q ||
+    (m.path + ' ' + m.stage + ' ' + ((m.args && m.args.tag) || '')).toLowerCase().includes(q));
+  const key = MV.sort;
+  const val = m => key === 'size' ? m.size_mb : m[key];
+  rows.sort((a, b) => {
+    const va = val(a), vb = val(b);
+    if (va === null || va === undefined) return 1;
+    if (vb === null || vb === undefined) return -1;
+    if (typeof va === 'string') return MV.desc ? String(vb).localeCompare(va) : String(va).localeCompare(vb);
+    return MV.desc ? vb - va : va - vb;
+  });
+  $('mv-tbody').innerHTML = rows.map(m => {
+    const p = m.params ? (m.params / 1e6).toFixed(2) + 'M' : '-';
+    const c = m.compat || {};
+    const usable = (c.ok !== false) && !m.error;
+    const reason = m.error || (c.errors && c.errors.length ? c.errors[0] : '');
+    const metric = !usable
+      ? '<span class="mv-bad" title="' + ((c.errors || []).join('&#10;') || reason) + '">不可用：' + (reason || '未知原因').slice(0, 42) + '</span>'
+      : (mvMetrics(m) || '-');
+    const cls = ['current', usable ? '' : 'bad'].filter(Boolean).join(' ');
+    const warn = (c.warnings && c.warnings.length)
+      ? '<span title="' + c.warnings.join('&#10;') + '"> ⚠</span>' : '';
+    return '<tr data-path="' + m.path + '" data-ok="' + (usable ? '1' : '0') + '"' +
+      (cls ? ' class="' + cls + '"' : '') + '>' +
+      '<td>' + mvTime(m.mtime) + '</td>' +
+      '<td><span class="' + (usable ? 'mv-ok' : 'mv-no') + '">●</span> ' + m.stage + warn + '</td>' +
+      '<td>' + (m.epoch === null || m.epoch === undefined ? '-' : m.epoch) + '</td>' +
+      '<td>' + p + '</td>' +
+      '<td class="mv-metric">' + metric + '</td>' +
+      '<td>' + m.size_mb + 'MB</td>' +
+      '<td class="mv-path" title="' + m.path + '">' + m.path + '</td></tr>';
+  }).join('') || '<tr><td colspan="7" style="color:var(--dim);padding:14px">' +
+    (MV.tab === 'ok' ? '没有可用模型——切到「全部」看不可用的原因'
+                     : '没有匹配的模型') + '</td></tr>';
+  document.querySelectorAll('#models-ov th[data-sort]').forEach(th => {
+    let ar = th.querySelector('.ar');
+    if (!ar) { ar = document.createElement('span'); ar.className = 'ar'; th.appendChild(ar); }
+    ar.textContent = (th.dataset.sort === MV.sort) ? (MV.desc ? '▼' : '▲') : '';
+  });
+  const c = MV.list.find(m => m.current);
+  $('mv-cur').textContent = c
+    ? ('当前：' + c.path + (c.epoch === null || c.epoch === undefined ? '' : ' (ep' + c.epoch + ')'))
+    : '当前：-';
+}
+
+async function mvLoad(force) {
+  $('mv-msg').textContent = '读取中…';
+  try {
+    const j = await get('/api/models' + (force ? '?refresh=1' : ''));
+    MV.list = (j && j.models) || [];
+    MV.cur = (j && j.current) || '';
+    $('mv-msg').textContent = (j && j.ok === false)
+      ? ('失败: ' + (j.error || '')) : (MV.list.length + ' 个模型');
+    mvRender();
+  } catch (e) {
+    $('mv-msg').textContent = '读取失败: ' + e;
+  }
+}
+
+async function mvPick(path) {
+  $('mv-msg').textContent = '切换中…';
+  const r = await post('/api/echo/model', { path });
+  if (!r || !r.ok) { $('mv-msg').textContent = '失败: ' + ((r && r.error) || ''); return; }
+  $('mv-msg').textContent = '加载中…';
+  const t0 = Date.now();
+  while (Date.now() - t0 < 40000) {
+    await new Promise(res => setTimeout(res, 400));
+    const j = await get('/api/echo/state');
+    const st = (j && j.state) || {};
+    const m = st.model || {};
+    if (m.ready && m.ckpt === path) {
+      $('mv-msg').textContent = '已切换';
+      paintEchoCard(st);
+      MV.list.forEach(x => { x.current = (x.path === path); });
+      mvRender();
+      setTimeout(() => $('models-ov').classList.remove('show'), 500);
+      return;
+    }
+    if (m.error) { $('mv-msg').textContent = '失败: ' + m.error; return; }
+  }
+  $('mv-msg').textContent = '超时（模型可能还在加载）';
+}
+
+$('echo-models').onclick = () => {
+  MV.tab = 'ok';                 // 每次打开默认只看可用的
+  $('models-ov').classList.add('show');
+  mvLoad(false);
+};
+$('mv-close').onclick = () => $('models-ov').classList.remove('show');
+$('mv-refresh').onclick = () => mvLoad(true);
+$('mv-q').oninput = () => mvRender();
+$('mv-tbody').onclick = (e) => {
+  const tr = e.target.closest('tr[data-path]');
+  if (!tr) return;
+  if (tr.dataset.ok === '0') {                 // 契约校验没过：拒绝切换，给出原因
+    const m = MV.list.find(x => x.path === tr.dataset.path);
+    const c = (m && m.compat) || {};
+    $('mv-msg').textContent = '不可用：' + ((c.errors || [])[0] || m.error || '未知');
+    return;
+  }
+  mvPick(tr.dataset.path);
+};
+document.querySelectorAll('#models-ov th[data-sort]').forEach(th => {
+  th.onclick = () => {
+    const k = th.dataset.sort;
+    if (MV.sort === k) MV.desc = !MV.desc;
+    else { MV.sort = k; MV.desc = true; }
+    mvRender();
+  };
+});
+document.querySelectorAll('.mv-tabs .tab').forEach(b => {
+  b.onclick = () => { MV.tab = b.dataset.tab; mvRender(); };
+});
+$('models-ov').addEventListener('click', (e) => {
+  if (e.target.id === 'models-ov') $('models-ov').classList.remove('show');
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') $('models-ov').classList.remove('show');
+});
 $('echo-stop').onclick = async () => {
   try { await post('/api/echo/panic', {}); refreshCard('echo', 'ok', '已停止发声'); }
   catch (e) { refreshCard('echo', 'err', '停止失败: ' + e); }

@@ -1,0 +1,186 @@
+# -*- coding: utf-8 -*-
+"""
+ckpt_meta.py -- ckpt 契约：保证「训练保存的 pt」「model.py 的架构」「infer 的用法」
+三者对得上，避免前端随便选一个过期的模型也能跑。
+
+契约在训练时写进 ckpt["contract"]：
+  format      契约版本
+  stage       "B"（音频条件，复述可用）/ "A"（纯 MIDI）/ "acoustic"
+  arch_sig    state_dict 的 (key, shape) 指纹 —— 架构一变就不同
+  preset      预设名（small/mid/base）
+  model_cfg   建模型用的覆盖参数
+  n_vel/n_notes/n_pedal   张量维度
+  hop_ms      时间网格（推理必须一致）
+  stats_md5   训练用的 dataset_stats.json 指纹（归一化必须一致）
+  code        {model.py, infer_stageB.py} 的 md5（改了要提示重训）
+  data_root   训练数据根（提示用）
+
+校验发生在两处：
+  * inference._build()  —— 加载前，不通过就保留旧模型并报错；
+  * model_index          —— 前端列表里标出「可用/不可用 + 原因」。
+"""
+import hashlib
+import json
+import os
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FORMAT = 1
+ECHO_STAGE = "B"          # 复述只接受「音频条件」模型
+ECHO_HOP_MS = 5.0
+ECHO_N_VEL = 32
+
+_REF_CACHE = {}
+
+
+def file_md5(path, chunk=1 << 20):
+    try:
+        h = hashlib.md5()
+        with open(path, "rb") as f:
+            while True:
+                b = f.read(chunk)
+                if not b:
+                    break
+                h.update(b)
+        return h.hexdigest()
+    except OSError:
+        return ""
+
+
+def arch_sig(sd):
+    """state_dict -> 架构指纹（只看 key 与 shape，不看权重值）。"""
+    if not isinstance(sd, dict):
+        return ""
+    items = []
+    for k in sorted(sd.keys()):
+        v = sd[k]
+        shape = tuple(v.shape) if hasattr(v, "shape") else ()
+        items.append("%s:%s" % (k, ",".join(str(x) for x in shape)))
+    return hashlib.md5("|".join(items).encode()).hexdigest()
+
+
+def _code_sig():
+    return {"model.py": file_md5(os.path.join(HERE, "model.py")),
+            "infer_stageB.py": file_md5(os.path.join(HERE, "infer_stageB.py"))}
+
+
+def make_contract(stage, model, args=None, stats_path=None, preset=None,
+                  model_cfg=None, hop_ms=ECHO_HOP_MS, extra=None):
+    """训练侧调用：生成要写进 ckpt 的契约。"""
+    sd = model.state_dict() if hasattr(model, "state_dict") else {}
+    c = {
+        "format": FORMAT,
+        "stage": stage,
+        "arch_sig": arch_sig(sd),
+        "preset": preset,
+        "model_cfg": dict(model_cfg or {}),
+        "n_vel": int(getattr(model, "n_vel", 0) or 0),
+        "n_notes": int(getattr(model, "n_notes", 88) or 88),
+        "n_pedal": int(getattr(model, "n_pedal", 3) or 3),
+        "hop_ms": float(hop_ms),
+        "stats_md5": file_md5(stats_path) if stats_path else "",
+        "data_root": (args or {}).get("root"),
+        "code": _code_sig(),
+        "trained_at": round(time.time(), 3),
+    }
+    if extra:
+        c.update(extra)
+    return c
+
+
+def _ref_sig(preset, cfg):
+    """用当前 model.py 建一个同配置模型，取它的架构指纹（带缓存）。"""
+    key = (preset or "mid", json.dumps(cfg or {}, sort_keys=True))
+    if key in _REF_CACHE:
+        return _REF_CACHE[key]
+    from model import build_model
+    m = build_model(preset or "mid", **(cfg or {}))
+    sig = arch_sig(m.state_dict())
+    _REF_CACHE[key] = sig
+    return sig
+
+
+def _infer_stage(ck):
+    args = ck.get("args") or {}
+    cfg = ck.get("model_cfg") or {}
+    if (ck.get("val") or {}).get("mae_db") is not None or "n_bins" in cfg:
+        return "acoustic"
+    if args.get("audio_dropout") is not None or args.get("aux_w") is not None \
+            or cfg.get("audio_dim"):
+        return "B"
+    return "A"
+
+
+def verify(ck, stats_path=None, expect_stage=ECHO_STAGE, need_torch=True):
+    """校验一个已加载的 ckpt dict。返回 {ok, errors, warnings, info}。"""
+    errors, warnings, info = [], [], {}
+    if not isinstance(ck, dict) or "model" not in ck:
+        return {"ok": False, "errors": ["不是训练 ckpt（缺少 model）"],
+                "warnings": [], "info": {}}
+
+    stage = _infer_stage(ck)
+    info["stage"] = stage
+    info["epoch"] = ck.get("epoch")
+    info["preset"] = ck.get("preset")
+    con = ck.get("contract") or {}
+    info["has_contract"] = bool(con)
+
+    # 1) 用途：复述只能吃「音频条件」模型
+    if expect_stage and stage != expect_stage:
+        errors.append("阶段不符：这个是 %s，复述需要 %s（带音频分支）"
+                      % ({"A": "阶段A(纯MIDI)", "B": "阶段B(音频条件)",
+                          "acoustic": "声学代理"}.get(stage, stage),
+                         "阶段B(音频条件)" if expect_stage == "B" else expect_stage))
+
+    # 2) 架构：用当前 model.py 按 ckpt 的配置重建，比对 state_dict 指纹
+    #    （声学代理不是 model.build_model 建的，跳过这一项，阶段不符已经报错）
+    cfg = ck.get("model_cfg") or {}
+    sig_now = ""
+    if stage != "acoustic":
+        try:
+            sig_now = _ref_sig(ck.get("preset"), cfg)
+        except Exception as e:      # noqa: BLE001
+            errors.append("当前 model.py 建不出该配置：%s: %s"
+                          % (type(e).__name__, e))
+    sig_ck = con.get("arch_sig") or arch_sig(ck["model"])
+    info["arch_sig"] = sig_ck[:8]
+    if sig_now and sig_ck and sig_now != sig_ck:
+        errors.append("架构不一致（pt 与当前 model.py 不同）；"
+                      "按当前代码建的模型 %s…，ckpt 是 %s…"
+                      % (sig_now[:8], sig_ck[:8]))
+
+    # 3) 维度
+    sd = ck["model"]
+    for name, want in (("n_vel", ECHO_N_VEL), ("n_notes", 88), ("n_pedal", 3)):
+        got = con.get(name)
+        if got is not None and int(got) != int(want):
+            errors.append("%s=%s，推理要求 %s" % (name, got, want))
+    hop = con.get("hop_ms")
+    if hop is not None and abs(float(hop) - ECHO_HOP_MS) > 1e-6:
+        errors.append("hop_ms=%s，推理按 %.1fms 网格（事件时间会整体缩放）"
+                      % (hop, ECHO_HOP_MS))
+
+    # 4) 归一化统计（最隐蔽的"过期"来源：stats 重建后 mean/std 变了）
+    stats_md5 = con.get("stats_md5")
+    cur_md5 = file_md5(stats_path) if stats_path and os.path.exists(stats_path) else ""
+    info["stats_match"] = None
+    if stats_md5 and cur_md5:
+        info["stats_match"] = (stats_md5 == cur_md5)
+        if stats_md5 != cur_md5:
+            errors.append("训练用的 dataset_stats.json 与当前不同"
+                          "（mel/cqt 归一化变了，推理结果会失真）")
+    elif not stats_md5:
+        warnings.append("旧 ckpt 没记录 stats 指纹，无法确认归一化是否一致")
+
+    # 5) 代码指纹（改了模型/推理实现，模型不一定还能用）
+    code = con.get("code") or {}
+    now = _code_sig()
+    for f, md5 in code.items():
+        if f in now and now[f] and md5 and now[f] != md5:
+            warnings.append("%s 在训练后被修改过，建议用新数据重训后再用" % f)
+
+    if not con:
+        warnings.append("旧 ckpt 没有契约字段，只能按架构判断（建议重训）")
+
+    return {"ok": not errors, "errors": errors, "warnings": warnings,
+            "info": info}

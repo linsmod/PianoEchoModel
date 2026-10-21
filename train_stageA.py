@@ -32,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import build_dataset as bd
+from ckpt_meta import make_contract
 from dataset_torch import PianoDataset, collate
 from eval_stageA import evaluate, overall_f1
 from metrics_stageA import MaskSampler, format_metrics
@@ -110,13 +111,19 @@ def lr_lambda_factory(warmup, total, min_ratio=0.05):
     return fn
 
 
-def save_ckpt(path, model, args, cfg_extra, epoch, val):
+def save_ckpt(path, model, args, cfg_extra, epoch, val, root=None):
+    stats_path = os.path.join(root, "dataset_stats.json") if root else None
+    contract = make_contract(
+        "A", model, args=vars(args),
+        stats_path=stats_path if stats_path and os.path.exists(stats_path) else None,
+        preset=args.preset, model_cfg=cfg_extra, hop_ms=args.hop_ms)
     torch.save({
         "model": model.state_dict(),
         "preset": args.preset,
         "model_cfg": cfg_extra,
         "args": {k: v for k, v in vars(args).items()},
         "data": {"hop_ms": args.hop_ms, "n_vel": int(model.n_vel)},
+        "contract": contract,
         "epoch": epoch,
         "val": val,
     }, path)
@@ -277,14 +284,14 @@ def main():
                 best = {"score": score, "val_loss": vm["loss"], "epoch": epoch}
                 bad = 0
                 save_ckpt(os.path.join(out_dir, "best.pt"), model, args,
-                          cfg_extra, epoch, vm)
+                          cfg_extra, epoch, vm, root=root)
             else:
                 bad += 1
             save_ckpt(os.path.join(out_dir, "last.pt"), model, args,
-                      cfg_extra, epoch, vm)
+                      cfg_extra, epoch, vm, root=root)
         else:
             save_ckpt(os.path.join(out_dir, "last.pt"), model, args,
-                      cfg_extra, epoch, None)
+                      cfg_extra, epoch, None, root=root)
 
         history.append(rec)
         with open(os.path.join(out_dir, "history.json"), "w", encoding="utf-8") as f:

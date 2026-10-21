@@ -644,20 +644,28 @@ def write_float(addr, n, sample_type, data):
     if not addr or n <= 0:
         return
     data = _finite_or_zero(data)
+    if sample_type in (ASIOSTFloat32LSB, ASIOSTFloat64LSB):
+        if sample_type == ASIOSTFloat32LSB:
+            arr = np.ctypeslib.as_array(
+                ctypes.cast(addr, ctypes.POINTER(ctypes.c_float)), (n,))
+            np.copyto(arr, data.astype(np.float32))
+        else:
+            arr = np.ctypeslib.as_array(
+                ctypes.cast(addr, ctypes.POINTER(ctypes.c_double)), (n,))
+            np.copyto(arr, data.astype(np.float64))
+        return
+    # 定点转换必须在 float64 里做：float32 表示不了 2147483647，
+    # 1.0 * 2147483647.0 会被舍入成 2^31（超出 int32），满幅样本就触发
+    # "invalid value encountered in cast" 并写进 INT_MIN。
+    d64 = np.clip(data, -1.0, 1.0).astype(np.float64)
     if sample_type == ASIOSTInt16LSB:
         arr = np.ctypeslib.as_array(ctypes.cast(addr, ctypes.POINTER(ctypes.c_int16)), (n,))
-        np.copyto(arr, (np.clip(data, -1.0, 1.0) * 32767.0).astype(np.int16))
+        np.copyto(arr, (d64 * 32767.0).astype(np.int16))
     elif sample_type == ASIOSTInt32LSB:
         arr = np.ctypeslib.as_array(ctypes.cast(addr, ctypes.POINTER(ctypes.c_int32)), (n,))
-        np.copyto(arr, (np.clip(data, -1.0, 1.0) * 2147483647.0).astype(np.int32))
-    elif sample_type == ASIOSTFloat32LSB:
-        arr = np.ctypeslib.as_array(ctypes.cast(addr, ctypes.POINTER(ctypes.c_float)), (n,))
-        np.copyto(arr, data.astype(np.float32))
-    elif sample_type == ASIOSTFloat64LSB:
-        arr = np.ctypeslib.as_array(ctypes.cast(addr, ctypes.POINTER(ctypes.c_double)), (n,))
-        np.copyto(arr, data.astype(np.float64))
+        np.copyto(arr, (d64 * 2147483647.0).astype(np.int32))
     elif sample_type == ASIOSTInt24LSB:
-        v = (np.clip(data, -1.0, 1.0) * 8388607.0).astype(np.int32)
+        v = (d64 * 8388607.0).astype(np.int32)
         u8 = np.empty((n, 3), dtype=np.uint8)
         u8[:, 0] = v & 0xFF
         u8[:, 1] = (v >> 8) & 0xFF
@@ -666,7 +674,7 @@ def write_float(addr, n, sample_type, data):
     elif sample_type in _INT32_SHIFT:
         shift, full = _INT32_SHIFT[sample_type]
         arr = np.ctypeslib.as_array(ctypes.cast(addr, ctypes.POINTER(ctypes.c_int32)), (n,))
-        np.copyto(arr, ((np.clip(data, -1.0, 1.0) * (full - 1.0)).astype(np.int32) << shift))
+        np.copyto(arr, ((d64 * (full - 1.0)).astype(np.int32) << shift))
 
 
 def write_wav_16(path, left, right, sample_rate):

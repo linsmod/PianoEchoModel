@@ -28,6 +28,7 @@ import torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+from ckpt_meta import make_contract
 from dataset_torch import PianoDataset, collate
 from eval_stageA import evaluate
 from metrics_stageA import MaskSampler
@@ -125,6 +126,19 @@ def main():
     print("params=%.2fM  audio_dropout=%.2f  aux_w=%.2f"
           % (model.num_params() / 1e6, args.audio_dropout, args.aux_w), flush=True)
 
+    # 契约：把「架构指纹 + 阶段 + 归一化统计指纹 + 代码指纹」一起写进 ckpt，
+    # 这样 infer 侧能在加载前判断这个 pt 还能不能用（见 ckpt_meta.py）
+    model_cfg = {"dropout": args.dropout, "audio_dim": AUDIO_DIM,
+                 "audio_dropout": args.audio_dropout}
+    stats_path = os.path.join(root, "dataset_stats.json")
+    ck_contract = make_contract(
+        "B", model, args=vars(args),
+        stats_path=stats_path if os.path.exists(stats_path) else None,
+        preset=args.preset, model_cfg=model_cfg, hop_ms=args.hop_ms)
+    print("契约: stage=B  arch=%s  stats=%s  hop=%.1fms"
+          % (ck_contract["arch_sig"][:8], (ck_contract["stats_md5"] or "-")[:8],
+             ck_contract["hop_ms"]), flush=True)
+
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr,
                             weight_decay=args.weight_decay)
     steps_per_epoch = max(1, len(loader_tr))
@@ -214,20 +228,18 @@ def main():
             if score > best["score"] + 1e-4:
                 best = {"score": score, "epoch": epoch}
                 torch.save({"model": model.state_dict(), "preset": args.preset,
-                            "model_cfg": {"dropout": args.dropout,
-                                          "audio_dim": AUDIO_DIM,
-                                          "audio_dropout": args.audio_dropout},
+                            "model_cfg": model_cfg,
                             "args": vars(args),
                             "data": {"hop_ms": args.hop_ms,
                                      "n_vel": int(model.n_vel)},
+                            "contract": ck_contract,
                             "epoch": epoch, "val": vm},
                            os.path.join(out_dir, "best.pt"))
             torch.save({"model": model.state_dict(), "preset": args.preset,
-                        "model_cfg": {"dropout": args.dropout,
-                                      "audio_dim": AUDIO_DIM,
-                                      "audio_dropout": args.audio_dropout},
+                        "model_cfg": model_cfg,
                         "args": vars(args),
                         "data": {"hop_ms": args.hop_ms, "n_vel": int(model.n_vel)},
+                        "contract": ck_contract,
                         "epoch": epoch, "val": vm},
                        os.path.join(out_dir, "last.pt"))
 

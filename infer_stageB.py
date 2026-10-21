@@ -327,12 +327,25 @@ def run(model, loader, device, rounds, use_audio=True, thr_note=0.5,
     return acc.compute(), names
 
 
-def load_ckpt(path, device):
-    ck = torch.load(path, map_location=device, weights_only=False)
+def load_ckpt(path, device, stats_path=None, strict=True):
+    """读 ckpt + 校验契约（架构/阶段/统计口径）+ 建模型。
+
+    校验不通过默认直接报错（离线评估也走同一道闸）；
+    只是想看看结构时可以 strict=False。
+    """
+    from ckpt_meta import verify
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    compat = verify(ck, stats_path=stats_path, expect_stage="B")
+    if strict and not compat["ok"]:
+        raise ValueError("ckpt 与当前代码/数据不兼容：\n  - "
+                         + "\n  - ".join(compat["errors"]))
+    for w in compat["warnings"]:
+        print("[ckpt] 注意: %s" % w, flush=True)
     cfg = ck.get("model_cfg") or {}
     model = build_model(ck.get("preset", "mid"), **cfg).to(device)
     model.load_state_dict(ck["model"])
     model.eval()
+    ck["_compat"] = compat
     return model, ck
 
 
