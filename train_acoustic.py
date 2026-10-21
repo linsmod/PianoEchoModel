@@ -64,6 +64,9 @@ class GridDataset(torch.utils.data.Dataset):
             rel = os.path.relpath(os.path.dirname(p), root)
             feats[_rel_to_key(rel)] = p
         files = sorted(glob.glob(os.path.join(cache_dir, "*.npz")))
+        if not files:      # npz 已删（npy 化后）：按 .db.npy 枚举，stem 口径不变
+            files = [p[:-len(".db.npy")] + ".npz"
+                     for p in sorted(glob.glob(os.path.join(cache_dir, "*.db.npy")))]
         pairs = []
         for p in files:
             stem = os.path.splitext(os.path.basename(p))[0]
@@ -80,10 +83,27 @@ class GridDataset(torch.utils.data.Dataset):
               "val": pairs[n_tr:n_tr + n_va],
               "test": pairs[n_tr + n_va:]}[split]
         self.pairs = sl
+        # 网格源：同 stem 的 .npy（_conv_npy.py 生成）存在就走 mmap 直读，
+        # 没有就退回 .npz。仍以 *.npz 枚举，文件顺序/划分不变。
+        self.src = []
+        n_npy = 0
+        for cp, _fp in self.pairs:
+            dbn = cp[:-4] + ".db.npy"
+            if os.path.exists(dbn):
+                self.src.append(("npy", dbn, cp[:-4] + ".dbfs.npy"))
+                n_npy += 1
+            else:
+                self.src.append(("npz", cp, None))
+        print("网格源：npy=%d npz=%d（npy=mmap 直读，无解压）"
+              % (n_npy, len(self.pairs) - n_npy), flush=True)
         # 窗口索引（先在 __init__ 里读一遍长度，避免 __getitem__ 反复打开）
         self.idx = []
         for i, (cp, fp) in enumerate(self.pairs):
-            T = int(np.load(cp, mmap_mode="r")["db"].shape[0])
+            kind, p1, _p2 = self.src[i]
+            if kind == "npy":
+                T = int(np.load(p1, mmap_mode="r").shape[0])
+            else:
+                T = int(np.load(cp, mmap_mode="r")["db"].shape[0])
             if T <= self.window:
                 self.idx.append((i, 0, T))
             else:
@@ -116,9 +136,14 @@ class GridDataset(torch.utils.data.Dataset):
 
     def _load_raw(self, i):
         cp, fp = self.pairs[i]
-        g = np.load(cp)
-        db = g["db"]                     # [T,295] float16
-        dbfs = g["dbfs"]
+        kind, p1, p2 = self.src[i]
+        if kind == "npy":                # mmap 直读，无解压开销
+            db = np.load(p1, mmap_mode="r")
+            dbfs = np.load(p2, mmap_mode="r")
+        else:
+            g = np.load(p1)
+            db = g["db"]                 # [T,295] float16
+            dbfs = g["dbfs"]
         f = np.load(fp)
         note = f["note"]
         onset = f["onset"]
@@ -134,15 +159,16 @@ class GridDataset(torch.utils.data.Dataset):
         # 当前按住音的力度 = 最近一次 onset 的力度（前向填充）。
         # 不能用 cummax：抬键后更轻的重触会保留旧的更大力（信息丢失，代理只能
         # 输出条件平均）。cummax 口径仅留作对照（--vel_mode cummax）。
+        # 实现：int32 索引 + 原地 accumulate + 单次 gather，避免 int64 [T,88]
+        # 临时数组（实测比朴素写法快一倍以上；seen 掩码代替 clip/where 双掩码）。
         if self.vel_mode == "cummax":
             vnow = np.maximum.accumulate(vel * onset, axis=0) * note
         else:
             v = vel * onset                              # 仅 onset 帧非零
-            idx = np.where(v > 0, np.arange(T)[:, None], -1)
-            idx = np.maximum.accumulate(idx, axis=0)     # 每键：最近 onset 帧号
-            vnow = np.where(idx >= 0,
-                            np.take_along_axis(v, np.clip(idx, 0, None), axis=0),
-                            0.0) * note
+            idx = np.where(v > 0, np.arange(T, dtype=np.int32)[:, None], 0)
+            np.maximum.accumulate(idx, axis=0, out=idx)  # 每键：最近 onset 帧号
+            seen = np.maximum.accumulate(v > 0, axis=0)  # 该键此前有没有 onset
+            vnow = np.take_along_axis(v, idx, axis=0) * seen * note
         return (db[:T], dbfs[:T].astype(np.float32), note, onset, off, vnow,
                 pedal[:T].astype(np.float32))
 
@@ -158,18 +184,31 @@ class GridDataset(torch.utils.data.Dataset):
                 "dbfs": torch.from_numpy(dbfs[sl])}
 
 
+_MASK_CACHE = {}
+
+
+def _full_mask(T):
+    """全 True 的 mask（等长 batch 共用一份，collate 热路径）。"""
+    m = _MASK_CACHE.get(T)
+    if m is None:
+        m = torch.ones(T, dtype=torch.bool)
+        _MASK_CACHE[T] = m
+    return m
+
+
 def collate(batch):
     T = max(b["x"].shape[0] for b in batch)
     out = {"x": [], "db": [], "dbfs": [], "mask": []}
     for b in batch:
         t = b["x"].shape[0]
         pad = T - t
-        out["x"].append(F.pad(b["x"], (0, 0, 0, pad)))
-        out["db"].append(F.pad(b["db"], (0, 0, 0, pad)))
-        out["dbfs"].append(F.pad(b["dbfs"], (0, pad)))
-        m = torch.zeros(T, dtype=torch.bool)
-        m[:t] = True
-        out["mask"].append(m)
+        # 窗口恒为 window（idx 生成保证 s+window<=T），pad=0 是热路径：
+        # 跳过 F.pad 的整量拷贝直接 stack；尾段（T<window）才走 pad 分支
+        out["x"].append(b["x"] if pad == 0 else F.pad(b["x"], (0, 0, 0, pad)))
+        out["db"].append(b["db"] if pad == 0 else F.pad(b["db"], (0, 0, 0, pad)))
+        out["dbfs"].append(b["dbfs"] if pad == 0 else F.pad(b["dbfs"], (0, pad)))
+        out["mask"].append(_full_mask(T) if pad == 0 else
+                           F.pad(torch.ones(t, dtype=torch.bool), (0, pad)))
     return {k: torch.stack(v) for k, v in out.items()}
 
 

@@ -66,7 +66,11 @@ class BridgeDataset(torch.utils.data.Dataset):
             rel = os.path.relpath(os.path.dirname(p), root)
             feats[rel.replace(os.sep, "__")] = p
         pairs = []
-        for p in sorted(glob.glob(os.path.join(cache_dir, "*.npz"))):
+        npz_list = sorted(glob.glob(os.path.join(cache_dir, "*.npz")))
+        if not npz_list:   # npz 已删（npy 化后）：按 .db.npy 枚举，stem 口径不变
+            npz_list = [p[:-len(".db.npy")] + ".npz"
+                        for p in sorted(glob.glob(os.path.join(cache_dir, "*.db.npy")))]
+        for p in npz_list:
             fp = feats.get(os.path.splitext(os.path.basename(p))[0])
             if fp:
                 pairs.append((p, fp))
@@ -78,9 +82,25 @@ class BridgeDataset(torch.utils.data.Dataset):
         self.pairs = {"train": pairs[:n_tr],
                       "val": pairs[n_tr:n_tr + n_va]}[split]
         self.window, self.stride, self.split = window, stride, split
+        # 网格源：同 stem 的 .npy 存在走 mmap 直读（无解压），否则退回 .npz
+        self.src = []
+        n_npy = 0
+        for cp, _fp in self.pairs:
+            dbn = cp[:-4] + ".db.npy"
+            if os.path.exists(dbn):
+                self.src.append(("npy", dbn, cp[:-4] + ".dbfs.npy"))
+                n_npy += 1
+            else:
+                self.src.append(("npz", cp, None))
+        print("网格源：npy=%d npz=%d（npy=mmap 直读，无解压）"
+              % (n_npy, len(self.pairs) - n_npy), flush=True)
         self.idx = []
         for i, (cp, _) in enumerate(self.pairs):
-            T = int(np.load(cp, mmap_mode="r")["db"].shape[0])
+            kind, p1, _p2 = self.src[i]
+            if kind == "npy":
+                T = int(np.load(p1, mmap_mode="r").shape[0])
+            else:
+                T = int(np.load(cp, mmap_mode="r")["db"].shape[0])
             if T <= window:
                 self.idx.append((i, 0, T))
             else:
@@ -109,12 +129,18 @@ class BridgeDataset(torch.utils.data.Dataset):
 
     def _load_raw(self, i):
         cp, fp = self.pairs[i]
-        g = np.load(cp)
+        kind, p1, p2 = self.src[i]
+        if kind == "npy":                # mmap 直读，无解压开销
+            db = np.load(p1, mmap_mode="r")
+            dbfs = np.load(p2, mmap_mode="r")
+        else:
+            g = np.load(p1)
+            db, dbfs = g["db"], g["dbfs"]
         f = np.load(fp)
         st = self.stats
         mel = _norm(f["mel_in"].astype(np.float32), st["mel_in_mean"], st["mel_in_std"])
         cqt = _norm(f["cqt_in"].astype(np.float32), st["cqt_in_mean"], st["cqt_in_std"])
-        return {"db": g["db"], "dbfs": g["dbfs"],
+        return {"db": db, "dbfs": dbfs,
                 "note": f["note"], "onset": f["onset"],
                 "vel": f["velocity"].astype(np.float32),
                 "pedal": f["pedal"].astype(np.float32),
@@ -237,8 +263,13 @@ def main():
     cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     pck = args.proxy if os.path.isabs(args.proxy) else os.path.join(HERE, args.proxy)
-    _one = sorted(glob.glob(os.path.join(cache, "*.npz")))[0]
-    _hop = float(np.load(_one, mmap_mode="r")["hop_ms"])
+    _normp = os.path.join(cache, "norm.json")
+    if os.path.exists(_normp):           # hop 以 norm.json 为准（npy 化后不依赖 npz）
+        with open(_normp, encoding="utf-8") as f:
+            _hop = float(json.load(f).get("hop_ms", 5.0))
+    else:
+        _one = sorted(glob.glob(os.path.join(cache, "*.npz")))[0]
+        _hop = float(np.load(_one, mmap_mode="r")["hop_ms"])
     if abs(_hop - 5.0) > 1e-6:     # 与 features.npz 的 5ms 网格绑定
         print("!! 缓存 hop=%.1fms 与 features 的 5ms 不一致（帧会错位一倍），"
               "请用 --hop_ms 5 重建缓存" % _hop, flush=True)
