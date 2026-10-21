@@ -51,12 +51,14 @@ class GridDataset(torch.utils.data.Dataset):
     """配对：cache/*.npz（音频网格）+ dataset/**/features.npz（MIDI 帧）。"""
 
     def __init__(self, cache_dir, root, split="train", window=512, stride=256,
-                 seed=0, ratios=(0.9, 0.05, 0.05), preload=True):
+                 seed=0, ratios=(0.9, 0.05, 0.05), preload=True,
+                 vel_mode="last_onset"):
         self.cache_dir = cache_dir
         self.root = root
         self.window = int(window)
         self.stride = int(stride)
         self.split = split
+        self.vel_mode = vel_mode
         feats = {}
         for p in glob.glob(os.path.join(root, "**", "features.npz"), recursive=True):
             rel = os.path.relpath(os.path.dirname(p), root)
@@ -129,8 +131,18 @@ class GridDataset(torch.utils.data.Dataset):
         # 下降沿：note 从 1 变 0（offset 不在 features 里，派生即可）
         off = np.zeros_like(note)
         off[1:] = note[:-1] * (1.0 - note[1:])
-        # 当前按住音的力度（按 onset 前向填充）
-        vnow = np.maximum.accumulate(vel * onset, axis=0) * note
+        # 当前按住音的力度 = 最近一次 onset 的力度（前向填充）。
+        # 不能用 cummax：抬键后更轻的重触会保留旧的更大力（信息丢失，代理只能
+        # 输出条件平均）。cummax 口径仅留作对照（--vel_mode cummax）。
+        if self.vel_mode == "cummax":
+            vnow = np.maximum.accumulate(vel * onset, axis=0) * note
+        else:
+            v = vel * onset                              # 仅 onset 帧非零
+            idx = np.where(v > 0, np.arange(T)[:, None], -1)
+            idx = np.maximum.accumulate(idx, axis=0)     # 每键：最近 onset 帧号
+            vnow = np.where(idx >= 0,
+                            np.take_along_axis(v, np.clip(idx, 0, None), axis=0),
+                            0.0) * note
         return (db[:T], dbfs[:T].astype(np.float32), note, onset, off, vnow,
                 pedal[:T].astype(np.float32))
 
@@ -281,7 +293,17 @@ def main():
     ap.add_argument("--hop_ms", type=float, default=0.0,
                     help="时间网格（0=用缓存 norm.json 里的值）")
     ap.add_argument("--preload", type=int, default=1, help="把网格全读进内存（默认开）")
+    ap.add_argument("--workers", type=int, default=4, help="DataLoader 进程数")
     ap.add_argument("--resume", action="store_true", help="从 last.pt 继续")
+    ap.add_argument("--vel_mode", default="last_onset",
+                    choices=["cummax", "last_onset"],
+                    help="vel_now 口径：last_onset=最近一次 onset 前向填充"
+                         "（修抬键后轻触重触的信息丢失）；cummax=历史最大（旧口径，仅对照）")
+    ap.add_argument("--init", default="",
+                    help="warm start：加载 ckpt 的模型权重（特征口径变更后的微调；"
+                         "不恢复 opt/best/history，best 重置，按 --ft_lr 重建调度）")
+    ap.add_argument("--ft_lr", type=float, default=0.0,
+                    help="warm start 时 OneCycle 的峰值 lr（0=用 --lr）")
     ap.add_argument("--log_every", type=int, default=20, help="每多少 step 报一次进度")
     args = ap.parse_args()
 
@@ -316,16 +338,19 @@ def main():
     oct_idx = np.floor(np.log2(freqs / 27.5)).astype(int)
 
     ds_tr = GridDataset(cache, root, "train", args.window, args.stride, seed=1,
-                        preload=bool(args.preload))
+                        preload=bool(args.preload), vel_mode=args.vel_mode)
     ds_va = GridDataset(cache, root, "val", args.window, args.stride, seed=2,
-                        preload=bool(args.preload))
+                        preload=bool(args.preload), vel_mode=args.vel_mode)
     print("train=%d val=%d 窗口=%d preload=%d"
           % (len(ds_tr), len(ds_va), args.window, args.preload), flush=True)
     if len(ds_tr) == 0 or len(ds_va) == 0:
         print("样本不足", flush=True)
         return 1
-    ld_tr = torch.utils.data.DataLoader(ds_tr, batch_size=args.batch, shuffle=True,
-                                        collate_fn=collate, drop_last=True)
+    ld_tr = torch.utils.data.DataLoader(
+        ds_tr, batch_size=args.batch, shuffle=True, collate_fn=collate,
+        drop_last=True, num_workers=args.workers,
+        persistent_workers=bool(args.workers > 0),
+        prefetch_factor=4 if args.workers > 0 else None)
     ld_va = torch.utils.data.DataLoader(ds_va, batch_size=max(1, args.batch // 2),
                                         shuffle=False, collate_fn=collate)
     device = args.device
@@ -359,6 +384,23 @@ def main():
               flush=True)
     if start_ep > args.epochs:
         args.epochs = start_ep
+    if args.init:
+        # warm start：特征口径（vel_now）变更后，旧权重当微调起点，不当第 N+1 个 epoch。
+        # 只加载模型；opt/best/history 全部重置，OneCycle 按本次 --epochs 重建。
+        ipath = args.init if os.path.isabs(args.init) else os.path.join(HERE, args.init)
+        ck = torch.load(ipath, map_location=device, weights_only=False)
+        model.load_state_dict(ck["model"])
+        ft_lr = args.ft_lr if args.ft_lr > 0 else args.lr
+        opt = torch.optim.AdamW(model.parameters(), lr=ft_lr, weight_decay=args.wd)
+        sched = torch.optim.lr_scheduler.OneCycleLR(
+            opt, max_lr=ft_lr, total_steps=max(1, args.epochs * len(ld_tr)))
+        best = 1e9
+        history = []
+        print("warm start %s：载入 ep%d val=%.2fdB 的权重（仅模型；opt/best/history "
+              "重置；ft_lr=%.2g，共 %d ep）"
+              % (ipath, ck.get("epoch", -1),
+                 (ck.get("val") or {}).get("mae_db", float("nan")),
+                 ft_lr, args.epochs), flush=True)
     t0 = time.time()
     for ep in range(start_ep, args.epochs + 1):
         model.train()
@@ -400,6 +442,7 @@ def main():
             acfg = {"n_bins": n_bins, "d": args.d,
                     "n_layers": args.layers, "window": args.window}
             ck = {"model": model.state_dict(), "cfg": acfg,
+                  "vel_mode": args.vel_mode,
                   "contract": make_contract(
                       "acoustic", model, args=vars(args),
                       stats_path=os.path.join(cache, "norm.json"),

@@ -148,8 +148,9 @@ def collate(batch):
     return out
 
 
-def soft_midi(logits, n_vel=32):
-    """主模型输出 -> 代理需要的软 MIDI 帧（全部可微）。"""
+def soft_midi(logits, n_vel=32, vel_mode="last_onset"):
+    """主模型输出 -> 代理需要的软 MIDI 帧（全部可微）。
+    vel_mode 必须与训练代理时的口径一致（train_acoustic --vel_mode）。"""
     note = torch.sigmoid(logits["note"])
     onset = torch.sigmoid(logits["onset"])
     pedal = torch.sigmoid(logits["pedal"])
@@ -158,16 +159,27 @@ def soft_midi(logits, n_vel=32):
                             dtype=p.dtype) / (n_vel - 1)).view(1, 1, 1, -1)
     vel_exp = (p * centers).sum(-1)                            # 期望力度 0..1（可微）
     s = vel_exp * onset
-    idx = torch.cummax(s, dim=1).indices
-    vnow = torch.gather(s, 1, idx) * note
+    if vel_mode == "cummax":        # 旧口径：历史最大
+        idx = torch.cummax(s, dim=1).indices
+        vnow = torch.gather(s, 1, idx) * note
+    else:
+        # 与 train_acoustic 对齐：最近一次 onset 前向填充。
+        # onset 是软 sigmoid，用 >0.5 判「这次算 onset」；被选中帧的值经 gather 可微。
+        B, T, K = s.shape
+        ar = torch.arange(T, device=s.device, dtype=torch.float32).view(1, T, 1)
+        sel = torch.where(onset > 0.5, ar.expand(B, T, K),
+                          torch.full((B, T, K), -1.0, device=s.device))
+        idx = sel.cummax(dim=1).values          # 最近一次 onset 帧号；-1=还没出现
+        vnow = torch.gather(s, 1, idx.clamp(min=0).long()) * (idx >= 0).float() * note
     # offset：主模型没有 offset 头，用预测 note 的下降沿（可微）
     off = torch.zeros_like(note)
     off[:, 1:] = F.relu(note[:, :-1] - note[:, 1:])
     return note, onset, off, vnow, pedal, vel_exp
 
 
-def acoustic_loss(proxy, logits, db, dbfs, pad_mask, mean, std, lam):
-    note, onset, off, vnow, pedal, _ = soft_midi(logits)
+def acoustic_loss(proxy, logits, db, dbfs, pad_mask, mean, std, lam,
+                  vel_mode="last_onset"):
+    note, onset, off, vnow, pedal, _ = soft_midi(logits, vel_mode=vel_mode)
     xin = torch.cat([note, onset, off, vnow, pedal], dim=-1)
     pred = proxy(xin)
     frame = pad_mask.bool() & (dbfs > -50.0)
@@ -176,10 +188,11 @@ def acoustic_loss(proxy, logits, db, dbfs, pad_mask, mean, std, lam):
 
 
 @torch.no_grad()
-def sensitivity(proxy, logits, db, dbfs, pad_mask, mean, std):
+def sensitivity(proxy, logits, db, dbfs, pad_mask, mean, std,
+                vel_mode="last_onset"):
     """代理对力度的敏感度：vnow ±0.3 时预测网格平均变化多少 dB。
     太小(<1dB) 说明把它接进 loss 也拿不到梯度。"""
-    note, onset, off, vnow, pedal, _ = soft_midi(logits)
+    note, onset, off, vnow, pedal, _ = soft_midi(logits, vel_mode=vel_mode)
     base = proxy(torch.cat([note, onset, off, vnow, pedal], -1))
     up = proxy(torch.cat([note, onset, off, (vnow + 0.3).clamp(0, 1), pedal], -1))
     frame = pad_mask.bool() & (dbfs > -50.0)
@@ -211,8 +224,14 @@ def main():
     ap.add_argument("--out", default="runs/bridge")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--preload", type=int, default=1, help="数据全读进内存（默认开）")
+    ap.add_argument("--workers", type=int, default=4, help="DataLoader 进程数")
+    ap.add_argument("--max_steps", type=int, default=0,
+                    help="每 epoch 最多多少 step（0=整遍；冒烟用）")
     ap.add_argument("--log_every", type=int, default=10, help="每多少 step 报一次")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--vel_mode", default="last_onset",
+                    choices=["cummax", "last_onset"],
+                    help="soft_midi 的 vel_now 口径，必须与代理 ckpt 训练时一致")
     args = ap.parse_args()
 
     cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
@@ -246,13 +265,22 @@ def main():
     print("代理 %s  n_bins=%d  val_MAE=%.2fdB" %
           (os.path.basename(os.path.dirname(pck)), cfg["n_bins"],
            ck["val"]["mae_db"]), flush=True)
+    p_vel = ck.get("vel_mode", "cummax")   # 旧 ckpt 无此字段 = cummax 口径
+    if p_vel != args.vel_mode:
+        print("!! 代理 vel_mode=%s 与 --vel_mode=%s 不一致：声学 loss 的输入口径 "
+              "会对不上（代理没见过的特征分布）。请用 --vel_mode %s"
+              % (p_vel, args.vel_mode, p_vel), flush=True)
+        return 2
 
     ds_tr = BridgeDataset(cache, root, "train", args.window, args.stride,
                           preload=bool(args.preload))
     ds_va = BridgeDataset(cache, root, "val", args.window, args.stride,
                           preload=bool(args.preload))
-    ld_tr = torch.utils.data.DataLoader(ds_tr, batch_size=args.batch, shuffle=True,
-                                        collate_fn=collate, drop_last=True)
+    ld_tr = torch.utils.data.DataLoader(
+        ds_tr, batch_size=args.batch, shuffle=True, collate_fn=collate,
+        drop_last=True, num_workers=args.workers,
+        persistent_workers=bool(args.workers > 0),
+        prefetch_factor=4 if args.workers > 0 else None)
     ld_va = torch.utils.data.DataLoader(ds_va, batch_size=2, shuffle=False,
                                         collate_fn=collate)
     print("train=%d val=%d 窗口=%d  lam=%.2f" % (len(ds_tr), len(ds_va),
@@ -307,7 +335,7 @@ def main():
                                        n_vel=model.n_vel, pos_weight=pos_weight)
             l_ac, ac_val = acoustic_loss(proxy, logits, b["db"].to(device),
                                         b["dbfs"].to(device), pad, mean_t, std_t,
-                                        args.lam)
+                                        args.lam, vel_mode=args.vel_mode)
             # 辅助头（音频->哪些键在响）：推理的迭代去噪用它做初值 init="aux"，
             # 不训这个头的话 init 是随机权重，复述直接崩（gap 会变成十几倍音符）
             if "aux_note" in logits and args.aux_w > 0:
@@ -331,6 +359,8 @@ def main():
                       % (ep, nb, tot_steps, 100.0 * nb / tot_steps,
                          acc["total"] / nb, acc["ac"] / nb, rate,
                          el / 60.0, eta / 60.0), flush=True)
+            if args.max_steps and nb >= args.max_steps:
+                break
         nb = max(1, nb)
         msg = "  ep %d  main=%.4f (n=%.2f o=%.2f v=%.2f p=%.2f)  L_ac=%.2fdB  %.1fs" % (
             ep, acc["total"] / nb, acc["note"] / nb, acc["onset"] / nb,
@@ -350,9 +380,10 @@ def main():
             vloss, vparts = compute_loss(vlog, vgt, vmasks, vpad,
                                          n_vel=model.n_vel, pos_weight=pos_weight)
             _, vac = acoustic_loss(proxy, vlog, vb["db"].to(device),
-                                   vb["dbfs"].to(device), vpad, mean_t, std_t, args.lam)
+                                   vb["dbfs"].to(device), vpad, mean_t, std_t, args.lam,
+                                   vel_mode=args.vel_mode)
             sens = sensitivity(proxy, vlog, vb["db"].to(device), vb["dbfs"].to(device),
-                               vpad, mean_t, std_t)
+                               vpad, mean_t, std_t, vel_mode=args.vel_mode)
         print(msg + "  | val=%.4f L_ac=%.2fdB  力度敏感度=%.2fdB/0.3vel"
               % (vparts["total"], vac, sens), flush=True)
         rec = {"epoch": ep, "train_main": acc["total"] / nb,
