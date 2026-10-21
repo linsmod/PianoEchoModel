@@ -1,0 +1,375 @@
+# -*- coding: utf-8 -*-
+"""
+train_bridge.py -- 主模型 <-> 声学代理 的端到端拉通（阶段 B + 声学损失）
+
+数据流：
+  主模型 (PianoSoundLLM)  ->  note/onset/velocity/pedal 概率
+        |  软值（不采样，保证可微）
+        v
+  [冻结] 声学代理 AcousticProxy -> 预测 CQT dB 网格 [T,295]
+        |  与 out.wav 算出的真实网格比
+        v
+  L_ac = masked L1(dB)      只在不低于 -50dBFS 的帧上算
+  L_total = L_main + lam * L_ac
+
+为什么用网格而不是 88 键包络：S1 实测基频带会被低音的 2/3/4 次谐波污染
+（吉他/钢琴的谐波正好落在别的键的基频 bin 上），低音基频本身又弱 20dB，
+所以"逐键能量"不是可靠接口。网格的锚点在**代理的输入通道**：每个键一个
+通道，只能影响自己的谐波 bin，梯度天然落到键上。
+
+用法：
+  H:\\Python\\Python310\\python.exe train_bridge.py --cache cache/grid_prog \\
+      --root dataset/ardour8/progressions --proxy runs/acoustic/prog3_30/best.pt \\
+      --epochs 3 --batch 4 --window 512 --lam 0.1 --tag bridge1
+"""
+import argparse
+import glob
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import trainlog                                 # noqa: E402
+from ckpt_meta import make_contract             # noqa: E402
+from metrics_stageA import MaskSampler          # noqa: E402
+from model import build_model                   # noqa: E402
+from stageA_loss import _wmean, compute_loss    # noqa: E402
+from train_acoustic import AcousticProxy, masked_db_loss    # noqa: E402
+
+
+def sample_masks(B, T, device, rate, seed=None):
+    if seed is None:
+        seed = int(torch.randint(0, 10 ** 6, (1,)).item())
+    return MaskSampler("random", rate=rate, seed=seed)(B, T, 88, 3, device)
+
+
+def _norm(x, mean, std, eps=1e-6):
+    return (x - np.asarray(mean, np.float32)) / (np.asarray(std, np.float32) + eps)
+
+
+class BridgeDataset(torch.utils.data.Dataset):
+    """cache/grid_prog/*.npz（音频网格）+ features.npz（MIDI + mel/cqt）。"""
+
+    def __init__(self, cache_dir, root, split="train", window=512, stride=256,
+                 ratios=(0.9, 0.05, 0.05), preload=True):
+        with open(os.path.join(root, "dataset_stats.json"), encoding="utf-8") as f:
+            self.stats = json.load(f)
+        feats = {}
+        for p in glob.glob(os.path.join(root, "**", "features.npz"), recursive=True):
+            rel = os.path.relpath(os.path.dirname(p), root)
+            feats[rel.replace(os.sep, "__")] = p
+        pairs = []
+        for p in sorted(glob.glob(os.path.join(cache_dir, "*.npz"))):
+            fp = feats.get(os.path.splitext(os.path.basename(p))[0])
+            if fp:
+                pairs.append((p, fp))
+        if not pairs:
+            raise RuntimeError("缓存与 features.npz 没配上")
+        n = len(pairs)
+        n_tr = int(round(n * ratios[0]))
+        n_va = int(round(n * ratios[1]))
+        self.pairs = {"train": pairs[:n_tr],
+                      "val": pairs[n_tr:n_tr + n_va]}[split]
+        self.window, self.stride, self.split = window, stride, split
+        self.idx = []
+        for i, (cp, _) in enumerate(self.pairs):
+            T = int(np.load(cp, mmap_mode="r")["db"].shape[0])
+            if T <= window:
+                self.idx.append((i, 0, T))
+            else:
+                step = stride if split == "train" else window
+                for s in range(0, T - window + 1, step):
+                    self.idx.append((i, s, window))
+        self._cache, self._order = {}, []
+        self.preload = bool(preload)
+        if self.preload:
+            for i in range(len(self.pairs)):
+                self._cache[i] = self._load_raw(i)
+
+    def __len__(self):
+        return len(self.idx)
+
+    def _load(self, i):
+        if i in self._cache:
+            return self._cache[i]
+        item = self._load_raw(i)
+        if not self.preload:
+            if len(self._order) >= 6:
+                self._cache.pop(self._order.pop(0), None)
+            self._order.append(i)
+        self._cache[i] = item
+        return item
+
+    def _load_raw(self, i):
+        cp, fp = self.pairs[i]
+        g = np.load(cp)
+        f = np.load(fp)
+        st = self.stats
+        mel = _norm(f["mel_in"].astype(np.float32), st["mel_in_mean"], st["mel_in_std"])
+        cqt = _norm(f["cqt_in"].astype(np.float32), st["cqt_in_mean"], st["cqt_in_std"])
+        return {"db": g["db"], "dbfs": g["dbfs"],
+                "note": f["note"], "onset": f["onset"],
+                "vel": f["velocity"].astype(np.float32),
+                "pedal": f["pedal"].astype(np.float32),
+                "audio": np.concatenate([mel, cqt], axis=1).astype(np.float16)}
+
+    def __getitem__(self, j):
+        i, s, w = self.idx[j]
+        d = self._load(i)
+        T = min(len(d["db"]), len(d["note"]))
+        e = min(T, s + w)
+        sl = slice(s, e)
+        return {"note": torch.from_numpy(d["note"][sl].astype(np.float32)),
+                "onset": torch.from_numpy(d["onset"][sl].astype(np.float32)),
+                "vel": torch.from_numpy(d["vel"][sl]),
+                "pedal": torch.from_numpy(d["pedal"][sl]),
+                "audio": torch.from_numpy(d["audio"][sl].astype(np.float32)),
+                "db": torch.from_numpy(d["db"][sl].astype(np.float32)),
+                "dbfs": torch.from_numpy(d["dbfs"][sl])}
+
+
+def collate(batch):
+    T = max(b["note"].shape[0] for b in batch)
+    out = {}
+    for k in ("note", "onset", "vel", "pedal", "audio", "db"):
+        out[k] = torch.stack([F.pad(b[k], (0, 0, 0, T - b[k].shape[0])) for b in batch])
+    out["dbfs"] = torch.stack([F.pad(b["dbfs"], (0, T - b["dbfs"].shape[0]))
+                              for b in batch])
+    out["pad_mask"] = torch.stack([torch.cat([torch.ones(b["note"].shape[0]),
+                                              torch.zeros(T - b["note"].shape[0])])
+                                   for b in batch])
+    return out
+
+
+def soft_midi(logits, n_vel=32):
+    """主模型输出 -> 代理需要的软 MIDI 帧（全部可微）。"""
+    note = torch.sigmoid(logits["note"])
+    onset = torch.sigmoid(logits["onset"])
+    pedal = torch.sigmoid(logits["pedal"])
+    p = torch.softmax(logits["velocity"], dim=-1)             # [B,T,88,32]
+    centers = (torch.arange(n_vel, device=p.device,
+                            dtype=p.dtype) / (n_vel - 1)).view(1, 1, 1, -1)
+    vel_exp = (p * centers).sum(-1)                            # 期望力度 0..1（可微）
+    s = vel_exp * onset
+    idx = torch.cummax(s, dim=1).indices
+    vnow = torch.gather(s, 1, idx) * note
+    # offset：主模型没有 offset 头，用预测 note 的下降沿（可微）
+    off = torch.zeros_like(note)
+    off[:, 1:] = F.relu(note[:, :-1] - note[:, 1:])
+    return note, onset, off, vnow, pedal, vel_exp
+
+
+def acoustic_loss(proxy, logits, db, dbfs, pad_mask, mean, std, lam):
+    note, onset, off, vnow, pedal, _ = soft_midi(logits)
+    xin = torch.cat([note, onset, off, vnow, pedal], dim=-1)
+    pred = proxy(xin)
+    frame = pad_mask.bool() & (dbfs > -50.0)
+    l_ac = masked_db_loss(pred, db, frame, mean, std)
+    return lam * l_ac, float(l_ac)
+
+
+@torch.no_grad()
+def sensitivity(proxy, logits, db, dbfs, pad_mask, mean, std):
+    """代理对力度的敏感度：vnow ±0.3 时预测网格平均变化多少 dB。
+    太小(<1dB) 说明把它接进 loss 也拿不到梯度。"""
+    note, onset, off, vnow, pedal, _ = soft_midi(logits)
+    base = proxy(torch.cat([note, onset, off, vnow, pedal], -1))
+    up = proxy(torch.cat([note, onset, off, (vnow + 0.3).clamp(0, 1), pedal], -1))
+    frame = pad_mask.bool() & (dbfs > -50.0)
+    m = frame.unsqueeze(-1).float()
+    dbv = (base * std + mean)
+    act = (dbv > (dbv.amax(-1, keepdim=True) - 50.0)).float()
+    w = m * act
+    d = ((up - base).abs() * w).sum() / w.sum().clamp(min=1)
+    return float(d)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cache", default="cache/grid_prog")
+    ap.add_argument("--root", default="dataset/ardour8/progressions")
+    ap.add_argument("--proxy", default="runs/acoustic/prog3_30/best.pt")
+    ap.add_argument("--preset", default="mid")
+    ap.add_argument("--epochs", type=int, default=3)
+    ap.add_argument("--batch", type=int, default=4)
+    ap.add_argument("--window", type=int, default=512)
+    ap.add_argument("--stride", type=int, default=256)
+    ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--lam", type=float, default=0.1)
+    ap.add_argument("--aux_w", type=float, default=0.2, help="辅助头（音频->键）权重")
+    ap.add_argument("--aux_pw", type=float, default=20.0)
+    ap.add_argument("--audio_dropout", type=float, default=0.15)
+    ap.add_argument("--mask_rate", type=float, default=0.6)
+    ap.add_argument("--tag", default="bridge1")
+    ap.add_argument("--out", default="runs/bridge")
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--preload", type=int, default=1, help="数据全读进内存（默认开）")
+    ap.add_argument("--log_every", type=int, default=10, help="每多少 step 报一次")
+    ap.add_argument("--resume", action="store_true")
+    args = ap.parse_args()
+
+    cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
+    root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
+    pck = args.proxy if os.path.isabs(args.proxy) else os.path.join(HERE, args.proxy)
+    _one = sorted(glob.glob(os.path.join(cache, "*.npz")))[0]
+    _hop = float(np.load(_one, mmap_mode="r")["hop_ms"])
+    if abs(_hop - 5.0) > 1e-6:     # 与 features.npz 的 5ms 网格绑定
+        print("!! 缓存 hop=%.1fms 与 features 的 5ms 不一致（帧会错位一倍），"
+              "请用 --hop_ms 5 重建缓存" % _hop, flush=True)
+        return 2
+    out_dir = os.path.join(HERE, args.out, args.tag)
+    os.makedirs(out_dir, exist_ok=True)
+    log_path = trainlog.setup(out_dir)
+    print("=" * 70, flush=True)
+    print("run=%s  日志=%s" % (args.tag, log_path), flush=True)
+    print("args: %s" % vars(args), flush=True)
+    device = args.device
+
+    ck = torch.load(pck, map_location=device, weights_only=False)
+    cfg = ck["cfg"]
+    proxy = AcousticProxy(cfg["n_bins"], d=cfg["d"], n_layers=cfg["n_layers"],
+                          max_len=cfg["window"] + 8).to(device)
+    proxy.load_state_dict(ck["model"])
+    proxy.eval()
+    for p in proxy.parameters():
+        p.requires_grad_(False)
+    mean_np, std_np = np.asarray(ck["mean"], np.float32), np.asarray(ck["std"], np.float32)
+    mean_t = torch.tensor(mean_np, device=device).view(1, 1, -1)
+    std_t = torch.tensor(std_np, device=device).view(1, 1, -1)
+    print("代理 %s  n_bins=%d  val_MAE=%.2fdB" %
+          (os.path.basename(os.path.dirname(pck)), cfg["n_bins"],
+           ck["val"]["mae_db"]), flush=True)
+
+    ds_tr = BridgeDataset(cache, root, "train", args.window, args.stride,
+                          preload=bool(args.preload))
+    ds_va = BridgeDataset(cache, root, "val", args.window, args.stride,
+                          preload=bool(args.preload))
+    ld_tr = torch.utils.data.DataLoader(ds_tr, batch_size=args.batch, shuffle=True,
+                                        collate_fn=collate, drop_last=True)
+    ld_va = torch.utils.data.DataLoader(ds_va, batch_size=2, shuffle=False,
+                                        collate_fn=collate)
+    print("train=%d val=%d 窗口=%d  lam=%.2f" % (len(ds_tr), len(ds_va),
+                                                 args.window, args.lam), flush=True)
+    if len(ds_tr) == 0:
+        print("样本不足", flush=True)
+        return 1
+
+    model = build_model(args.preset, dropout=0.1, audio_dim=256,
+                        audio_dropout=args.audio_dropout).to(device)
+    print("主模型 params=%.2fM" % (model.num_params() / 1e6), flush=True)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    pos_weight = {"note": 1.0, "onset": 20.0, "pedal": 1.0}
+
+    start_ep = 1
+    best_val = 1e9
+    history = []
+    last_path = os.path.join(out_dir, "last.pt")
+    if args.resume and os.path.exists(last_path):
+        rck = torch.load(last_path, map_location=device, weights_only=False)
+        model.load_state_dict(rck["model"])
+        start_ep = int(rck.get("epoch", 0)) + 1
+        best_val = float(rck.get("best_val", 1e9))
+        print("从 %s 继续：ep %d 起" % (last_path, start_ep), flush=True)
+    if start_ep > args.epochs:
+        args.epochs = start_ep
+    for ep in range(start_ep, args.epochs + 1):
+        model.train()
+        acc = {"total": 0.0, "note": 0.0, "onset": 0.0, "vel": 0.0,
+               "pedal": 0.0, "ac": 0.0}
+        nb = 0
+        tot_steps = len(ld_tr)
+        t0 = tep = time.time()
+        for b in ld_tr:
+            gt = {"note": b["note"].to(device), "onset": b["onset"].to(device),
+                  "velocity": b["vel"].to(device), "pedal": b["pedal"].to(device)}
+            audio = b["audio"].to(device)
+            pad = b["pad_mask"].to(device)
+            B, T = gt["note"].shape[:2]
+            masks = {k: v.to(device) for k, v in
+                     sample_masks(B, T, device, args.mask_rate).items()}
+            logits = model(gt["note"], gt["onset"], gt["velocity"], gt["pedal"],
+                           masks=masks, audio=audio)
+            loss, parts = compute_loss(logits, gt, masks, pad,
+                                       n_vel=model.n_vel, pos_weight=pos_weight)
+            l_ac, ac_val = acoustic_loss(proxy, logits, b["db"].to(device),
+                                        b["dbfs"].to(device), pad, mean_t, std_t,
+                                        args.lam)
+            # 辅助头（音频->哪些键在响）：推理的迭代去噪用它做初值 init="aux"，
+            # 不训这个头的话 init 是随机权重，复述直接崩（gap 会变成十几倍音符）
+            if "aux_note" in logits and args.aux_w > 0:
+                real3 = pad.bool().unsqueeze(-1).expand_as(gt["note"])
+                al = F.binary_cross_entropy_with_logits(
+                    logits["aux_note"], gt["note"], reduction="none",
+                    pos_weight=torch.tensor(float(args.aux_pw), device=device))
+                loss = loss + args.aux_w * _wmean(al, real3)
+            (loss + l_ac).backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            opt.zero_grad(set_to_none=True)
+            nb += 1
+            for k in ("total", "note", "onset", "vel", "pedal"):
+                acc[k] += parts[k]
+            acc["ac"] += ac_val
+            if nb % max(1, args.log_every) == 0 or nb == tot_steps:
+                el, rate, eta = trainlog.fmt_eta(nb, tot_steps, tep)
+                print("    ep %d  %d/%d (%.0f%%)  main=%.3f  L_ac=%.2fdB  "
+                      "%.2f it/s  已用 %.1fmin  剩余 %.1fmin"
+                      % (ep, nb, tot_steps, 100.0 * nb / tot_steps,
+                         acc["total"] / nb, acc["ac"] / nb, rate,
+                         el / 60.0, eta / 60.0), flush=True)
+        nb = max(1, nb)
+        msg = "  ep %d  main=%.4f (n=%.2f o=%.2f v=%.2f p=%.2f)  L_ac=%.2fdB  %.1fs" % (
+            ep, acc["total"] / nb, acc["note"] / nb, acc["onset"] / nb,
+            acc["vel"] / nb, acc["pedal"] / nb, acc["ac"] / nb, time.time() - t0)
+        # 验证 + 敏感度
+        model.eval()
+        vb = next(iter(ld_va))
+        with torch.no_grad():
+            vgt = {"note": vb["note"].to(device), "onset": vb["onset"].to(device),
+                   "velocity": vb["vel"].to(device), "pedal": vb["pedal"].to(device)}
+            vpad = vb["pad_mask"].to(device)
+            vB, vT = vgt["note"].shape[:2]
+            vmasks = {k: v.to(device) for k, v in
+                      sample_masks(vB, vT, device, args.mask_rate, seed=7).items()}
+            vlog = model(vgt["note"], vgt["onset"], vgt["velocity"], vgt["pedal"],
+                         masks=vmasks, audio=vb["audio"].to(device))
+            vloss, vparts = compute_loss(vlog, vgt, vmasks, vpad,
+                                         n_vel=model.n_vel, pos_weight=pos_weight)
+            _, vac = acoustic_loss(proxy, vlog, vb["db"].to(device),
+                                   vb["dbfs"].to(device), vpad, mean_t, std_t, args.lam)
+            sens = sensitivity(proxy, vlog, vb["db"].to(device), vb["dbfs"].to(device),
+                               vpad, mean_t, std_t)
+        print(msg + "  | val=%.4f L_ac=%.2fdB  力度敏感度=%.2fdB/0.3vel"
+              % (vparts["total"], vac, sens), flush=True)
+        rec = {"epoch": ep, "train_main": acc["total"] / nb,
+               "train_l_ac": acc["ac"] / nb, "val_main": vparts["total"],
+               "val_l_ac": vac, "sens": sens}
+        history.append(rec)
+        mcfg = {"dropout": 0.1, "audio_dim": 256,
+                "audio_dropout": args.audio_dropout}
+        ck = {"model": model.state_dict(), "args": vars(args), "proxy": pck,
+              "preset": args.preset, "model_cfg": mcfg,
+              "contract": make_contract(
+                  "B", model, args=vars(args),
+                  stats_path=os.path.join(root, "dataset_stats.json"),
+                  preset=args.preset, model_cfg=mcfg, hop_ms=5.0),
+              "epoch": ep, "best_val": min(best_val, vparts["total"]),
+              "val": rec, "history": history}
+        if vparts["total"] < best_val:
+            best_val = vparts["total"]
+            torch.save(ck, os.path.join(out_dir, "best.pt"))
+            print("    ^ best 更新：val=%.4f" % best_val, flush=True)
+        torch.save(ck, last_path)
+    print("DONE %s" % out_dir, flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,115 @@
+# -*- coding: utf-8 -*-
+"""
+eval_echo_gap.py -- 离线量一份「复述 gap」（和页面卡片同一个口径）
+
+页面上的 gap 来自 echo_bridge._gap：预测事件 vs 用户实际按键，
+±tol_ms 同键匹配 -> precision/recall/F1 + Δt(ms) + 力度 MAE。
+这里把同一段 out.wav 当作"麦克风听到的音频"喂给推理，GT 用 events.jsonl，
+所以能在不开设备的情况下比较不同 ckpt 的 gap。
+
+用法：
+  H:\\Python\\Python310\\python.exe eval_echo_gap.py \\
+      --ckpt runs/stageB/prog_audio2/best.pt --root dataset/ardour8/progressions --limit 10
+"""
+import argparse
+import glob
+import json
+import os
+import sys
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from audio_feats import load_wav_mono      # noqa: E402
+from echo_bridge import EchoBridge         # noqa: E402
+from inference import PianoInference       # noqa: E402
+
+
+class _Ctx(object):
+    """只为了调用 EchoBridge._gap（它只用到 cfg["tol_ms"]）。"""
+    cfg = {"tol_ms": 100.0}
+
+
+def load_gt(events_path):
+    user = []
+    with open(events_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            e = json.loads(line)
+            if e.get("status") == "note_on":
+                user.append({"sample": int(e.get("sample", 0)),
+                             "note": int(e["note"]),
+                             "velocity": int(e.get("velocity", 100)),
+                             "on": True})
+    return user
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ckpt", default="runs/stageB/prog_audio2/best.pt")
+    ap.add_argument("--stats", default="dataset/ardour8/progressions/dataset_stats.json")
+    ap.add_argument("--root", default="dataset/ardour8/progressions")
+    ap.add_argument("--limit", type=int, default=10)
+    ap.add_argument("--tail", type=int, default=1,
+                    help="1=取排序末尾的片段（更接近 test）")
+    ap.add_argument("--rounds", type=int, default=6)
+    args = ap.parse_args()
+
+    wavs = sorted(glob.glob(os.path.join(args.root, "**", "out.wav"), recursive=True))
+    wavs = [w for w in wavs if os.path.exists(
+        os.path.join(os.path.dirname(w), "events.jsonl"))]
+    if args.tail:
+        wavs = wavs[-args.limit:]
+    else:
+        wavs = wavs[:args.limit]
+
+    eng = PianoInference(args.ckpt, args.stats, rounds=args.rounds)
+    eng.load()
+    print("ckpt=%s  epoch=%s  ready=%s" % (os.path.basename(os.path.dirname(args.ckpt)),
+                                           getattr(eng, "epoch", "?"), eng.ready),
+          flush=True)
+
+    rows = []
+    for i, w in enumerate(wavs, 1):
+        pcm, sr = load_wav_mono(w)
+        r = eng.infer(pcm, sr)
+        if not r.get("ok"):
+            print("  %s 推理失败: %s" % (w, r.get("error")), flush=True)
+            continue
+        gt = load_gt(os.path.join(os.path.dirname(w), "events.jsonl"))
+        g = EchoBridge._gap(_Ctx(), r["events"], gt, sr)     # noqa: SLF001
+        g["clip"] = os.path.basename(os.path.dirname(w))
+        g["frames"] = r.get("frames")
+        g["ms"] = r.get("latency_ms")
+        rows.append(g)
+        print("  [%d/%d] %-26s pred=%3d gt=%3d F1=%.3f Δt=%s vel=%s (%.0fms)" %
+              (i, len(wavs), g["clip"][:26], g["pred_notes"], g["gt_notes"],
+               g["f1"], g["dt_ms"], g["vel_mae"], g["ms"] or 0), flush=True)
+
+    if not rows:
+        print("没有可用结果", flush=True)
+        return 1
+    def m(k):
+        v = [r[k] for r in rows if r[k] is not None]
+        return float(np.mean(v)) if v else float("nan")
+    print("\n=== 汇总（%d 段）===" % len(rows), flush=True)
+    print("F1=%.3f   precision=%.3f   recall=%.3f   Δt=%.1fms   力度MAE=%.1f   "
+          "平均推理 %.0fms"
+          % (m("f1"), m("precision"), m("recall"), m("dt_ms"), m("vel_mae"),
+             m("ms")), flush=True)
+    out = os.path.join(os.path.dirname(args.ckpt), "echo_gap.json")
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump({"ckpt": args.ckpt, "rows": rows,
+                   "mean": {k: m(k) for k in ("f1", "precision", "recall",
+                                              "dt_ms", "vel_mae", "ms")}},
+                  f, ensure_ascii=False, indent=2)
+    print("写入 %s" % out, flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

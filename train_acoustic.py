@@ -35,6 +35,7 @@ import torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import trainlog                                  # noqa: E402
 from ckpt_meta import make_contract      # noqa: E402
 
 N_KEYS = 88
@@ -50,7 +51,7 @@ class GridDataset(torch.utils.data.Dataset):
     """配对：cache/*.npz（音频网格）+ dataset/**/features.npz（MIDI 帧）。"""
 
     def __init__(self, cache_dir, root, split="train", window=512, stride=256,
-                 seed=0, ratios=(0.9, 0.05, 0.05)):
+                 seed=0, ratios=(0.9, 0.05, 0.05), preload=True):
         self.cache_dir = cache_dir
         self.root = root
         self.window = int(window)
@@ -90,6 +91,12 @@ class GridDataset(torch.utils.data.Dataset):
         self._cache = {}
         self._order = []
         self.rng = np.random.RandomState(seed)
+        self.preload = bool(preload)
+        if self.preload:
+            # npz 解压是训练里最大的固定开销（每段 1.5MB，随机取样几乎必 miss），
+            # 段数不多时直接全量读进内存；db 保持 float16，切片时再转 float32
+            for i in range(len(self.pairs)):
+                self._cache[i] = self._load_raw(i)
 
     def __len__(self):
         return len(self.idx)
@@ -97,6 +104,15 @@ class GridDataset(torch.utils.data.Dataset):
     def _load(self, i):
         if i in self._cache:
             return self._cache[i]
+        item = self._load_raw(i)
+        if not self.preload:
+            if len(self._order) >= 8:
+                self._cache.pop(self._order.pop(0), None)
+            self._order.append(i)
+        self._cache[i] = item
+        return item
+
+    def _load_raw(self, i):
         cp, fp = self.pairs[i]
         g = np.load(cp)
         db = g["db"]                     # [T,295] float16
@@ -115,13 +131,8 @@ class GridDataset(torch.utils.data.Dataset):
         off[1:] = note[:-1] * (1.0 - note[1:])
         # 当前按住音的力度（按 onset 前向填充）
         vnow = np.maximum.accumulate(vel * onset, axis=0) * note
-        item = (db[:T], dbfs[:T].astype(np.float32), note, onset, off, vnow,
+        return (db[:T], dbfs[:T].astype(np.float32), note, onset, off, vnow,
                 pedal[:T].astype(np.float32))
-        if len(self._order) >= 8:
-            self._cache.pop(self._order.pop(0), None)
-        self._cache[i] = item
-        self._order.append(i)
-        return item
 
     def __getitem__(self, j):
         i, s, w = self.idx[j]
@@ -267,28 +278,49 @@ def main():
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--eval_only", default="")
     ap.add_argument("--max_steps", type=int, default=0)
+    ap.add_argument("--hop_ms", type=float, default=0.0,
+                    help="时间网格（0=用缓存 norm.json 里的值）")
+    ap.add_argument("--preload", type=int, default=1, help="把网格全读进内存（默认开）")
+    ap.add_argument("--resume", action="store_true", help="从 last.pt 继续")
+    ap.add_argument("--log_every", type=int, default=20, help="每多少 step 报一次进度")
     args = ap.parse_args()
 
     cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     out_dir = os.path.join(HERE, args.out, args.tag)
     os.makedirs(out_dir, exist_ok=True)
+    log_path = trainlog.setup(out_dir)
+    print("=" * 70, flush=True)
+    print("run=%s  日志=%s" % (args.tag, log_path), flush=True)
+    print("args: %s" % vars(args), flush=True)
 
     with open(os.path.join(cache, "norm.json"), encoding="utf-8") as f:
         norm = json.load(f)
+    if not args.hop_ms:
+        args.hop_ms = float(norm.get("hop_ms", 5.0))
+    if abs(args.hop_ms - 5.0) > 1e-6:
+        print("!! 缓存 hop=%.1fms，与 features.npz 的 5ms 网格不一致："
+              "帧 t 会和 MIDI 帧 2t 配对（监督整体错位一倍）。\n"
+              "   请用 --hop_ms 5 重建缓存：audio_grid.py --build-cache --hop_ms 5"
+              % args.hop_ms, flush=True)
+        return 2
     mean_np = np.array(norm["mean"], dtype=np.float32)
     std_np = np.array(norm["std"], dtype=np.float32).clip(min=0.5)
     n_bins = len(mean_np)
-    print("cache=%s  n_bins=%d  有声帧=%d" % (cache, n_bins, norm["frames"]), flush=True)
+    print("cache=%s  n_bins=%d  有声帧=%d  hop=%.1fms"
+          % (cache, n_bins, norm["frames"], args.hop_ms), flush=True)
 
     freq_min = 27.5
     bpo = int(norm["bpo"])
     freqs = freq_min * 2.0 ** (np.arange(n_bins) / bpo)
     oct_idx = np.floor(np.log2(freqs / 27.5)).astype(int)
 
-    ds_tr = GridDataset(cache, root, "train", args.window, args.stride, seed=1)
-    ds_va = GridDataset(cache, root, "val", args.window, args.stride, seed=2)
-    print("train=%d val=%d 窗口=%d" % (len(ds_tr), len(ds_va), args.window), flush=True)
+    ds_tr = GridDataset(cache, root, "train", args.window, args.stride, seed=1,
+                        preload=bool(args.preload))
+    ds_va = GridDataset(cache, root, "val", args.window, args.stride, seed=2,
+                        preload=bool(args.preload))
+    print("train=%d val=%d 窗口=%d preload=%d"
+          % (len(ds_tr), len(ds_va), args.window, args.preload), flush=True)
     if len(ds_tr) == 0 or len(ds_va) == 0:
         print("样本不足", flush=True)
         return 1
@@ -310,11 +342,30 @@ def main():
 
     best = 1e9
     history = []
+    start_ep = 1
+    last_path = os.path.join(out_dir, "last.pt")
+    if args.resume and os.path.exists(last_path):
+        ck = torch.load(last_path, map_location=device, weights_only=False)
+        model.load_state_dict(ck["model"])
+        if ck.get("opt") is not None:
+            try:
+                opt.load_state_dict(ck["opt"])
+            except Exception:      # noqa: BLE001
+                print("优化器状态没对上，只恢复权重", flush=True)
+        best = float(ck.get("best", 1e9))
+        history = list(ck.get("history") or [])
+        start_ep = int(ck.get("epoch", 0)) + 1
+        print("从 %s 继续：ep %d 起，best=%.2fdB" % (last_path, start_ep, best),
+              flush=True)
+    if start_ep > args.epochs:
+        args.epochs = start_ep
     t0 = time.time()
-    for ep in range(1, args.epochs + 1):
+    for ep in range(start_ep, args.epochs + 1):
         model.train()
         tr = 0.0
         nb = 0
+        tot_steps = len(ld_tr)
+        tep = time.time()
         for b in ld_tr:
             x = b["x"].to(device)
             db = b["db"].to(device)
@@ -328,6 +379,14 @@ def main():
             sched.step()
             tr += float(loss)
             nb += 1
+            if nb % max(1, args.log_every) == 0 or nb == tot_steps:
+                el, rate, eta = trainlog.fmt_eta(nb, tot_steps, tep)
+                print("    ep %d  %d/%d (%.0f%%)  loss=%.2fdB  %.2f it/s  "
+                      "已用 %.1fmin  剩余 %.1fmin"
+                      % (ep, nb, tot_steps, 100.0 * nb / tot_steps,
+                         tr / nb, rate, el / 60.0, eta / 60.0), flush=True)
+            if args.max_steps and nb >= args.max_steps:
+                break
         tr /= max(1, nb)
         if True:      # 每个 epoch 都报，别让命令静默太久
             vm = evaluate(model, ld_va, mean_t, std_t, device, oct_idx)
@@ -338,21 +397,26 @@ def main():
                                                 vm["oct%d_r2" % o]) for o in octs)
             print(msg + "  %.1fmin" % ((time.time() - t0) / 60.0), flush=True)
             history.append({"epoch": ep, "train": tr, **vm})
+            acfg = {"n_bins": n_bins, "d": args.d,
+                    "n_layers": args.layers, "window": args.window}
+            ck = {"model": model.state_dict(), "cfg": acfg,
+                  "contract": make_contract(
+                      "acoustic", model, args=vars(args),
+                      stats_path=os.path.join(cache, "norm.json"),
+                      preset=None, model_cfg=acfg, hop_ms=args.hop_ms),
+                  "mean": mean_np, "std": std_np, "norm": norm,
+                  "val": vm, "epoch": ep, "best": best, "history": history,
+                  "opt": opt.state_dict()}
             if vm["mae_db"] < best:
                 best = vm["mae_db"]
-                acfg = {"n_bins": n_bins, "d": args.d,
-                        "n_layers": args.layers, "window": args.window}
-                torch.save({"model": model.state_dict(),
-                            "cfg": acfg,
-                            "contract": make_contract(
-                                "acoustic", model, args=vars(args),
-                                stats_path=os.path.join(cache, "norm.json"),
-                                preset=None, model_cfg=acfg, hop_ms=args.hop_ms),
-                            "mean": mean_np, "std": std_np, "norm": norm,
-                            "val": vm, "epoch": ep},
-                           os.path.join(out_dir, "best.pt"))
-    with open(os.path.join(out_dir, "history.json"), "w", encoding="utf-8") as f:
-        json.dump({"args": vars(args), "history": history}, f, indent=2)
+                ck["best"] = best
+                torch.save(ck, os.path.join(out_dir, "best.pt"))
+                print("    ^ best 更新：val MAE %.2fdB" % best, flush=True)
+            torch.save(ck, last_path)
+            with open(os.path.join(out_dir, "history.json"), "w",
+                      encoding="utf-8") as f:
+                json.dump({"args": vars(args), "history": history, "best": best},
+                          f, ensure_ascii=False, indent=2)
     print("DONE best val MAE %.2f dB  %s" % (best, out_dir), flush=True)
     return 0
 

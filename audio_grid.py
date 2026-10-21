@@ -540,7 +540,9 @@ def main():
     ap.add_argument("--limit", type=int, default=200)
     ap.add_argument("--bpo", type=int, default=36, help="每八度 bin 数（36=每半音 3）")
     ap.add_argument("--fmax", type=float, default=8000.0)
-    ap.add_argument("--hop_ms", type=float, default=10.0)
+    # 必须与 features.npz 的 5ms 网格一致：网格帧 t 要和 MIDI 帧 t 对齐，
+    # 否则监督信号在时间上被拉伸（10ms 缓存配 5ms 特征 = 整体错位一倍）
+    ap.add_argument("--hop_ms", type=float, default=5.0)
     ap.add_argument("--seed", type=int, default=0, help="抽样打乱种子（0=按路径顺序）")
     ap.add_argument("--save", default="", help="把每段的网格缓存到该目录")
     ap.add_argument("--align", action="store_true",
