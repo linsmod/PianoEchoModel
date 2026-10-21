@@ -124,7 +124,8 @@ def serialize_recording(rec_dir, hop_ms=HOP_MS, n_mels=128, n_cqt=128,
     if not os.path.exists(events_path):
         raise FileNotFoundError("缺少 %s" % events_path)
     # 环境音缺失时（如测试集只渲染了 out.wav）退化为用渲染音频作输入
-    if os.path.exists(env_wav):
+    has_env = os.path.exists(env_wav)
+    if has_env:
         env, sr = load_wav_mono(env_wav)
     elif os.path.exists(render_wav):
         env, sr = load_wav_mono(render_wav)
@@ -132,7 +133,8 @@ def serialize_recording(rec_dir, hop_ms=HOP_MS, n_mels=128, n_cqt=128,
         raise FileNotFoundError("缺少 %s 与 %s" % (env_wav, render_wav))
     hop_samples = max(1, int(round(sr * hop_ms / 1000.0)))
 
-    # 音频特征（决定帧数 T）
+    # 音频特征（决定帧数 T）。log 幅值存 float16 足够（相对精度 ~1e-3），
+    # 体积只有 float32 的一半；这个量级对训练没有可测影响。
     mel_in, cqt_in = audio_features(env, sr, hop_ms=hop_ms,
                                     n_mels=n_mels, n_cqt=n_cqt)
     T = mel_in.shape[0]
@@ -147,20 +149,6 @@ def serialize_recording(rec_dir, hop_ms=HOP_MS, n_mels=128, n_cqt=128,
 
     note, onset, velocity, pedal = midi_to_frames(events, T, hop_samples)
 
-    # 渲染音频特征（阶段 C 代理用，可选）
-    mel_out = np.zeros((T, n_mels), dtype=np.float32)
-    cqt_out = np.zeros((T, n_cqt), dtype=np.float32)
-    if os.path.exists(render_wav):
-        try:
-            render, sr2 = load_wav_mono(render_wav)
-            m2, c2 = audio_features(render, sr2, hop_ms=hop_ms,
-                                    n_mels=n_mels, n_cqt=n_cqt)
-            n = min(T, m2.shape[0])
-            mel_out[:n] = m2[:n]
-            cqt_out[:n] = c2[:n]
-        except Exception:  # noqa: BLE001
-            pass
-
     meta = {
         "n_frames": T,
         "sample_rate": int(sr),
@@ -170,24 +158,56 @@ def serialize_recording(rec_dir, hop_ms=HOP_MS, n_mels=128, n_cqt=128,
         "n_notes": N_NOTES,
         "vel_buckets": VEL_BUCKETS,
         "n_midi_events": len(events),
+        "audio_dtype": "float16",
+        # 没有 out_with_env.wav 时，输入音频就是渲染音频 -> mel_out/cqt_out
+        # 与 *_in 完全相同，不再重复存（读侧按此标志回退）。
+        "audio_out_dup": (not has_env),
     }
-    np.savez_compressed(
-        out_path,
-        note=note, onset=onset, velocity=velocity, pedal=pedal,
-        mel_in=mel_in, cqt_in=cqt_in, mel_out=mel_out, cqt_out=cqt_out,
-        meta=np.array([json.dumps(meta, ensure_ascii=False)]),
-    )
+    arrays = {
+        "note": note, "onset": onset, "velocity": velocity, "pedal": pedal,
+        "mel_in": mel_in.astype(np.float16),
+        "cqt_in": cqt_in.astype(np.float16),
+        "meta": np.array([json.dumps(meta, ensure_ascii=False)]),
+    }
+    # 只有「环境音与渲染音不同」时才另存渲染侧特征（阶段 C 代理训练用）
+    if has_env and os.path.exists(render_wav):
+        try:
+            render, sr2 = load_wav_mono(render_wav)
+            m2, c2 = audio_features(render, sr2, hop_ms=hop_ms,
+                                    n_mels=n_mels, n_cqt=n_cqt)
+            n = min(T, m2.shape[0])
+            mo = np.zeros((T, n_mels), dtype=np.float16)
+            co = np.zeros((T, n_cqt), dtype=np.float16)
+            mo[:n] = m2[:n].astype(np.float16)
+            co[:n] = c2[:n].astype(np.float16)
+            arrays["mel_out"] = mo
+            arrays["cqt_out"] = co
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 先写临时文件再原子替换：中途失败不会留下半截 npz
+    # 注意：必须传文件对象，否则 np.savez 会按后缀自动补 .npz，os.replace 找不到文件
+    tmp = out_path + ".tmp"
+    with open(tmp, "wb") as f:
+        np.savez_compressed(f, **arrays)
+    os.replace(tmp, out_path)
     return out_path
 
 
 def features_of(rec_dir):
-    """读回 features.npz，返回 dict（含 meta 解析）。"""
+    """读回 features.npz，返回 dict（含 meta 解析）。
+
+    mel_out/cqt_out 在 audio_out_dup（没有环境音）时不存在，这里回退为 *_in。
+    """
     d = np.load(os.path.join(rec_dir, "features.npz"), allow_pickle=False)
     meta = json.loads(str(d["meta"][0]))
+    has_out = "mel_out" in d.files
     return {
         "note": d["note"], "onset": d["onset"], "velocity": d["velocity"],
         "pedal": d["pedal"], "mel_in": d["mel_in"], "cqt_in": d["cqt_in"],
-        "mel_out": d["mel_out"], "cqt_out": d["cqt_out"], "meta": meta,
+        "mel_out": d["mel_out"] if has_out else d["mel_in"],
+        "cqt_out": d["cqt_out"] if has_out else d["cqt_in"],
+        "meta": meta,
     }
 
 

@@ -198,6 +198,11 @@
     <div class="cell" id="c-midi2" data-state="idle" data-act="midi2"
          data-hint="第二路 MIDI 输入：点击重新扫描设备">
       <div class="k"><i class="dot"></i>MIDI 输入 2</div><div class="v" id="i-midi2">-</div></div>
+    <div class="cell" id="c-echo" data-state="idle" data-act="echo"
+         data-hint="点击启动复述（停手约 0.7 秒自动复述）／再点停止／双击立刻复述一次">
+      <div class="k"><i class="dot"></i>LLM 复述</div>
+      <div class="v" id="i-echo">未启动</div>
+      <div class="v sub" id="i-echo-sub"></div></div>
   </div>
 </div>
 
@@ -218,6 +223,15 @@
     </label>
     <label class="chk">力度 <input type="range" id="velocity" min="1" max="127" value="100"
       style="width:90px;vertical-align:middle"> <span id="velocity-val">100</span></label>
+    <label class="chk" title="复述取最近多少秒的音频">复述窗
+      <select id="echo-sec" style="min-width:74px">
+        <option value="3">3 秒</option>
+        <option value="5" selected>5 秒</option>
+        <option value="8">8 秒</option>
+      </select>
+    </label>
+    <button class="mini" id="echo-go" title="立刻把最近这段送去复述（不用等停手）">复述一次</button>
+    <button class="mini" id="echo-stop" title="停掉模型正在弹的音">停</button>
   </div>
   <div id="keyboard"></div>
 </div>
@@ -320,7 +334,7 @@ function cardErr(name, detail) {
 // 保留、不被通用描述冲掉）已不代表当前状态，必须连同文本与灯一起清掉，
 // 否则这一轮哪怕正常，悬停提示里仍是上轮的旧错误，直到变绿才被覆盖
 function resetCards() {
-  for (const name of ['driver', 'vst', 'midi', 'midi2']) {
+  for (const name of ['driver', 'vst', 'midi', 'midi2', 'echo']) {
     CARD_TEXT.delete(name);
     CARD_ERR.delete(name);
     const el = $('c-' + name);
@@ -721,6 +735,9 @@ async function runCardAction(act) {
     const slot = act === 'midi2' ? 1 : 0;
     await refreshMidiList();
     if ($(MIDI_SLOTS[slot].sel).value !== '') await doMidiOpen(slot, true);  // 服务端幂等
+  } else if (act === 'echo') {
+    // 复述卡：点击启动/停止（启动即自动模式，停手约 0.7s 自动复述一句）
+    await echoSet(!echoOn);
   }
 }
 document.querySelectorAll('.info .cell[data-act]').forEach(el => {
@@ -1005,7 +1022,10 @@ const LOAD_STEPS = [
   ['connect', '连接设备并启动输出'],
   ['vst', '加载 VST 音源'],
   ['midi', '接入 MIDI 输入'],
+  ['echo', '加载 LLM 复述模型'],
 ];
+// 可选步骤：失败不阻挡进入（比如用没装 torch 的 Python 启动 server）
+const OPTIONAL_STEPS = new Set(['echo']);
 function renderSteps() {
   $('steps').innerHTML = LOAD_STEPS.map(([id, txt]) =>
     `<div class="step" id="step-${id}"><span class="ico"></span>` +
@@ -1115,7 +1135,33 @@ async function bootstrap() {
     }
   })();
 
-  await Promise.all([trackA, trackB, trackC]);
+  // LLM 复述模型：和设备/音源/MIDI 并行加载（服务端后台线程，不阻塞这一步）
+  const trackF = (async () => {
+    setStep('echo', 'active');
+    try {
+      const r = await post('/api/echo/model', { action: 'load', warmup: true });
+      if (!r || !r.ok) throw new Error((r && r.error) || '模型加载请求失败');
+      const t0 = performance.now();
+      while (performance.now() - t0 < 40000) {
+        const j = await get('/api/echo/state');
+        const st = (j && j.state) || {};
+        const m = st.model || {};
+        if (st.service_ok) {
+          setStep('echo', 'done', (m.device || 'cuda') + ' · ' +
+            (m.load_sec ? m.load_sec + 's' : Math.round(performance.now() - t0) + 'ms'));
+          return;
+        }
+        if (m.error) { setStep('echo', 'warn', m.error); return; }
+        setStep('echo', 'active', ((performance.now() - t0) / 1000).toFixed(1) + 's');
+        await new Promise(res => setTimeout(res, 400));
+      }
+      setStep('echo', 'warn', '加载超时');
+    } catch (e) {
+      setStep('echo', 'warn', String((e && e.message) || e));
+    }
+  })();
+
+  await Promise.all([trackA, trackB, trackC, trackF]);
 
   // 下拉框里的选择已校验过「插件是否还存在」
   wantVst = $('vstlist').value;
@@ -1160,6 +1206,7 @@ async function bootstrap() {
 
   // 没全绿先确认才进入：设备/音源/MIDI 有失败时，进来也弹不了、看不见原因
   const bad = LOAD_STEPS.filter(([id]) => {
+    if (OPTIONAL_STEPS.has(id)) return false;      // 复述模型加载失败不阻挡进入
     const el = $('step-' + id);
     return !el || !el.classList.contains('done');
   });
@@ -1234,6 +1281,126 @@ async function reconnect() {
 addEventListener('pagehide', () => {
   try { navigator.sendBeacon('/api/session/close', '{}'); } catch (e) { /* ignore */ }
 });
+
+// ---------------- 复述（echo）：我弹什么，模型弹什么 ----------------
+// 状态卡「LLM 复述」：点击启动/停止（启动即自动模式：停手 0.7s 后复述一句），
+// 双击立刻复述一次。服务端从引擎环形缓冲取音频 -> echo_service(8770, torch)
+// -> MIDI 回来重弹；同时用按键日志算 gap（note F1 / 起音 F1 / 力度 / 时延）。
+let echoOn = false;        // 本页认为复述是否开着（服务端为准，轮询会纠正）
+let echoLastT = 0;
+
+function echoNum(v, digits) {
+  return (v === null || v === undefined || !isFinite(v)) ? '-' : Number(v).toFixed(digits);
+}
+
+// 把服务端状态画到卡片上（卡片灯：idle 灰 / busy 蓝 / ok 绿 / err 红）
+function echoGapText(g) {
+  if (!g) return '';
+  const dt = (g.dt_ms === null || g.dt_ms === undefined)
+    ? '-' : (echoNum(g.dt_ms, 0) + 'ms');
+  return 'F1 ' + echoNum(g.f1, 2) + ' · 命中 ' + (g.matched || 0) + '/' +
+         (g.gt_notes || 0) + ' · ' + dt + ' · 力度 ' + echoNum(g.vel_mae, 0);
+}
+function paintEchoCard(st, errText) {
+  if (!st) return;
+  const sub = $('i-echo-sub');
+  const svc = st.service || {};
+  const m = st.model || {};
+  const g = (st.last && st.last.gap) || null;
+  // 1) 模型正在加载（页面加载阶段也会走到这里，进度步骤里同步显示）
+  if (svc.starting) {
+    refreshCard('echo', 'busy', '模型加载中（首次约 3 秒）');
+    $('i-echo').textContent = '加载中…';
+    sub.textContent = m.ckpt || '';
+    return;
+  }
+  // 2) 模型不可用（server 用没装 torch 的 Python 启动时会走这里）
+  if (!st.service_ok) {
+    refreshCard('echo', 'err', svc.error ||
+      '模型未加载：server 需用 H:\\Python\\Python310\\python.exe 启动');
+    $('i-echo').textContent = svc.error ? '模型出错' : '模型未加载';
+    sub.textContent = svc.error ? '看服务端控制台' : '';
+    return;
+  }
+  // 3) 模型就绪但复述没开（页面加载完就是这个状态）
+  if (!st.enabled) {
+    refreshCard('echo', 'idle', '模型已就绪，点击启动（启动后停手约 0.7s 自动复述）');
+    $('i-echo').textContent = '就绪';
+    sub.textContent = (m.device || 'cuda') +
+      (m.load_sec ? ' · ' + m.load_sec + 's' : '') + ' · 点击启动';
+    return;
+  }
+  if (st.busy) {
+    refreshCard('echo', 'busy', '推理中');
+    $('i-echo').textContent = '推理中…';
+    return;
+  }
+  if (errText || st.error) {
+    refreshCard('echo', 'err', errText || st.error);
+    $('i-echo').textContent = '出错';
+    return;
+  }
+  if (g && st.last) {
+    refreshCard('echo', 'ok', '已复述：' + (st.last.n_events || 0) + ' 个事件，推理 ' +
+      echoNum(st.last.infer_ms, 0) + 'ms，往返 ' + echoNum(st.last.roundtrip_ms, 0) +
+      'ms，预测 ' + (g.pred_notes || 0) + ' 个音（真 ' + (g.gt_notes || 0) + '）');
+  } else {
+    refreshCard('echo', 'ok', st.auto ? '已启动（自动复述）：等你弹…' : '已启动：等你弹…');
+  }
+  $('i-echo').textContent = st.auto ? '自动' : '手动';
+  sub.textContent = g ? echoGapText(g) : '等你弹…';
+}
+
+async function echoSet(on) {
+  const body = { enabled: on, auto: on, seconds: +$('echo-sec').value };
+  const j = await post('/api/echo/config', body);
+  echoOn = !!(j && j.ok && j.state && j.state.enabled);
+  paintEchoCard(j && j.state);
+  if (!echoOn) $('i-echo').textContent = '未启动';
+  return j;
+}
+
+async function echoTriggerOnce() {
+  refreshCard('echo', 'busy', '推理中');
+  $('i-echo').textContent = '推理中…';
+  try {
+    const r = await post('/api/echo/trigger', {});
+    if (r && r.ok) {
+      echoLastT = r.t;
+      $('i-echo').textContent = '自动';
+      $('i-echo-sub').textContent = echoGapText(r.gap);
+      refreshCard('echo', 'ok', '已复述：' + (r.n_events || 0) + ' 个事件，推理 ' +
+        echoNum(r.infer_ms, 0) + 'ms');
+    } else {
+      refreshCard('echo', 'err', (r && r.error) || '复述失败');
+      $('i-echo').textContent = '出错';
+    }
+  } catch (e) {
+    refreshCard('echo', 'err', '请求失败: ' + e);
+  }
+}
+
+$('echo-sec').onchange = () => { if (echoOn) echoSet(true); };
+$('echo-go').onclick = () => echoTriggerOnce();
+$('echo-stop').onclick = async () => {
+  try { await post('/api/echo/panic', {}); refreshCard('echo', 'ok', '已停止发声'); }
+  catch (e) { refreshCard('echo', 'err', '停止失败: ' + e); }
+};
+// 轮询服务端状态把结果画到卡片上（模型状态也在里面：加载中/就绪/出错）
+// 一直轮询：加载阶段模型是后台加载的，卡片要能跟着变；服务端在进程内，开销可忽略
+async function echoTick() {
+  try {
+    const j = await get('/api/echo/state');
+    if (j && j.ok && j.state) {
+      const st = j.state;
+      echoOn = !!st.enabled;
+      paintEchoCard(st);
+      if (st.last && st.last.t !== echoLastT) echoLastT = st.last.t;
+    }
+  } catch (e) { /* 断线时忽略 */ }
+  setTimeout(echoTick, 700);
+}
+echoTick();
 
 bootstrap();
 </script>

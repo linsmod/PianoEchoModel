@@ -85,23 +85,39 @@ def main():
     cqt_out_s = Welford(128)
 
     entries = []
+    bad = []
     t0 = last = time.time()
     for i, name in enumerate(names, 1):
         rec_dir = os.path.join(rec_root, name)
+        npz = os.path.join(rec_dir, "features.npz")
         try:
             serialize_recording(rec_dir, hop_ms=args.hop_ms, force=args.force)
+            # 读回 + 校验：损坏/截断的 npz（例如渲染进程被强杀时写了一半）
+            # 会在解压时抛 BadZipFile / zlib.error，必须在这里兜住
+            z = np.load(npz, allow_pickle=False)
+            try:
+                has_out = "mel_out" in z.files   # audio_out_dup 时没有 *_out
+                mel_in = z["mel_in"]
+                cqt_in = z["cqt_in"]
+                mel_out = z["mel_out"] if has_out else mel_in
+                cqt_out = z["cqt_out"] if has_out else cqt_in
+                meta = json.loads(str(z["meta"][0]))
+            finally:
+                z.close()
+            if mel_in.shape[0] != int(meta["n_frames"]):
+                raise ValueError("帧数不一致 %s vs meta %s"
+                                 % (mel_in.shape[0], meta["n_frames"]))
         except Exception as e:  # noqa: BLE001
             if getattr(args, "strict", False):
-                print("!!! 序列化失败，立即停止：%s: %s" % (name, e), flush=True)
+                print("!!! 读取失败，立即停止：%s: %s" % (name, e), flush=True)
                 raise
             print(" 跳过 %s: %s" % (name, e), flush=True)
+            bad.append(name)
             continue
-        d = np.load(os.path.join(rec_dir, "features.npz"), allow_pickle=False)
-        mel_in_s.add(d["mel_in"])
-        cqt_in_s.add(d["cqt_in"])
-        mel_out_s.add(d["mel_out"])
-        cqt_out_s.add(d["cqt_out"])
-        meta = json.loads(str(d["meta"][0]))
+        mel_in_s.add(mel_in)
+        cqt_in_s.add(cqt_in)
+        mel_out_s.add(mel_out)
+        cqt_out_s.add(cqt_out)
         entries.append({
             "rec_id": name,
             "features": os.path.join(name, "features.npz"),
@@ -167,6 +183,17 @@ def main():
         stats["n_recordings"], stats["total_duration_sec"], stats["total_frames"]))
     print("  splits:", stats["splits"])
     print("  写出 manifest.json / dataset_stats.json 到 %s" % rec_root)
+    bpath = os.path.join(rec_root, "bad_files.txt")
+    if bad:
+        with open(bpath, "w", encoding="utf-8") as f:
+            for n in bad:
+                f.write(n + "\n")
+        print("  ⚠ %d 段读取失败已跳过（清单 %s）—— 删掉这些 features.npz 后"
+              "重跑渲染即可修复" % (len(bad), bpath))
+    elif os.path.exists(bpath):
+        # 上一轮的清单要清掉，否则会被误读成"这次还有坏文件"
+        os.remove(bpath)
+        print("  上一轮的 bad_files.txt 已清除（本次 0 个坏段）")
 
 
 if __name__ == "__main__":

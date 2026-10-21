@@ -51,7 +51,8 @@ warnings.filterwarnings("ignore", category=UserWarning,
 
 import pretty_midi  # noqa: E402  (必须在 warnings 过滤之后)
 
-from vst_render import render_midi  # noqa: E402
+from vst_render import (  # noqa: E402
+    close_renderer, get_renderer, render_midi, _default_piano_vst)
 
 
 SR = 48000
@@ -69,6 +70,29 @@ PAIR_PRESETS = {
 }
 
 _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+# ----------------------------------------------------------------------------
+# Ctrl+C 友好：非主线程（Pool 的 4 个管理线程、队列 feeder 线程）被 Ctrl+C 波及时
+# 会抛 KeyboardInterrupt/InterruptedError 并打出 "Exception in thread ..."；
+# 这些是收尾噪声，直接吞掉；真正的异常仍走默认打印。
+# ----------------------------------------------------------------------------
+def install_quiet_excepthook():
+    import threading
+
+    if getattr(threading, "_quiet_hook_installed", False):
+        return
+    orig = threading.__excepthook__
+
+    def hook(args):
+        if isinstance(args.exc_value,
+                      (KeyboardInterrupt, InterruptedError, SystemExit,
+                       BrokenPipeError)):
+            return
+        orig(args)
+
+    threading.excepthook = hook
+    threading._quiet_hook_installed = True
 
 
 # ----------------------------------------------------------------------------
@@ -172,7 +196,10 @@ def perturb(notes, rng, shift, vscale, sigma_ms, dscale, drop_p=0.0, octave_p=0.
 # ----------------------------------------------------------------------------
 def write_wav(path, x, sr=SR):
     import wave
-    x = np.clip(np.asarray(x, dtype=np.float32), -1.0, 1.0)
+    x = np.asarray(x, dtype=np.float32)
+    if not np.isfinite(x).all():          # 插件偶发 NaN/Inf：清零，别写进训练数据
+        x = np.nan_to_num(x, copy=True, nan=0.0, posinf=0.0, neginf=0.0)
+    x = np.clip(x, -1.0, 1.0)
     pcm = (x * 32767.0).astype(np.int16)
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
@@ -284,6 +311,39 @@ def write_index(items, out_dir, rebuild=False):
 # ----------------------------------------------------------------------------
 # 阶段 2：worker（每个 mid 独立、确定性）
 # ----------------------------------------------------------------------------
+# 每个 worker 进程绑一个常驻 VST 实例：init 时 load 一次，之后从队列里
+# 一个接一个领任务，收工时（进程退出）才 unload。避免每段付 ~2.5s 插件初始化。
+_RENDER_CFG = {"reuse": False, "sr": SR, "block": 512,
+               "tail_s": 0.6, "flush_s": 3.0}
+
+
+def worker_init(vst_path, sr, block, tail_s, flush_s, reuse):
+    global _RENDER_CFG
+    _RENDER_CFG = {"reuse": bool(reuse), "sr": int(sr), "block": int(block),
+                   "tail_s": float(tail_s), "flush_s": float(flush_s)}
+    install_quiet_excepthook()
+    # Ctrl+C 由主进程统一处理：worker 忽略 SIGINT，否则会在子进程里抛 KeyboardInterrupt
+    # 并打一堆 "Exception in thread ..." 噪声
+    try:
+        import signal
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except Exception:                         # noqa: BLE001
+        pass
+    if reuse:
+        import atexit
+        get_renderer(vst_path=vst_path, sr=sr, block=block,
+                     tail_s=tail_s, flush_s=flush_s)
+        atexit.register(close_renderer)     # 正常退出时收工才卸插件
+
+
+def _render_one(evs):
+    """复用常驻实例渲染；--no-reuse-vst 时退回「每次新建实例」。"""
+    midi = evs_to_midi(evs)
+    if _RENDER_CFG["reuse"]:
+        return get_renderer().render(midi)
+    return render_midi(midi, _RENDER_CFG["sr"], block=_RENDER_CFG["block"])
+
+
 def worker(arg):
     (name, path, out_dir, sr, hop_ms, want_feat, seed_base, force,
      clean) = arg
@@ -292,7 +352,7 @@ def worker(arg):
     evp = os.path.join(rec, "events.jsonl")
     ftp = os.path.join(rec, "features.npz")
     if not force and os.path.exists(wav) and os.path.exists(evp) \
-            and (not want_feat or os.path.exists(ftp)):
+            and (not want_feat or features_ok(ftp)):
         return (name, "skip")
     try:
         notes = load_notes(path)
@@ -313,7 +373,7 @@ def worker(arg):
             for e in evs:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
         # 目标音频 = 真实 VST 离线渲染（与 events.jsonl 同一份事件，确保同源）
-        render = render_midi(evs_to_midi(evs), sr, block=512)
+        render = _render_one(evs)
         write_wav(wav, render)
         meta = {"name": name, "source": path, "seed": seed, "variant": p,
                 "n_notes": len(vnotes), "n_events": len(evs),
@@ -331,6 +391,31 @@ def worker(arg):
                 traceback.format_exc())
 
 
+# npz 里的成员名带 .npy 后缀（zip 里每个数组一个 .npy）
+_NPZ_KEYS = {"%s.npy" % k for k in
+             ("note", "onset", "velocity", "pedal", "mel_in", "cqt_in", "meta")}
+
+
+def features_ok(path):
+    """轻量校验 features.npz：能否打开 zip、必备成员在不在、meta 可读。
+
+    被强杀的渲染会留下截断的 npz（解压时报 invalid block type），
+    这种「文件存在但内容坏」必须重新渲染，只看 exists() 会永远跳过。
+    """
+    if not os.path.exists(path):
+        return False
+    try:
+        import zipfile
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            if not _NPZ_KEYS <= names:
+                return False
+            z.read("meta.npy")                 # 顺手验证一处解压
+        return True
+    except Exception:                          # noqa: BLE001
+        return False
+
+
 def need_work(name, out_dir, want_feat, force):
     if force:
         return True
@@ -338,7 +423,9 @@ def need_work(name, out_dir, want_feat, force):
     if not (os.path.exists(os.path.join(rec, "out.wav"))
             and os.path.exists(os.path.join(rec, "events.jsonl"))):
         return True
-    return want_feat and not os.path.exists(os.path.join(rec, "features.npz"))
+    if not want_feat:
+        return False
+    return not features_ok(os.path.join(rec, "features.npz"))
 
 
 # ----------------------------------------------------------------------------
@@ -370,9 +457,15 @@ def run_pair(src, out_dir, args, seed_base=0):
         return
 
     t0 = last = time.time()
+    last_ok = 0
     done = ok = dr = emp = err = skip = 0
     abort = None
-    pool = Pool(processes=args.workers)
+    vst_path = args.vst_path or _default_piano_vst()
+    print("VST: %s  常驻复用=%s  flush=%.1fs（每 worker 一个实例，收工才卸）"
+          % (vst_path, args.reuse_vst, args.vst_flush_sec), flush=True)
+    pool = Pool(processes=args.workers, initializer=worker_init,
+                initargs=(vst_path, args.sr, 512, 0.6, args.vst_flush_sec,
+                          args.reuse_vst))
     try:
         for res in pool.imap_unordered(worker, tasks, chunksize=1):
             status = res[1]
@@ -397,19 +490,30 @@ def run_pair(src, out_dir, args, seed_base=0):
             # 进度：每 5 秒必报一次（被重定向到文件也能看到），不静默
             if (done == len(tasks) or done % 25 == 0
                     or (now - last) >= args.report_sec):
-                last = now
+                dt = now - last
+                d_ok = ok - last_ok
+                last, last_ok = now, ok
                 el = now - t0
-                rate = done / max(1e-9, el)
-                eta = (len(tasks) - done) / max(1e-9, rate) / 60.0
-                print("  [%d/%d %.1f%%] ok=%d skip=%d 空=%d 错=%d  %.2f/s  "
-                      "已用 %.1fmin  剩余 %.1fmin"
+                # 速率只按「真正渲染完的 ok」算；skip 是瞬间完成的，混进去会虚高到几百/s
+                rate_all = ok / max(1e-9, el)
+                rate_inst = d_ok / max(1e-9, dt)
+                rate = rate_all if ok >= 20 else rate_inst
+                left = max(0, todo - ok)
+                eta_txt = ("剩余 %.1fmin" % (left / rate / 60.0)
+                           if rate > 1e-9 else "剩余 --")
+                print("  [%d/%d %.1f%%] ok=%d skip=%d 空=%d 错=%d | "
+                      "渲染 %.2f/s(瞬时 %.2f/s) 剩 %d 段 | 已用 %.1fmin %s"
                       % (done, len(tasks), 100.0 * done / len(tasks), ok, skip,
-                         emp, err, rate, el / 60.0, eta), flush=True)
-    except KeyboardInterrupt:
-        print("\n收到 Ctrl+C，立即终止所有渲染进程...", flush=True)
+                         emp, err, rate_all, rate_inst, left, el / 60.0,
+                         eta_txt), flush=True)
+    except (KeyboardInterrupt, InterruptedError):
+        # Ctrl+C / EINTR：安静收尾，不打 traceback
+        print("\n收到 Ctrl+C，正在终止所有渲染进程...", flush=True)
         pool.terminate()
         pool.join()
-        raise
+        print("已终止。已完成的目录都在盘上，重跑同一命令会 skip 它们。", flush=True)
+        return {"aborted": True, "interrupted": True, "ok": ok, "skip": skip,
+                "done": done, "total": len(tasks)}
     except BaseException as e:                    # 池崩（如 OOM 子进程被杀）
         print("\n!!! 并行池异常，立即停止全部任务：%s: %s"
               % (type(e).__name__, e), flush=True)
@@ -463,11 +567,18 @@ def main():
                     help="全部渲染完后自动跑 build_dataset 生成 manifest/stats")
     ap.add_argument("--report-sec", type=float, default=5.0,
                     help="进度刷新的最大间隔（秒）；有完成事件也会刷")
+    ap.add_argument("--no-reuse-vst", dest="reuse_vst", action="store_false",
+                    default=True,
+                    help="关闭「每 worker 常驻一个 VST 实例」，退回每段新建实例")
+    ap.add_argument("--vst-flush-sec", type=float, default=3.0,
+                    help="复用实例时两段之间跑掉的静音时长（清混响尾巴，默认 3s）")
+    ap.add_argument("--vst-path", default=None, help="指定插件路径（默认自动找 Pianoteq）")
     ap.add_argument("--force", action="store_true", help="已存在的目录也重渲染")
     ap.add_argument("--sr", type=int, default=SR)
     ap.add_argument("--hop-ms", type=float, default=HOP_MS)
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
+    install_quiet_excepthook()
     random.seed(args.seed)
 
     pairs = []
@@ -485,6 +596,8 @@ def main():
         out_dir = out if os.path.isabs(out) else os.path.join(HERE, out)
         res = run_pair(src, out_dir, args, seed_base=k * 100000)
         outs.append(out_dir)
+        if res and res.get("interrupted"):
+            raise SystemExit(130)
         if res and res.get("aborted"):
             print("\n!!! 已中止：%s 出现异常，后续目录/manifest 全部跳过。"
                   % out_dir, flush=True)

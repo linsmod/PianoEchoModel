@@ -32,6 +32,7 @@ import json
 import os
 import queue
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -39,6 +40,7 @@ from asio_engine import AsioEngine, enumerate_drivers
 from midi_input import enumerate_midi_devices
 from sessions import SessionStore, CLOSE_SENTINEL
 from vst_host import enumerate_vst_plugins, vst_search_dirs
+from echo_bridge import EchoBridge
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -51,6 +53,10 @@ SESSION_TTL = float(os.environ.get("ASIO_SESSION_TTL", "10"))
 engine = AsioEngine()
 engine.start()
 store = SessionStore(engine, ttl=SESSION_TTL)
+# 复述（模型听音频再弹回来）：模型直接在本进程里推理（inference.PianoInference，
+# torch 延迟加载；server.py 需用 H:\Python\Python310\python.exe 启动）
+echo = EchoBridge(engine, {"ckpt": os.environ.get("ECHO_CKPT"),
+                           "stats": os.environ.get("ECHO_STATS")})
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -162,6 +168,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(engine.snapshot())
         elif path == "/api/record/state":
             self._json(engine.recorder_state())
+        elif path == "/api/echo/state":
+            self._json({"ok": True, "state": echo.state()})
         elif path == "/api/stream":
             self._sse(sess)
         else:
@@ -245,6 +253,33 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(store.note_off(sess.sid, note, channel))
         elif path == "/api/notes/off":
             self._json(engine.all_notes_off(int(body.get("channel", 0))))
+        elif path == "/api/echo/config":
+            # 复述开关：enabled 打开后才会采样/推理；auto=停手 0.7s 自动复述
+            self._json({"ok": True, "state": echo.configure(
+                enabled=body.get("enabled"),
+                auto=body.get("auto"),
+                seconds=body.get("seconds"),
+                rounds=body.get("rounds"),
+                lead_ms=body.get("lead_ms"),
+                service=body.get("service"),
+                max_notes=body.get("max_notes"),
+                init=body.get("init"))})
+        elif path == "/api/echo/model":
+            # 手动管理模型（仿 VST 的加载/卸载）：action=load|unload
+            act = (body.get("action") or "load").lower()
+            if act == "unload":
+                echo.infer.unload()
+            else:
+                echo.ensure_model()
+                if body.get("warmup"):
+                    threading.Thread(target=echo.infer.warmup,
+                                     daemon=True).start()
+            self._json({"ok": True, "state": echo.state()})
+        elif path == "/api/echo/trigger":
+            self._json(echo.trigger(play=bool(body.get("play", True))))
+        elif path == "/api/echo/panic":
+            echo.panic()
+            self._json({"ok": True})
         elif path == "/api/record/start":
             # 监听输入 RMS 超阈值自动录制训练数据（见 recorder.SessionRecorder）
             self._json(engine.rec_start(

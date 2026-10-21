@@ -369,6 +369,7 @@ class VSTPlugin(object):
         self._out_ptrs = None
         self._scratch = None
         self._buf_channels = (0, 0)   # 上次建缓冲时的 (num_in, num_out)
+        self.nan_blocks = 0           # 输出里出现 NaN/Inf 的块数（已清零，仅计数）
 
     # ---------------- 加载 / 卸载 ----------------
     def load(self):
@@ -795,6 +796,15 @@ class VSTPlugin(object):
         in_p = ctypes.cast(self._in_ptrs, ctypes.POINTER(ctypes.c_void_p))
         out_p = ctypes.cast(self._out_ptrs, ctypes.POINTER(ctypes.c_void_p))
         self._process_replacing(ctypes.c_void_p(self._addr), in_p, out_p, n)
+        # 插件偶发输出 NaN/Inf（刚 start、切 preset、内部缓冲未初始化）：
+        # 就地清零。否则会写进驱动（astype(int32) 得到 INT_MIN = 爆音），
+        # 或者落进数据集 / 复述的推理输入里。
+        for buf in self._out_bufs:
+            seg = buf[:n]
+            if not np.isfinite(seg).all():
+                seg[np.isnan(seg)] = 0.0
+                seg[np.isinf(seg)] = 0.0
+                self.nan_blocks += 1
         return self._out_bufs
 
     # ---------------- 信息 / 程序 / 参数 ----------------

@@ -23,6 +23,7 @@ import os
 import platform
 import queue
 import threading
+from collections import deque
 import time
 import traceback
 import wave
@@ -613,10 +614,36 @@ def read_float(addr, n, sample_type):
     return None
 
 
+def _finite_or_zero(data):
+    """把 NaN/Inf 换成 0（返回 float32 数组）。
+
+    为什么必须做：np.clip 不会拦住 NaN，`.astype(np.int32)` 遇到 NaN 会
+    得到 INT_MIN 这类垃圾值（并抛 RuntimeWarning），写进驱动就是一声爆音；
+    NaN 还会顺着环形缓冲污染「复述」的推理输入。
+    """
+    a = np.asarray(data)
+    if a.dtype.kind != "f":
+        a = a.astype(np.float32)
+    if np.isfinite(a).all():          # 绝大多数 block 走这里，一次 isfinite 开销可忽略
+        return a
+    return np.nan_to_num(a, copy=True, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def _clean_channel(ch, n):
+    """插件输出通道 -> (float32[:n], 是否含非法值)。"""
+    a = np.asarray(ch, dtype=np.float32)
+    if a.size > n:
+        a = a[:n]
+    if np.isfinite(a).all():
+        return a, 0
+    return (np.nan_to_num(a, copy=True, nan=0.0, posinf=0.0, neginf=0.0), 1)
+
+
 def write_float(addr, n, sample_type, data):
     """把 float32 数组写入驱动输出缓冲。"""
     if not addr or n <= 0:
         return
+    data = _finite_or_zero(data)
     if sample_type == ASIOSTInt16LSB:
         arr = np.ctypeslib.as_array(ctypes.cast(addr, ctypes.POINTER(ctypes.c_int16)), (n,))
         np.copyto(arr, (np.clip(data, -1.0, 1.0) * 32767.0).astype(np.int16))
@@ -806,10 +833,19 @@ class AsioEngine(object):
         self._cb_ok = 0
         self._audio_errors = 0
         self._last_audio_error = ""
+        # 插件/输入里的 NaN/Inf 次数（清零处理，避免写进驱动变成爆音）
+        self._nonfinite = 0
         # 现场取证：/api/probe 期间，把“插件渲染出来的”和“最终写进驱动的”各录一份
         self._probe = None
         # 训练数据采集器（二阶段数据合成入口，前置版）：监听输入 RMS 触发录制
         self.recorder = None
+        # 复述（echo）用：滚动保存最近 N 秒的「插件输出」单声道波形，
+        # 以及最近按过的音（含采样位置），供模型推理和 gap 对比
+        self._echo_cap = int(max(5.0, 30.0) * 48000)
+        self._echo_ring = np.zeros(self._echo_cap, dtype=np.float32)
+        self._echo_pos = 0            # 环形写指针
+        self._echo_samples = 0        # 累计写入样本数（时间基准）
+        self._note_log = deque(maxlen=4096)   # (sample_pos, note, on, velocity)
 
         # VST 插件：在音频回调（bufferSwitch）内处理，替代测试音/静音
         self.vst = None
@@ -1183,8 +1219,11 @@ class AsioEngine(object):
         self.vst_info = {}
         self._active_notes = set()
 
-    def note_on(self, note, velocity=100, channel=0):
-        """线程安全：MIDI 直接入队，由音频回调统一发给插件（弹奏延迟最低）。"""
+    def note_on(self, note, velocity=100, channel=0, src="user"):
+        """线程安全：MIDI 直接入队，由音频回调统一发给插件（弹奏延迟最低）。
+
+        src="echo" 表示是模型复述时自己弹的（不计入 gap 的 ground truth）。
+        """
         with self._vst_lock:   # 与 _destroy_vst 的 effClose 互斥
             v = self.vst
             if v is None:
@@ -1195,6 +1234,8 @@ class AsioEngine(object):
                 return {"ok": False, "error": "音频未就绪"}
             v.note_on(note, velocity, channel)
             self._track_note_on(v, channel, note)
+            self._note_log.append((int(self._echo_samples), int(note), True,
+                                   int(velocity), src))
         return {"ok": True}
 
     def _track_note_on(self, v, channel, note):
@@ -1214,13 +1255,62 @@ class AsioEngine(object):
                 pass
         self._active_notes = set()
 
-    def note_off(self, note, channel=0):
+    def note_off(self, note, channel=0, src="user"):
         with self._vst_lock:
             if self.vst is None:
                 return {"ok": False, "error": "尚未加载 VST 插件"}
             self.vst.note_off(note, channel)
             self._active_notes.discard((channel & 0x0F, note & 0x7F))
+            self._note_log.append((int(self._echo_samples), int(note), False,
+                                   0, src))
         return {"ok": True}
+
+    # ---------------- 复述（echo）：滚动音频 + 按键日志 ----------------
+    def _echo_push(self, x):
+        """音频回调里调用：把这一块的插件输出写进环形缓冲（必须不抛异常）。"""
+        x = np.asarray(x, dtype=np.float32).ravel()
+        k = int(x.size)
+        if k <= 0:
+            return
+        if k > self._echo_cap:
+            x = x[-self._echo_cap:]
+            k = x.size
+        p = self._echo_pos
+        end = p + k
+        if end <= self._echo_cap:
+            self._echo_ring[p:end] = x
+        else:
+            first = self._echo_cap - p
+            self._echo_ring[p:] = x[:first]
+            self._echo_ring[:k - first] = x[first:]
+        self._echo_pos = end % self._echo_cap
+        self._echo_samples += k
+
+    def echo_audio(self, seconds=6.0):
+        """取最近 seconds 秒的插件输出（单声道 float32）+ 该段起始的绝对样本号。"""
+        sr = int(self.sample_rate or 48000)
+        n = int(max(0.5, float(seconds)) * sr)
+        n = min(n, int(self._echo_cap))
+        pos = int(self._echo_pos)
+        start = (pos - n) % self._echo_cap
+        if start < pos:
+            data = self._echo_ring[start:pos].copy()
+        else:
+            data = np.concatenate([self._echo_ring[start:],
+                                   self._echo_ring[:pos]])
+        s0 = int(self._echo_samples) - int(data.size)
+        return data, s0, sr
+
+    def echo_notes(self, s0, s1, src="user"):
+        """取 [s0, s1) 区间内的按键事件（默认只要用户弹的）。"""
+        out = []
+        for sp, note, on, vel, s in list(self._note_log):
+            if s != src or sp < s0 or sp >= s1:
+                continue
+            out.append({"sample": int(sp - s0), "note": int(note),
+                        "on": bool(on), "velocity": int(vel)})
+        out.sort(key=lambda e: e["sample"])
+        return out
 
     def all_notes_off(self, channel=0):
         with self._vst_lock:
@@ -1301,6 +1391,8 @@ class AsioEngine(object):
             "callback_ok": int(getattr(self, "_cb_ok", 0) or 0),
             "callback_errors": int(getattr(self, "_audio_errors", 0) or 0),
             "callback_error": str(getattr(self, "_last_audio_error", "") or ""),
+            "nonfinite_samples": int(getattr(self, "_nonfinite", 0) or 0),
+            "vst_nan_blocks": int(getattr(v, "nan_blocks", 0) or 0),
         }
 
     def midi_queue_info(self):
@@ -2297,6 +2389,11 @@ class AsioEngine(object):
             if not b["is_input"]:
                 continue
             f = read_float(b["buffers"][idx], n, b["type"])
+            if f is not None and f.size and not np.isfinite(f).all():
+                # 没接设备的输入通道可能残留未初始化数据（NaN/Inf），
+                # 不清零就会被喂进插件、也会污染电平统计
+                f = np.nan_to_num(f, copy=True, nan=0.0, posinf=0.0, neginf=0.0)
+                self._nonfinite += int(f.size)
             in_floats.append(f)
             if f is None or f.size == 0:
                 rms.append(0.0)
@@ -2323,6 +2420,37 @@ class AsioEngine(object):
                         vst_outs = v.process(in_floats, n)
                     except Exception:  # noqa: BLE001
                         vst_outs = None
+        if vst_outs:
+            # 插件偶发 NaN/Inf（刚加载音色、内部缓冲未初始化、切 preset 时）：
+            # 就地清零，否则会写进驱动变爆音，也会污染复述缓存/训练采集
+            clean = []
+            bad = 0
+            for ch in vst_outs:
+                a, was_bad = _clean_channel(ch, n)
+                bad += was_bad
+                clean.append(a)
+            if bad:
+                self._nonfinite += bad * n
+                if self._nonfinite == bad * n:     # 只提示第一次，之后静默计数
+                    print("[asio] 插件输出含 NaN/Inf（%d 通道），已按静音处理；"
+                          "次数见 /api/state 的 nonfinite_samples" % bad,
+                          flush=True)
+            vst_outs = clean
+
+        # 复述用的滚动缓存：始终按块推进（没有插件时写静音），
+        # 这样环形缓冲的时间基准与 ASIO 时钟一致，note 日志的样本号才对得上
+        try:
+            if vst_outs is not None and len(vst_outs) >= 1:
+                l = np.asarray(vst_outs[0][:n], dtype=np.float32)
+                if len(vst_outs) >= 2:
+                    r = np.asarray(vst_outs[1][:n], dtype=np.float32)
+                    self._echo_push((l + r) * 0.5)
+                else:
+                    self._echo_push(l)
+            else:
+                self._echo_push(np.zeros(n, dtype=np.float32))
+        except Exception:   # noqa: BLE001  回调里绝不能抛
+            pass
 
         # 输出：VST 优先，其次测试音，最后静音
         probe = self._probe

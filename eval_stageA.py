@@ -32,7 +32,7 @@ from stageA_loss import compute_loss
 
 @torch.no_grad()
 def evaluate(model, loader, device, sampler, n_vel=32, hop_ms=5.0, thr=0.5,
-             max_batches=0, pos_weight=None):
+             max_batches=0, pos_weight=None, use_audio=False, aux_w=0.0):
     """返回 {'loss':..., 'loss_note':..., *metrics}。指标只在被掩&真实帧上算。"""
     model.eval()
     acc = MetricAccumulator(hop_ms=hop_ms, thr=thr)
@@ -49,8 +49,9 @@ def evaluate(model, loader, device, sampler, n_vel=32, hop_ms=5.0, thr=0.5,
         pad_mask = batch["pad_mask"].to(device)
         B, T = note.shape[:2]
         masks = sampler(B, T, note.shape[-1], gt["pedal"].shape[-1], device)
+        audio = batch["audio"].to(device).float() if use_audio else None
         logits = model(note, gt["onset"], gt["velocity"], gt["pedal"],
-                       masks=masks)
+                       masks=masks, audio=audio)
         _, parts = compute_loss(logits, gt, masks, pad_mask, n_vel=n_vel,
                                 pos_weight=pos_weight)
         for k in sums:

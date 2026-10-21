@@ -1,5 +1,12 @@
 *.log
+*.err
 __pycache__
 dataset
 runs/
 vst_state/
+out_midi/item_000.mid
+out_midi/item_001.mid
+out_midi/item_002.mid
+out_midi/item_003.mid
+out_midi/item_004.mid
+out_midi/item_005.mid

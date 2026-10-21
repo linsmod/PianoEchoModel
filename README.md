@@ -38,9 +38,75 @@ H:\Python\Python310\python.exe gen_chord_dataset.py --preset ardour8 --workers 1
 H:\Python\Python310\python.exe gen_chord_dataset.py --preset ardour8 --workers 10
 ```
 
+- **VST 实例常驻**：每个 worker 进程 load 一次插件，从队列里连续领任务，收工才 unload
+  （每段付 ~2.5s 初始化的浪费已消除；实测 3.3s/段 → 0.9s/段）。
+  复用前会跑 3s 静音（all-sound-off/踏板抬起）清混响尾巴；`--no-reuse-vst` 可退回每段新建。
 - 目录名过长（绝对路径 >240，Windows 260 限制）时**逐层等长缩写**（深度不变），末层加 8 位路径哈希。
 - 扰动（移调/力度/起音抖动/时长/丢音/八度）由「数据集 seed + 路径哈希」决定，重跑一致。
 - `features.npz` 在渲染进程内直接算（纯 numpy mel/cqt），不用二次读盘。
+
+## 复述（echo）：我弹什么，模型弹什么
+
+单进程：模型推理直接跑在 server 里（`inference.PianoInference`，torch 延迟加载）。
+
+```powershell
+# 必须用带 torch 的 Python 启动 server（否则复述卡会报"没有 torch"，其余功能正常）
+H:\Python\Python310\python.exe server.py 8080
+# 打开 http://127.0.0.1:8080/ → 加载页会多一步「加载 LLM 复述模型」（~2.4s，
+# 与设备/音源/MIDI 并行；这一步是可选的，失败也照常进入）
+# 进入后点「LLM 复述」卡片启动 → 弹几句 → 停手约 0.7s 自动复述
+```
+
+链路：引擎音频回调把**插件输出**写进 30s 环形缓冲 → 复述时取最近 N 秒 →
+`PianoInference.infer()`（mel/cqt → 迭代去噪 → MIDI 事件）→ 回到引擎按事件时间重弹
+（`src="echo"`，不计入 ground truth）→ 同时用按键日志（`src="user"`）算 gap。
+
+卡片显示（gap 口径与离线评估一致，±50ms 同键匹配）：
+
+| 显示项 | 含义 |
+| :--- | :--- |
+| 副标题 F1 / 命中 / 时延 / 力度 | 复述出来的音 vs 你实际弹的音（起音按 note 上升沿，与写入 MIDI 一致） |
+| 灯色 | 灰=未启动、蓝=推理中、绿=就绪、红=模型/音频出错（悬停看原因） |
+
+接口：`POST /api/echo/{config,trigger,panic,model}`、`GET /api/echo/state`
+（`/api/echo/model` 的 `action=load|unload` 对应模型的懒加载/释放显存）。
+
+注意：
+- 采样率建议 48k（模型训练在 48k，不做重采样）。
+- 复述是**乐句级**：默认取最近 5 秒，推理实测 **~0.6s**，然后整段重弹（不是逐音实时跟随）。
+- `inference.py` 的 stats 要与训练数据一致（默认 progressions 的 dataset_stats.json）。
+
+## 阶段B（M3）音频条件 + 迭代去噪推理
+
+```powershell
+# 训练：音频(mel+cqt)条件 + audio_dropout + 辅助头(音频->在响哪些键)
+.\pytorch.bat train_stageB.py --root dataset/ardour8/progressions --preset mid \
+    --init runs/stageA/chords_baseline/best.pt --epochs 30 --batch 4 \
+    --window_sec 8 --hop_sec 4 --tag prog_audio
+# 推理：音频 -> 全[MASK] -> N 轮迭代去噪 -> MIDI，并输出无音频对照
+.\pytorch.bat infer_stageB.py --ckpt runs/stageB/prog_audio/best.pt \
+    --root dataset/ardour8/progressions --split test --rounds 6 --init aux --save-midi out_midi
+```
+
+链路要点：
+- 音频融合：`LN(audio_proj(audio))` 加到帧 embedding（§4.3 起步方案），`--audio_dropout 0.15`。
+- 防忽略：①训练时整段音频置零；②辅助头 `aux_note`（音频→该帧在响哪些键，**必须带 pos_weight**，
+  否则塌成常数）；③val 同时算「有/无音频」loss，差值 = §9 条件依赖。
+- 推理：`init=aux` 用辅助头粗预测当初始 MIDI（§6 允许），再按置信度逐轮解锁；
+  收尾再前向一次专门取力度；起音由 note 上升沿派生（onset 头目前无 key 判别力）；
+  `min_on/min_off` 去抖（默认 30ms/15ms）。
+
+60 段探针（48/6/6，mid 5.05M，24 epoch）实测：
+
+| 指标 | 有音频 | 无音频（对照） |
+| :--- | :--- | :--- |
+| note F1（全掩起步推理） | 0.227 (P0.13/R0.88) | 0.008 |
+| onset 事件 F1（派生上升沿） | 0.099 | 0.006 |
+| velocity MAE (0-127) | 21.5 | 21.7 |
+| pedal F1 | 0.625 | 0.608 |
+| 辅助头 note F1 / AP | 0.370 / 0.243 | – |
+
+结论：链路通了、音频依赖明确（28×），但绝对精度低 —— 48 段训练数据 + onset 头架构缺陷，待优化。
 
 ## 阶段A（M2）真训练 + 量化基线
 
