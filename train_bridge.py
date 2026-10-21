@@ -276,7 +276,14 @@ def main():
         model.load_state_dict(rck["model"])
         start_ep = int(rck.get("epoch", 0)) + 1
         best_val = float(rck.get("best_val", 1e9))
-        print("从 %s 继续：ep %d 起" % (last_path, start_ep), flush=True)
+        history = list(rck.get("history") or [])
+        if rck.get("opt") is not None:
+            try:
+                opt.load_state_dict(rck["opt"])
+            except Exception as e:      # noqa: BLE001
+                print("优化器状态没对上（%s），只恢复权重" % e, flush=True)
+        print("从 %s 继续：ep %d 起（best_val=%.4f  history=%d 条）"
+              % (last_path, start_ep, best_val, len(history)), flush=True)
     if start_ep > args.epochs:
         args.epochs = start_ep
     for ep in range(start_ep, args.epochs + 1):
@@ -361,7 +368,8 @@ def main():
                   stats_path=os.path.join(root, "dataset_stats.json"),
                   preset=args.preset, model_cfg=mcfg, hop_ms=5.0),
               "epoch": ep, "best_val": min(best_val, vparts["total"]),
-              "val": rec, "history": history}
+              "val": rec, "history": history + [rec],
+              "opt": opt.state_dict()}
         if vparts["total"] < best_val:
             best_val = vparts["total"]
             torch.save(ck, os.path.join(out_dir, "best.pt"))

@@ -87,3 +87,76 @@ H:\Python\Python310\python.exe train_bridge.py --cache cache/grid_<set> --proxy 
 # 复述 gap（页面同口径）
 H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt --limit 8
 ```
+
+---
+
+## 4. 脚本清单（用途 + 时效）
+
+标注 **可能过期了** 的：跑之前先看文件头上的结论日期，或直接问用户是否还需要；
+它们**不许**被当成现行链路的依据，也不要在回答里引用其结论。
+
+### 4.1 现行链路（有效）
+
+| 脚本 | 用途 |
+|---|---|
+| `server.py` | HTTP 服务 + 页面 + 引擎门面（所有 `/api/*`） |
+| `asio_engine.py` | ASIO 引擎核心：回调、缓冲、MIDI 转发、电平统计（含 NaN 清零） |
+| `vst_host.py` | VST3 宿主：AEffect 虚表分发、processReplacing、程序/参数 |
+| `vst_render.py` | 离线批量渲染 MIDI→WAV（数据集在用，写盘前清 NaN） |
+| `gen_chord_dataset.py` | 一对一数据生成：`--preset ardour8` 两套源目录，深度照搬命名 |
+| `make_dataset.py` | 一键：渲染两套 → 重建 manifest/stats → 汇总（断点续跑、fail-fast） |
+| `build_dataset.py` | 递归扫录制目录 → `features.npz` + `manifest.json` + `dataset_stats.json` |
+| `serialize.py` | 单录制序列化（note/onset/velocity/pedal + mel/cqt） |
+| `slim_dataset.py` | `features.npz` 原地瘦身（去掉重复的 `*_out`） |
+| `make_subset.py` | 从大数据集抽 N 段做小根（快速判定实验） |
+| `audio_feats.py` | 纯 numpy 音频前端：`log_mel` / `log_cqt` |
+| `audio_grid.py` | 离线 CQT 网格（3 bin/半音）、`keyenv()` 逐键包络、`--build-cache` |
+| `cqt_spectrum.py` | CQT 频谱核心（常量 Q 核 + 分组矩阵 + 抽取），被 `audio_grid` 复用 |
+| `dataset_torch.py` | torch Dataset（整段/滑窗、变长 collate、pad_mask） |
+| `model.py` | `PianoSoundLLM`：4 头 + 可选音频分支与 aux 头 |
+| `stageA_loss.py` | 掩码 + 4 头损失（`pos_weight`） |
+| `metrics_stageA.py` | `MaskSampler` + P/R/F1/AP、事件级匹配、velocity 指标 |
+| `train_stageA.py` | 阶段A 训练（epoch/val/早停/ckpt/history） |
+| `train_stageB.py` | 阶段B 训练（音频条件 + aux + 有/无音频对比） |
+| `train_acoustic.py` | 声学代理：MIDI 帧 → 295 bin CQT dB |
+| `train_bridge.py` | 主模型 + 冻结代理的声学损失（含 aux、`contract`） |
+| `trainlog.py` | stdout/stderr tee 进 run 目录 `train.log` |
+| `ckpt_meta.py` | ckpt 契约（阶段/架构/hop/统计指纹）与校验 |
+| `model_index.py` | 扫 `runs/**/*.pt` 给页面列表（含兼容性判定） |
+| `check_ckpts.py` | CLI：按「能否直接用于复述」列出所有 ckpt |
+| `inference.py` | 复述推理（加载/热替换/`infer(pcm)`） |
+| `infer_stageB.py` | 迭代去噪 + 帧→MIDI 事件 |
+| `echo_bridge.py` | 复述桥：触发、播放回弹、gap 统计 |
+| `eval_stageA.py` | 阶段A 三种掩码口径评估 |
+| `eval_echo_gap.py` | 离线量复述 gap（与页面同口径） |
+| `recorder.py` | 实时采集（RMS 触发、MIDI+音频同时钟） |
+| `midi_input.py` | MIDI 输入（会话+槽位、幂等） |
+| `sessions.py` | 会话/TTL 管理 |
+| `test_echo_bridge.py` | 复述桥自测（无硬件） |
+| `test_fake_vst.py` | 伪造 AEffect，自测 `vst_host` 代码路径 |
+| `test_fake_vtable.py` | 伪造 IASIO 虚表，自测 `asio_engine` 分发与回调 |
+
+### 4.2 可能过期了
+
+| 脚本 | 曾经的用途 | 为什么可能过期 |
+|---|---|---|
+| `render_vst.py` | 离线把插件输出渲染成 WAV | 现行渲染走 `vst_render.py`（经 `gen_chord_dataset`）；本文件**没有 NaN 清零**，且写盘口径旧 |
+| `record.py` | 一键录制（默认设备+VST+键盘+RMS 触发） | 现行采集走页面/`recorder.py`；脚本里的默认值早于当前会话机制 |
+| `analyze_render.py` | 检查渲染结果"每块接缝断点" | 针对当年 `mains on` 瞬态问题；`asio_engine` 已加 prime block 抑制，结论未必仍成立 |
+| `smoke_serialize.py` | 合成录制冒烟序列化 | `recorder.py`/`serialize.py` 的字段口径此后改过（例如 `audio_out_dup`） |
+| `probe_exit.py` | Kontakt 各加载路径下的进程退出行为 | 一次性调查，结论写在文件头；`vst_host` 生命周期已改 |
+| `probe_reinstantiate.py` | VST 实例化/卸载行为受控验证 | 同上；其"并发竞态才是崩因"的结论已被 `--workers`/锁机制吸收 |
+| `test_vst_config.py` `test_vst_state.py` | VST 配置/状态断言 | 早于 `audio_grid`/NaN 防护等改动，断言可能已不匹配 |
+| `test_session*.py`（5 个） | 会话/TTL/HTTP 行为 | `sessions.py` 与 `server.py` 已改（TTL 可配、端点变动） |
+| `test_midi*.py`（5 个） | MIDI 队列/TTL/积压/双通道 | 早于当前"会话+槽位+索引幂等"实现 |
+| `test_open_idempotent.py` `test_switch_api.py` | open 幂等 / 驱动切换 | 与当前 `doConnect`/`doVstLoad` 顺序假设可能不一致 |
+| `test_concurrent_load.py` `test_parallel_init.py` `test_stress_concurrency.py` | 并发加载压测 | 结论形成于旧的加载路径；并发策略已变 |
+| `test_resource_lifecycle.py` | 资源生命周期 | 同上 |
+| `test_note_visual.py` | 旧的可视化自测 | 页面已重写，选择器/类名大概率对不上 |
+
+### 4.3 使用规则
+
+1. 回答里**只引用 4.1 的脚本**作为现行依据；要动 4.2 的脚本，先说明"可能过期了"并跑一次确认。
+2. 新建脚本一律进 4.1（写用途），并遵守第 1 节的落盘规则。
+3. 连续多会话未被引用的 4.2 脚本，在"模型变化提示清理"时**一并列出**（仍不主动删）。
+

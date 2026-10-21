@@ -39,6 +39,7 @@ from metrics_stageA import MaskSampler, format_metrics
 from model import build_model
 from smoke_serialize import _synth, _make_events, _write_wav, SR, HOP_SAMPLES, HOP_MS
 from stageA_loss import make_masks, sample_rate, compute_loss, _wmean  # noqa: F401
+import trainlog                                     # noqa: E402
 
 
 # ----------------------------------------------------------------------------
@@ -128,7 +129,15 @@ def lr_lambda_factory(warmup, total, min_ratio=0.05):
     return fn
 
 
-def save_ckpt(path, model, args, cfg_extra, epoch, val, root=None):
+def _resume_state(opt, sched, step, history, best, bad):
+    """last.pt 里的续训状态：优化器/调度/步数/历史/best/早停计数。"""
+    return {"opt": opt.state_dict(), "sched": sched.state_dict(),
+            "step": int(step), "history": list(history),
+            "best": best, "bad": int(bad)}
+
+
+def save_ckpt(path, model, args, cfg_extra, epoch, val, root=None,
+              resume=None):
     stats_path = os.path.join(root, "dataset_stats.json") if root else None
     contract = make_contract(
         "A", model, args=vars(args),
@@ -143,6 +152,8 @@ def save_ckpt(path, model, args, cfg_extra, epoch, val, root=None):
         "contract": contract,
         "epoch": epoch,
         "val": val,
+        # resume：last.pt 用（best.pt 只多带几百 KB，无害）
+        "resume": resume,
     }, path)
 
 
@@ -178,6 +189,8 @@ def main():
     ap.add_argument("--ckpt_dir", default="runs/stageA")
     ap.add_argument("--tag", default="")
     ap.add_argument("--no_test", action="store_true", help="不跑最终 test 基线")
+    ap.add_argument("--resume", action="store_true",
+                    help="从 last.pt 继续（model/opt/sched/step/history/早停全恢复）")
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
@@ -193,6 +206,11 @@ def main():
                                    args.window_sec))
     out_dir = os.path.join(HERE, args.ckpt_dir, tag)
     os.makedirs(out_dir, exist_ok=True)
+    log_path = trainlog.setup(out_dir)          # 之后所有 print 同时进 train.log
+    print("=" * 70, flush=True)
+    print("run=%s  ckpt_dir=%s" % (tag, out_dir), flush=True)
+    print("日志（追加）: %s" % log_path, flush=True)
+    print("args: %s" % vars(args), flush=True)
     device = args.device
     pos_weight = make_pos_weight(args)
 
@@ -228,9 +246,41 @@ def main():
     best = {"score": -1.0, "val_loss": float("inf"), "epoch": -1}
     bad = 0
     step = 0
+    start_epoch = 1
+    last_path = os.path.join(out_dir, "last.pt")
+    if args.resume:
+        if os.path.exists(last_path):
+            rck = torch.load(last_path, map_location=device, weights_only=False)
+            model.load_state_dict(rck["model"])
+            rs = rck.get("resume") or {}
+            if rs.get("opt") is not None:
+                try:
+                    opt.load_state_dict(rs["opt"])
+                except Exception as e:      # noqa: BLE001
+                    print("优化器状态没对上（%s），只恢复权重" % e, flush=True)
+            if rs.get("sched") is not None:
+                try:
+                    sched.load_state_dict(rs["sched"])
+                except Exception as e:      # noqa: BLE001
+                    print("lr 调度状态没对上（%s），按当前 step 重建" % e, flush=True)
+            step = int(rs.get("step", 0))
+            history = list(rs.get("history") or [])
+            if rs.get("best"):
+                best = rs["best"]
+            bad = int(rs.get("bad", 0))
+            start_epoch = int(rck.get("epoch", 0)) + 1
+            print("从 %s 继续：ep %d 起（step=%d  best score=%.3f @ep %d  坏账=%d）"
+                  % (last_path, start_epoch, step, best["score"], best["epoch"],
+                     bad), flush=True)
+        else:
+            print("--resume 但 %s 不存在，从头训" % last_path, flush=True)
+    if start_epoch > args.epochs:
+        print("last.pt 的 epoch 已 >= --epochs，没什么可训；加 --epochs 或去掉 --resume",
+              flush=True)
+        return
     t_start = time.time()
 
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(start_epoch, args.epochs + 1):
         model.train()
         tr = {"total": 0.0, "note": 0.0, "onset": 0.0, "vel": 0.0, "pedal": 0.0}
         nb = 0
@@ -307,14 +357,20 @@ def main():
                 best = {"score": score, "val_loss": vm["loss"], "epoch": epoch}
                 bad = 0
                 save_ckpt(os.path.join(out_dir, "best.pt"), model, args,
-                          cfg_extra, epoch, vm, root=root)
+                          cfg_extra, epoch, vm, root=root,
+                          resume=_resume_state(opt, sched, step, history + [rec],
+                                               best, bad))
             else:
                 bad += 1
             save_ckpt(os.path.join(out_dir, "last.pt"), model, args,
-                      cfg_extra, epoch, vm, root=root)
+                      cfg_extra, epoch, vm, root=root,
+                      resume=_resume_state(opt, sched, step, history + [rec],
+                                           best, bad))
         else:
             save_ckpt(os.path.join(out_dir, "last.pt"), model, args,
-                      cfg_extra, epoch, None, root=root)
+                      cfg_extra, epoch, None, root=root,
+                      resume=_resume_state(opt, sched, step, history + [rec],
+                                           best, bad))
 
         history.append(rec)
         with open(os.path.join(out_dir, "history.json"), "w", encoding="utf-8") as f:

@@ -34,6 +34,7 @@ from eval_stageA import evaluate
 from metrics_stageA import MaskSampler
 from model import build_model
 from stageA_loss import compute_loss, make_masks, _wmean
+import trainlog                                     # noqa: E402
 
 AUDIO_DIM = 256          # mel(128) + cqt(128)
 
@@ -93,6 +94,8 @@ def main():
     ap.add_argument("--patience", type=int, default=100)
     ap.add_argument("--ckpt_dir", default="runs/stageB")
     ap.add_argument("--tag", default="prog")
+    ap.add_argument("--resume", action="store_true",
+                    help="从 last.pt 继续（model/opt/sched/step/history/best 全恢复）")
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
@@ -101,6 +104,11 @@ def main():
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     out_dir = os.path.join(HERE, args.ckpt_dir, args.tag)
     os.makedirs(out_dir, exist_ok=True)
+    log_path = trainlog.setup(out_dir)          # 之后所有 print 同时进 train.log
+    print("=" * 70, flush=True)
+    print("run=%s  ckpt_dir=%s" % (args.tag, out_dir), flush=True)
+    print("日志（追加）: %s" % log_path, flush=True)
+    print("args: %s" % vars(args), flush=True)
     device = args.device
     pos_weight = {"note": args.pw_note, "onset": args.pw_onset,
                   "pedal": args.pw_pedal}
@@ -148,7 +156,37 @@ def main():
 
     history, best = [], {"score": -1.0, "epoch": -1}
     step, t0 = 0, time.time()
-    for epoch in range(1, args.epochs + 1):
+    start_epoch = 1
+    last_path = os.path.join(out_dir, "last.pt")
+    if args.resume:
+        if os.path.exists(last_path):
+            rck = torch.load(last_path, map_location=device, weights_only=False)
+            model.load_state_dict(rck["model"])
+            if rck.get("opt") is not None:
+                try:
+                    opt.load_state_dict(rck["opt"])
+                except Exception as e:      # noqa: BLE001
+                    print("优化器状态没对上（%s），只恢复权重" % e, flush=True)
+            if rck.get("sched") is not None:
+                try:
+                    sched.load_state_dict(rck["sched"])
+                except Exception as e:      # noqa: BLE001
+                    print("lr 调度状态没对上（%s），按当前 step 重建" % e, flush=True)
+            step = int(rck.get("step", 0))
+            history = list(rck.get("history") or [])
+            if rck.get("best"):
+                best = rck["best"]
+            start_epoch = int(rck.get("epoch", 0)) + 1
+            print("从 %s 继续：ep %d 起（step=%d  best score=%.3f @ep %d）"
+                  % (last_path, start_epoch, step, best["score"], best["epoch"]),
+                  flush=True)
+        else:
+            print("--resume 但 %s 不存在，从头训" % last_path, flush=True)
+    if start_epoch > args.epochs:
+        print("last.pt 的 epoch 已 >= --epochs，没什么可训；加 --epochs 或去掉 --resume",
+              flush=True)
+        return 1
+    for epoch in range(start_epoch, args.epochs + 1):
         model.train()
         tr = {"total": 0.0, "note": 0.0, "onset": 0.0, "vel": 0.0,
               "pedal": 0.0, "aux": 0.0}
@@ -233,14 +271,35 @@ def main():
                             "data": {"hop_ms": args.hop_ms,
                                      "n_vel": int(model.n_vel)},
                             "contract": ck_contract,
-                            "epoch": epoch, "val": vm},
+                            "epoch": epoch, "val": vm,
+                            "step": step,
+                            "opt": opt.state_dict(),
+                            "sched": sched.state_dict(),
+                            "history": history + [rec], "best": best},
                            os.path.join(out_dir, "best.pt"))
             torch.save({"model": model.state_dict(), "preset": args.preset,
                         "model_cfg": model_cfg,
                         "args": vars(args),
                         "data": {"hop_ms": args.hop_ms, "n_vel": int(model.n_vel)},
                         "contract": ck_contract,
-                        "epoch": epoch, "val": vm},
+                        "epoch": epoch, "val": vm,
+                        "step": step,
+                        "opt": opt.state_dict(),
+                        "sched": sched.state_dict(),
+                        "history": history + [rec], "best": best},
+                       os.path.join(out_dir, "last.pt"))
+        else:
+            # 非评估 epoch 也要落 last.pt，否则 eval_every>1 时中断后没地方 resume
+            torch.save({"model": model.state_dict(), "preset": args.preset,
+                        "model_cfg": model_cfg,
+                        "args": vars(args),
+                        "data": {"hop_ms": args.hop_ms, "n_vel": int(model.n_vel)},
+                        "contract": ck_contract,
+                        "epoch": epoch, "val": None,
+                        "step": step,
+                        "opt": opt.state_dict(),
+                        "sched": sched.state_dict(),
+                        "history": history + [rec], "best": best},
                        os.path.join(out_dir, "last.pt"))
 
         history.append(rec)
