@@ -71,9 +71,26 @@ def make_loader(root, split, args, shuffle):
                       hop_sec=args.hop_sec, hop_ms=args.hop_ms)
     if len(ds) == 0:
         return ds, None
+    # 多进程加载：npz 解压/切片在 CPU 上做，否则 GPU 会等数据（实测 0.27s→0.43s/step）
+    nw = int(getattr(args, "workers", 0) or 0)
     return ds, torch.utils.data.DataLoader(
         ds, batch_size=args.batch, shuffle=shuffle, collate_fn=collate,
-        drop_last=False)
+        drop_last=False, num_workers=nw,
+        persistent_workers=bool(nw > 0), prefetch_factor=4 if nw > 0 else None)
+
+
+def _limit(loader, n):
+    """只取前 n 个 batch（0=全部），用来把验证控制在固定耗时内。"""
+    if not n:
+        return loader
+
+    def gen():
+        for i, b in enumerate(loader):
+            if i >= n:
+                break
+            yield b
+
+    return gen()
 
 
 def data_stat(loader, device, max_batches=20):
@@ -153,6 +170,10 @@ def main():
     ap.add_argument("--pw_pedal", type=float, default=1.0)
     ap.add_argument("--val_mask_rate", type=float, default=0.5)
     ap.add_argument("--eval_every", type=int, default=1)
+    ap.add_argument("--steps_per_epoch", type=int, default=0,
+                    help="每 epoch 最多走多少 step（0=整遍；大库用它把 epoch 控制在几分钟）")
+    ap.add_argument("--val_batches", type=int, default=0, help="验证最多用多少 batch（0=全部）")
+    ap.add_argument("--workers", type=int, default=4, help="DataLoader 进程数")
     ap.add_argument("--patience", type=int, default=50, help="0=不早停")
     ap.add_argument("--ckpt_dir", default="runs/stageA")
     ap.add_argument("--tag", default="")
@@ -196,7 +217,7 @@ def main():
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr,
                             weight_decay=args.weight_decay)
 
-    steps_per_epoch = max(1, len(loader_tr))
+    steps_per_epoch = max(1, int(args.steps_per_epoch or len(loader_tr)))
     total = args.epochs * steps_per_epoch
     if args.steps:
         total = min(total, args.steps)
@@ -248,6 +269,8 @@ def main():
                          sched.get_last_lr()[0]))
             if args.steps and step >= args.steps:
                 break
+            if nb >= steps_per_epoch:
+                break
 
         nb = max(1, nb)
         rec = {"epoch": epoch, "step": step,
@@ -261,7 +284,7 @@ def main():
 
         if loader_va is not None and (epoch % max(1, args.eval_every) == 0):
             sampler = MaskSampler("random", rate=args.val_mask_rate, seed=1234)
-            vm = evaluate(model, loader_va, device, sampler,
+            vm = evaluate(model, _limit(loader_va, args.val_batches), device, sampler,
                           n_vel=model.n_vel, hop_ms=args.hop_ms,
                           pos_weight=pos_weight)
             rec["val_loss"] = vm["loss"]
