@@ -37,6 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import trainlog                                 # noqa: E402
+import packio                                   # noqa: E402
 from ckpt_meta import make_contract             # noqa: E402
 from metrics_stageA import MaskSampler          # noqa: E402
 from model import build_model                   # noqa: E402
@@ -58,7 +59,7 @@ class BridgeDataset(torch.utils.data.Dataset):
     """cache/grid_prog/*.npz（音频网格）+ features.npz（MIDI + mel/cqt）。"""
 
     def __init__(self, cache_dir, root, split="train", window=512, stride=256,
-                 ratios=(0.9, 0.05, 0.05), preload=True):
+                 ratios=(0.9, 0.05, 0.05), preload=True, pack=None):
         with open(os.path.join(root, "dataset_stats.json"), encoding="utf-8") as f:
             self.stats = json.load(f)
         feats = {}
@@ -82,22 +83,30 @@ class BridgeDataset(torch.utils.data.Dataset):
         self.pairs = {"train": pairs[:n_tr],
                       "val": pairs[n_tr:n_tr + n_va]}[split]
         self.window, self.stride, self.split = window, stride, split
-        # 网格源：同 stem 的 .npy 存在走 mmap 直读（无解压），否则退回 .npz
+        # 数据源优先级：pack 单文件（packio）> .npy（mmap 直读）> .npz
+        self.pack = packio.PackReader(pack) if pack else None
         self.src = []
-        n_npy = 0
+        n_pack = n_npy = 0
         for cp, _fp in self.pairs:
+            stem = os.path.splitext(os.path.basename(cp))[0]
+            if self.pack is not None and stem in self.pack:
+                self.src.append(("pack", stem, None))
+                n_pack += 1
+                continue
             dbn = cp[:-4] + ".db.npy"
             if os.path.exists(dbn):
                 self.src.append(("npy", dbn, cp[:-4] + ".dbfs.npy"))
                 n_npy += 1
             else:
                 self.src.append(("npz", cp, None))
-        print("网格源：npy=%d npz=%d（npy=mmap 直读，无解压）"
-              % (n_npy, len(self.pairs) - n_npy), flush=True)
+        print("数据源：pack=%d npy=%d npz=%d"
+              % (n_pack, n_npy, len(self.pairs) - n_pack - n_npy), flush=True)
         self.idx = []
         for i, (cp, _) in enumerate(self.pairs):
             kind, p1, _p2 = self.src[i]
-            if kind == "npy":
+            if kind == "pack":
+                T = self.pack.segs[p1][1]          # 索引里直接有帧数，零 I/O
+            elif kind == "npy":
                 T = int(np.load(p1, mmap_mode="r").shape[0])
             else:
                 T = int(np.load(cp, mmap_mode="r")["db"].shape[0])
@@ -130,20 +139,30 @@ class BridgeDataset(torch.utils.data.Dataset):
     def _load_raw(self, i):
         cp, fp = self.pairs[i]
         kind, p1, p2 = self.src[i]
-        if kind == "npy":                # mmap 直读，无解压开销
-            db = np.load(p1, mmap_mode="r")
-            dbfs = np.load(p2, mmap_mode="r")
+        if kind == "pack":               # 单文件：按段取视图，零解压零打开
+            a = self.pack.arrays(p1)
+            db, dbfs = a["db"], a["dbfs"]
+            note, onset = a["note"], a["onset"]
+            velocity, pedal = a["velocity"], a["pedal"]
+            mel, cqt = a["mel_in"], a["cqt_in"]
         else:
-            g = np.load(p1)
-            db, dbfs = g["db"], g["dbfs"]
-        f = np.load(fp)
+            if kind == "npy":            # mmap 直读，无解压开销
+                db = np.load(p1, mmap_mode="r")
+                dbfs = np.load(p2, mmap_mode="r")
+            else:
+                g = np.load(p1)
+                db, dbfs = g["db"], g["dbfs"]
+            f = np.load(fp)
+            note, onset = f["note"], f["onset"]
+            velocity, pedal = f["velocity"], f["pedal"]
+            mel, cqt = f["mel_in"], f["cqt_in"]
         st = self.stats
-        mel = _norm(f["mel_in"].astype(np.float32), st["mel_in_mean"], st["mel_in_std"])
-        cqt = _norm(f["cqt_in"].astype(np.float32), st["cqt_in_mean"], st["cqt_in_std"])
+        mel = _norm(mel.astype(np.float32), st["mel_in_mean"], st["mel_in_std"])
+        cqt = _norm(cqt.astype(np.float32), st["cqt_in_mean"], st["cqt_in_std"])
         return {"db": db, "dbfs": dbfs,
-                "note": f["note"], "onset": f["onset"],
-                "vel": f["velocity"].astype(np.float32),
-                "pedal": f["pedal"].astype(np.float32),
+                "note": note, "onset": onset,
+                "vel": velocity.astype(np.float32),
+                "pedal": pedal.astype(np.float32),
                 "audio": np.concatenate([mel, cqt], axis=1).astype(np.float16)}
 
     def __getitem__(self, j):
@@ -258,6 +277,9 @@ def main():
     ap.add_argument("--vel_mode", default="last_onset",
                     choices=["cummax", "last_onset"],
                     help="soft_midi 的 vel_now 口径，必须与代理 ckpt 训练时一致")
+    ap.add_argument("--pack", default="",
+                    help="单文件打包数据（packio PACKv01，_pack_dataset.py 生成）；"
+                         "给了就优先走它（零解压、单次 mmap），段不在包里则退回 npy/npz")
     args = ap.parse_args()
 
     cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
@@ -303,10 +325,14 @@ def main():
               % (p_vel, args.vel_mode, p_vel), flush=True)
         return 2
 
+    pack = args.pack if args.pack else None
+    if pack and not os.path.exists(pack):
+        print("!! --pack 指定的文件不存在：%s" % pack, flush=True)
+        return 2
     ds_tr = BridgeDataset(cache, root, "train", args.window, args.stride,
-                          preload=bool(args.preload))
+                          preload=bool(args.preload), pack=pack)
     ds_va = BridgeDataset(cache, root, "val", args.window, args.stride,
-                          preload=bool(args.preload))
+                          preload=False, pack=pack)   # val 每 epoch 只取 2 窗，预载纯浪费内存
     ld_tr = torch.utils.data.DataLoader(
         ds_tr, batch_size=args.batch, shuffle=True, collate_fn=collate,
         drop_last=True, num_workers=args.workers,

@@ -36,6 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import trainlog                                  # noqa: E402
+import packio                                    # noqa: E402
 from ckpt_meta import make_contract      # noqa: E402
 
 N_KEYS = 88
@@ -52,13 +53,14 @@ class GridDataset(torch.utils.data.Dataset):
 
     def __init__(self, cache_dir, root, split="train", window=512, stride=256,
                  seed=0, ratios=(0.9, 0.05, 0.05), preload=True,
-                 vel_mode="last_onset"):
+                 vel_mode="last_onset", pack=None):
         self.cache_dir = cache_dir
         self.root = root
         self.window = int(window)
         self.stride = int(stride)
         self.split = split
         self.vel_mode = vel_mode
+        self.pack = packio.PackReader(pack) if pack else None
         feats = {}
         for p in glob.glob(os.path.join(root, "**", "features.npz"), recursive=True):
             rel = os.path.relpath(os.path.dirname(p), root)
@@ -83,24 +85,31 @@ class GridDataset(torch.utils.data.Dataset):
               "val": pairs[n_tr:n_tr + n_va],
               "test": pairs[n_tr + n_va:]}[split]
         self.pairs = sl
-        # 网格源：同 stem 的 .npy（_conv_npy.py 生成）存在就走 mmap 直读，
-        # 没有就退回 .npz。仍以 *.npz 枚举，文件顺序/划分不变。
+        # 数据源优先级：pack 单文件（packio）> .npy（mmap 直读）> .npz。
+        # 三者内容逐字节一致，只是读取路径不同；文件枚举顺序不变，划分不变。
         self.src = []
-        n_npy = 0
+        n_pack = n_npy = 0
         for cp, _fp in self.pairs:
+            stem = os.path.splitext(os.path.basename(cp))[0]
+            if self.pack is not None and stem in self.pack:
+                self.src.append(("pack", stem, None))
+                n_pack += 1
+                continue
             dbn = cp[:-4] + ".db.npy"
             if os.path.exists(dbn):
                 self.src.append(("npy", dbn, cp[:-4] + ".dbfs.npy"))
                 n_npy += 1
             else:
                 self.src.append(("npz", cp, None))
-        print("网格源：npy=%d npz=%d（npy=mmap 直读，无解压）"
-              % (n_npy, len(self.pairs) - n_npy), flush=True)
+        print("数据源：pack=%d npy=%d npz=%d"
+              % (n_pack, n_npy, len(self.pairs) - n_pack - n_npy), flush=True)
         # 窗口索引（先在 __init__ 里读一遍长度，避免 __getitem__ 反复打开）
         self.idx = []
         for i, (cp, fp) in enumerate(self.pairs):
             kind, p1, _p2 = self.src[i]
-            if kind == "npy":
+            if kind == "pack":
+                T = self.pack.segs[p1][1]          # 索引里直接有帧数，零 I/O
+            elif kind == "npy":
                 T = int(np.load(p1, mmap_mode="r").shape[0])
             else:
                 T = int(np.load(cp, mmap_mode="r")["db"].shape[0])
@@ -137,22 +146,27 @@ class GridDataset(torch.utils.data.Dataset):
     def _load_raw(self, i):
         cp, fp = self.pairs[i]
         kind, p1, p2 = self.src[i]
-        if kind == "npy":                # mmap 直读，无解压开销
-            db = np.load(p1, mmap_mode="r")
-            dbfs = np.load(p2, mmap_mode="r")
+        if kind == "pack":               # 单文件：按段取视图，零解压零打开
+            a = self.pack.arrays(p1)
+            db, dbfs = a["db"], a["dbfs"]
+            note, onset = a["note"], a["onset"]
+            velocity, pedal = a["velocity"], a["pedal"]
         else:
-            g = np.load(p1)
-            db = g["db"]                 # [T,295] float16
-            dbfs = g["dbfs"]
-        f = np.load(fp)
-        note = f["note"]
-        onset = f["onset"]
-        vel = f["velocity"].astype(np.float32)
-        pedal = f["pedal"]
+            if kind == "npy":            # mmap 直读，无解压开销
+                db = np.load(p1, mmap_mode="r")
+                dbfs = np.load(p2, mmap_mode="r")
+            else:
+                g = np.load(p1)
+                db = g["db"]             # [T,295] float16
+                dbfs = g["dbfs"]
+            f = np.load(fp)
+            note, onset = f["note"], f["onset"]
+            velocity, pedal = f["velocity"], f["pedal"]
         T = min(len(db), len(note))
         note = note[:T].astype(np.float32)
         onset = onset[:T].astype(np.float32)
-        vel = vel[:T] / 31.0
+        vel = velocity[:T].astype(np.float32) / 31.0
+        pedal = pedal[:T].astype(np.float32)
         # 下降沿：note 从 1 变 0（offset 不在 features 里，派生即可）
         off = np.zeros_like(note)
         off[1:] = note[:-1] * (1.0 - note[1:])
@@ -170,7 +184,7 @@ class GridDataset(torch.utils.data.Dataset):
             seen = np.maximum.accumulate(v > 0, axis=0)  # 该键此前有没有 onset
             vnow = np.take_along_axis(v, idx, axis=0) * seen * note
         return (db[:T], dbfs[:T].astype(np.float32), note, onset, off, vnow,
-                pedal[:T].astype(np.float32))
+                pedal)
 
     def __getitem__(self, j):
         i, s, w = self.idx[j]
@@ -343,6 +357,9 @@ def main():
                          "不恢复 opt/best/history，best 重置，按 --ft_lr 重建调度）")
     ap.add_argument("--ft_lr", type=float, default=0.0,
                     help="warm start 时 OneCycle 的峰值 lr（0=用 --lr）")
+    ap.add_argument("--pack", default="",
+                    help="单文件打包数据（packio PACKv01，_pack_dataset.py 生成）；"
+                         "给了就优先走它（零解压、单次 mmap），段不在包里则退回 npy/npz")
     ap.add_argument("--log_every", type=int, default=20, help="每多少 step 报一次进度")
     args = ap.parse_args()
 
@@ -376,10 +393,16 @@ def main():
     freqs = freq_min * 2.0 ** (np.arange(n_bins) / bpo)
     oct_idx = np.floor(np.log2(freqs / 27.5)).astype(int)
 
+    pack = args.pack if args.pack else None
+    if pack and not os.path.exists(pack):
+        print("!! --pack 指定的文件不存在：%s" % pack, flush=True)
+        return 2
     ds_tr = GridDataset(cache, root, "train", args.window, args.stride, seed=1,
-                        preload=bool(args.preload), vel_mode=args.vel_mode)
+                        preload=bool(args.preload), vel_mode=args.vel_mode,
+                        pack=pack)
     ds_va = GridDataset(cache, root, "val", args.window, args.stride, seed=2,
-                        preload=bool(args.preload), vel_mode=args.vel_mode)
+                        preload=bool(args.preload), vel_mode=args.vel_mode,
+                        pack=pack)
     print("train=%d val=%d 窗口=%d preload=%d"
           % (len(ds_tr), len(ds_va), args.window, args.preload), flush=True)
     if len(ds_tr) == 0 or len(ds_va) == 0:
