@@ -1406,8 +1406,17 @@ function echoGapText(g) {
   if (!g) return '';
   const dt = (g.dt_ms === null || g.dt_ms === undefined)
     ? '-' : (echoNum(g.dt_ms, 0) + 'ms');
-  return 'F1 ' + echoNum(g.f1, 2) + ' · 命中 ' + (g.matched || 0) + '/' +
-         (g.gt_notes || 0) + ' · ' + dt + ' · 力度 ' + echoNum(g.vel_mae, 0);
+  let s = 'F1 ' + echoNum(g.f1, 2) + ' · 命中 ' + (g.matched || 0) + '/' +
+          (g.gt_notes || 0) + ' · ' + dt + ' · 力度 ' + echoNum(g.vel_mae, 0);
+  // off 侧指标：模型"该 off 不 off"只看这些——on 侧 F1 再好也可能是常亮不灭
+  if (g.no_off) s += ' · 无off ' + g.no_off;
+  if (g.off_f1 !== undefined && g.off_f1 !== null) {
+    s += ' · off F1 ' + echoNum(g.off_f1, 2);
+  }
+  if (g.dur_mae_ms !== undefined && g.dur_mae_ms !== null) {
+    s += ' · 时长 ' + echoNum(g.dur_mae_ms, 0) + 'ms';
+  }
+  return s;
 }
 // 在用模型的时间戳：ep24 · 10-21 09:42（ckpt 文件的 mtime，训练一更新就变）
 function echoStamp(m) {

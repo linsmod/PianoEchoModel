@@ -2341,14 +2341,27 @@ class AsioEngine(object):
             if status == 0x90 and b2 > 0:
                 if ready:
                     v.note_on(b1, b2, ch)
+                    # 复述/gap 的按键日志：MIDI 设备和鼠标点击同一口径入账。
+                    # 以前只有走 engine.note_on 的 HTTP 路径会记账，MIDI 弹的
+                    # 音不进日志 -> gap 真值为空、auto 模式永不触发。
+                    self._note_log.append((int(self._echo_samples), int(b1),
+                                           True, int(b2), "user"))
                 self._track_note_on(v if ready else None, ch, b1)
             elif status == 0x80 or (status == 0x90 and b2 == 0):
                 if ready:
                     v.note_off(b1, ch)
+                    self._note_log.append((int(self._echo_samples), int(b1),
+                                           False, 0, "user"))
                 self._active_notes.discard((ch, b1))
             elif status == 0xB0 and b1 in (120, 123):  # All Sound Off / All Notes Off
                 if ready:
                     v.all_notes_off(ch)
+                    # 这些音确实被止了：补 off 记账，否则复述 gap 里它们会变成
+                    # "起了音整窗没有 off"的假缺陷（强释告警也会误报）
+                    for k in [k for k in self._active_notes if k[0] == ch]:
+                        self._note_log.append(
+                            (int(self._echo_samples), int(k[1]), False, 0,
+                             "user"))
                 self._active_notes = {k for k in self._active_notes if k[0] != ch}
             else:
                 # CC / 弯音 / 程序变更等原样转发（延音踏板、音色选择都能用）

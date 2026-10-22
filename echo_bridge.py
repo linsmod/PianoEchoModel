@@ -59,6 +59,7 @@ class EchoBridge(object):
         self._echoed_to = 0        # 已复述到的绝对采样点（游标，防重复播放）
         self._play_thread = None   # 当前播放线程（互斥用）
         self._play_gen = 0         # 播放代次：旧线程即使迟醒也不会再发声
+        self._echo_held = {}       # 回声正按着的音 -> 起音时刻（跨窗放行 off 用）
         self._last_fire = 0.0
         self._last_use = 0.0
         self._thread = None
@@ -143,10 +144,12 @@ class EchoBridge(object):
         上轮回弹的声音当输入再转写一遍，auto 模式下形成回声反馈。
         互斥用「代次」：join 有超时，迟醒的旧线程靠 _alive 保证不会再发声。
         """
-        self._stop_play()          # 先停旧播放，再清取消标志
-        self._cancel.clear()
+        # 先升代次再停旧播放：旧线程哪怕正在 finally 里也会立刻失效，
+        # 不会跟着 all_notes_off 把新一轮还要用的挂音杀掉的竞态
         self._play_gen += 1
         gen = self._play_gen
+        self._stop_play()
+        self._cancel.clear()
         notes = [e for e in events if e.get("status") == "note_on"]
         if len(notes) > int(self.cfg["max_notes"]):
             keep = {id(e) for e in notes[:int(self.cfg["max_notes"])]}
@@ -154,7 +157,11 @@ class EchoBridge(object):
                       if e.get("status") != "note_on" or id(e) in keep]
         lead = float(self.cfg["lead_ms"]) / 1000.0
         t0 = time.monotonic() + lead
-        tail = max((float(e.get("t_sec", 0.0)) for e in events), default=0.0) + 0.05
+        hold_max = float(self.cfg["seconds"])   # 一个复述窗内没有 off 就强释
+        # 起音就登记（同步，不等播放线程）：游标过滤要据此放行"跨窗迟来的 off"
+        for e in events:
+            if e.get("status") == "note_on":
+                self._echo_held[int(e["note"])] = time.monotonic()
 
         def run():
             try:
@@ -163,7 +170,6 @@ class EchoBridge(object):
                 except Exception as e:     # noqa: BLE001
                     _perr("set_echo_mute(True) 失败: %s: %s"
                           % (type(e).__name__, e))
-                held = set()
                 for e in events:
                     if not self._alive(gen):
                         break
@@ -176,31 +182,43 @@ class EchoBridge(object):
                     st = e.get("status")
                     if st == "note_on":
                         n = int(e["note"])
-                        held.add(n)
+                        self._echo_held[n] = time.monotonic()   # 起音时刻起算
                         self.engine.note_on(n, int(e.get("velocity", 100)),
                                             src="echo")
                     elif st == "note_off":
                         n = int(e["note"])
-                        held.discard(n)
+                        self._echo_held.pop(n, None)
                         self.engine.note_off(n, src="echo")
-                # 批尾配对：本批有 on 无 off 的音（模型漏 off / off 落在下一窗），
-                # 在批尾补 off，否则键会一直挂到 panic
-                for n in sorted(held):
+                # 还挂着的音（本批没给 off）：等它真正的 off 在后续窗口出现
+                # （游标过滤会为 _echo_held 里的音放行 off），不在这里擅自编
+                # 一个 off——那会把"模型没预测止音"的缺陷盖掉。
+                # 只有挂超一个复述窗还没有 off 的才强释，并打出来让人看见。
+                stuck = []
+                for n, t_start in list(self._echo_held.items()):
                     if not self._alive(gen):
                         break
-                    dt = t0 + tail - time.monotonic()
-                    if dt > 0:
-                        time.sleep(dt)
-                    if self._alive(gen):
-                        held.discard(n)
+                    dt = t_start + hold_max - time.monotonic()
+                    while dt > 0 and self._alive(gen):
+                        time.sleep(min(0.05, dt))
+                        dt = t_start + hold_max - time.monotonic()
+                    if self._alive(gen) and self._echo_held.get(n) == t_start:
+                        self._echo_held.pop(n, None)
                         self.engine.note_off(n, src="echo")
+                        stuck.append(n)
+                if stuck:
+                    _perr("复述强释 %d 个整窗没有 off 的音"
+                          "（模型未预测止音，或用户仍按着）: %s"
+                          % (len(stuck), sorted(stuck)))
             finally:
                 try:
                     self.engine.set_echo_mute(False)
                 except Exception as e:     # noqa: BLE001
                     _perr("set_echo_mute(False) 失败: %s: %s"
                           % (type(e).__name__, e))
-                if self._cancel.is_set():
+                # 只有「真的被停」（panic：代次没变）才全歇。被新一轮播放取代时
+                # （代次已变）不能 all_notes_off——那会杀掉还在合法等待跨窗
+                # off 的挂音，声音归属权已经交给新一轮了。
+                if self._cancel.is_set() and self._play_gen == gen:
                     try:
                         self.engine.all_notes_off(0)
                     except Exception as e:     # noqa: BLE001
@@ -214,9 +232,35 @@ class EchoBridge(object):
 
     # ---------------- gap ----------------
     def _gap(self, pred, user, sr, tol_ms=None):
-        """pred: 模型事件（t_sec 相对音频起点）；user: 引擎记录的按键。"""
+        """pred: 模型事件（t_sec 相对音频起点）；user: 引擎记录的按键。
+
+        note_on 的 P/R/F1 之外还算 off（止音）侧的 P/R/F1、时长 MAE，以及
+        no_off（预测起了音却整窗没有止音的音数）——没有这些，"模型该 off
+        不 off"的缺陷在线上完全看不见（on 侧 F1 再好也可能是常亮不灭）。
+        """
         tol = float(tol_ms if tol_ms is not None else self.cfg["tol_ms"]) \
             * sr / 1000.0
+
+        def match(pl, ul):
+            """按 (时刻, 音高) 贪心就近匹配，返回 (tp, dts, pairs)。"""
+            pl = sorted(pl)
+            ul = sorted(ul)
+            used = [False] * len(ul)
+            tp, dts, pairs = 0, [], []
+            for it in pl:
+                best, bd = -1, tol + 1
+                for i, u in enumerate(ul):
+                    if used[i] or u[1] != it[1]:
+                        continue
+                    d = abs(u[0] - it[0])
+                    if d < bd:
+                        bd, best = d, i
+                if best >= 0:
+                    used[best] = True
+                    tp += 1
+                    dts.append(bd / sr * 1000.0)
+                    pairs.append((it, ul[best]))
+            return tp, dts, pairs
         p_on = [e for e in pred if e.get("status") == "note_on"]
         u_on = [e for e in user if e.get("on")]
         p = [(float(e.get("t_sec", 0.0)) * sr, int(e["note"]),
@@ -245,11 +289,46 @@ class EchoBridge(object):
         prec = tp / len(p) if p else 0.0
         rec = tp / len(u) if u else 0.0
         f1 = 2 * prec * rec / (prec + rec) if (prec + rec) > 0 else 0.0
+
+        # ---- off（止音）侧：模型 off 能力的直接度量 ----
+        p_off = [(float(e.get("t_sec", 0.0)) * sr, int(e["note"]))
+                 for e in pred if e.get("status") == "note_off"]
+        u_off = [(float(e["sample"]), int(e["note"]))
+                 for e in user if not e.get("on")]
+        off_tp, off_dts, off_pairs = match(p_off, u_off)
+        off_prec = off_tp / len(p_off) if p_off else 0.0
+        off_rec = off_tp / len(u_off) if u_off else 0.0
+        off_f1 = 2 * off_prec * off_rec / (off_prec + off_rec) \
+            if (off_prec + off_rec) > 0 else 0.0
+        # 时长 MAE：on、off 都匹配上的音，比较 (off - on) 的时长
+        pon = {}
+        for pt, pn, _pv in p:
+            pon.setdefault(pn, []).append(pt)
+        uon = {}
+        for ut, un, _uv in u:
+            uon.setdefault(un, []).append(ut)
+        durs = []
+        for (p_off_t, pn), (u_off_t, _un) in off_pairs:
+            pons = [t for t in pon.get(pn, []) if t <= p_off_t]
+            uons = [t for t in uon.get(pn, []) if t <= u_off_t]
+            if pons and uons:
+                durs.append(abs((p_off_t - max(pons))
+                                - (u_off_t - max(uons))))
+        # no_off：预测起了音、整窗却没有对应止音的音数（模型缺陷的直接计数）
+        off_notes = {n for _t, n in p_off}
+        no_off = sum(1 for _t, n, _v in p if n not in off_notes)
         return {"pred_notes": len(p), "gt_notes": len(u), "matched": tp,
                 "precision": round(prec, 4), "recall": round(rec, 4),
                 "f1": round(f1, 4),
                 "dt_ms": round(float(np.mean(dts)), 1) if dts else None,
-                "vel_mae": round(float(np.mean(vels)), 1) if vels else None}
+                "vel_mae": round(float(np.mean(vels)), 1) if vels else None,
+                "off_f1": round(off_f1, 4),
+                "off_recall": round(off_rec, 4),
+                "off_dt_ms": round(float(np.mean(off_dts)), 1)
+                if off_dts else None,
+                "dur_mae_ms": round(float(np.mean(durs)) / sr * 1000.0, 1)
+                if durs else None,
+                "no_off": no_off}
 
     # ---------------- 主流程 ----------------
     def trigger(self, play=True):
@@ -303,7 +382,11 @@ class EchoBridge(object):
                             new_events.append(e)
                             on_keys.add(int(e["note"]))
                     elif st == "note_off":
-                        if int(e["note"]) in on_keys:
+                        # 本批新起音的 off，或回声还挂着的音的 off（止音可能
+                        # 迟到后续窗口：跨窗/用户后才松开）。后者放行，回声的
+                        # 时长才等于模型/用户给出的真实时长，而不是被我们截断
+                        if int(e["note"]) in on_keys \
+                                or int(e["note"]) in self._echo_held:
                             new_events.append(e)
                     else:
                         new_events.append(e)           # cc 踏板原样
@@ -332,6 +415,7 @@ class EchoBridge(object):
 
     def panic(self):
         self._cancel.set()
+        self._echo_held.clear()      # 全部息音，挂音状态一并作废
         try:
             self.engine.all_notes_off(0)
         except Exception as e:      # noqa: BLE001

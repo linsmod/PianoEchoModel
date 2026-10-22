@@ -84,7 +84,28 @@ def test_gap_perfect():
     assert abs(g["f1"] - 1.0) < 1e-6, g
     assert g["dt_ms"] == 0.0, g
     assert abs(g["vel_mae"] - 5.0) < 1e-6, g
+    assert abs(g["off_f1"] - 1.0) < 1e-6, g        # off 侧也要全对
+    assert g["no_off"] == 0, g
+    assert g["dur_mae_ms"] == 0.0, g
     print("test_gap_perfect   OK", g, flush=True)
+
+
+def test_gap_no_off_detected():
+    """预测起了音却整窗没有 off：no_off 计数 + off 侧指标把缺陷暴露出来。"""
+    sr = 48000
+    user = [{"sample": 4800, "note": 60, "on": True, "velocity": 100},
+            {"sample": 9600, "note": 60, "on": False, "velocity": 0},
+            {"sample": 14400, "note": 64, "on": True, "velocity": 100},
+            {"sample": 19200, "note": 64, "on": False, "velocity": 0}]
+    pred = [{"t_sec": 0.10, "status": "note_on", "note": 60, "velocity": 100},
+            {"t_sec": 0.30, "status": "note_on", "note": 64, "velocity": 100}]
+    br = EchoBridge(FakeEngine(np.zeros(sr, np.float32), sr))
+    g = br._gap(pred, user, sr)
+    assert g["no_off"] == 2, g                     # 两个音都没有止音
+    assert g["off_recall"] == 0.0 and g["off_f1"] == 0.0, g
+    assert g["dur_mae_ms"] is None, g
+    print("test_gap_no_off_detected OK no_off=%d off_f1=%s"
+          % (g["no_off"], g["off_f1"]), flush=True)
 
 
 def test_gap_miss_and_extra():
@@ -208,12 +229,115 @@ def test_auto_fires_on_new_note_after_cursor():
     print("test_auto_fires_on_new_note_after_cursor OK", flush=True)
 
 
+class ScriptInfer(FakeInfer):
+    """按脚本依次返回事件（验证跨窗迟来的 off 被放行）。"""
+
+    def __init__(self, seq):
+        self.seq = list(seq)
+        self.i = 0
+
+    def infer(self, pcm, sr=48000, **kw):
+        ev = self.seq[min(self.i, len(self.seq) - 1)]
+        self.i += 1
+        return {"ok": True, "latency_ms": 1.0, "frames": 100,
+                "n_events": len(ev), "events": ev}
+
+
+def test_play_held_force_release():
+    """只有 on 没有 off 的音：先挂着等真正的 off；挂超一个复述窗才强释。"""
+    sr = 48000
+    eng = FakeEngine(np.zeros(sr, np.float32), sr)
+    br = EchoBridge(eng)
+    br.cfg["lead_ms"] = 30
+    br.cfg["seconds"] = 0.3                 # 强释期限 = 一个复述窗
+    br._play([{"t_sec": 0.05, "status": "note_on", "note": 60,   # noqa: SLF001
+               "velocity": 90}], sr)
+    time.sleep(0.15)
+    assert 60 in br._echo_held, br._echo_held          # noqa: SLF001
+    assert [p for p in eng.played if p[0] == "on"], eng.played
+    time.sleep(0.5)                         # 超过 hold_max：强释（并告警）
+    assert 60 not in br._echo_held, br._echo_held       # noqa: SLF001
+    assert [p for p in eng.played if p[0] == "off"], eng.played
+    print("test_play_held_force_release OK played=%s" % (eng.played,),
+          flush=True)
+
+
+def test_trigger_off_passthrough_for_held():
+    """跨窗迟来的 off：第二轮只返回 off（on 在上一轮、已被游标挡掉），
+    只要回声还挂着这个音，off 就必须放行——时长由模型/用户决定，
+    不被游标截断、也不被我们编造的批尾 off 掩盖。"""
+    sr = 48000
+    pcm = np.zeros(int(5 * sr), dtype=np.float32)
+    pcm[int(0.2 * sr):int(0.6 * sr)] = 0.2
+    eng = FakeEngine(pcm, sr)
+    br = EchoBridge(eng)
+    br.infer = ScriptInfer([
+        [{"t_sec": 0.2, "status": "note_on", "note": 60, "velocity": 90}],
+        [{"t_sec": 0.3, "status": "note_off", "note": 60}],
+    ])
+    br.cfg["lead_ms"] = 30
+    r1 = br.trigger(play=True)
+    assert r1["ok"], r1
+    time.sleep(0.4)                         # 等第一轮的 on 真的弹出去
+    assert 60 in br._echo_held, br._echo_held          # noqa: SLF001
+    r2 = br.trigger(play=True)              # 第二轮只有 off
+    assert r2["ok"], r2
+    time.sleep(0.4)
+    offs = [p for p in eng.played if p[0] == "off"]
+    assert offs and offs[0][2] == "echo", eng.played
+    assert 60 not in br._echo_held, br._echo_held      # noqa: SLF001
+    print("test_trigger_off_passthrough_for_held OK played=%s"
+          % (eng.played,), flush=True)
+
+
+def test_midi_notes_logged_for_echo():
+    """MIDI 设备的音也要进复述按键日志：gap 真值和 auto 触发都只认这个日志，
+    以前只有鼠标/HTTP 路径（engine.note_on）会记账，MIDI 弹的音全漏——
+    表现就是 MIDI 演奏时 gap 真值为空、auto 永不触发。"""
+    from asio_engine import AsioEngine
+
+    class FakeVST(object):
+        running = True
+
+        def note_on(self, note, velocity, channel=0):
+            pass
+
+        def note_off(self, note, channel=0):
+            pass
+
+        def all_notes_off(self, channel=0):
+            pass
+
+        def send_midi(self, b0, b1, b2):
+            pass
+
+    eng = AsioEngine()
+    eng.vst = FakeVST()
+    eng.state = "running"
+    eng._echo_samples = 48000
+    eng._on_midi_event(0x90, 60, 100)          # MIDI 键盘按下 C4
+    eng._on_midi_event(0x90, 64, 90)           # 再按 E4
+    eng._on_midi_event(0x80, 60, 0)            # 松开 C4
+    got = eng.echo_notes(0, 96000, src="user")
+    assert [(e["note"], e["on"], e["velocity"]) for e in got] == \
+        [(60, True, 100), (64, True, 90), (60, False, 0)], got
+    # All-Notes-Off：剩余活动音补 off 记账，否则变成"起了音没有 off"的假缺陷
+    eng._on_midi_event(0xB0, 123, 0)
+    got = eng.echo_notes(0, 96000, src="user")
+    assert (64, False) in [(e["note"], e["on"]) for e in got if not e["on"]], got
+    print("test_midi_notes_logged_for_echo OK n=%d" % len(got), flush=True)
+
+
 if __name__ == "__main__":
     test_gap_perfect()
     test_gap_miss_and_extra()
+    test_gap_no_off_detected()
     test_trigger_plays()
     test_silence_rejected()
     test_trigger_cursor_no_replay()
     test_auto_only_note_off_no_crash()
     test_auto_fires_on_new_note_after_cursor()
+    test_play_held_force_release()
+    test_trigger_off_passthrough_for_held()
+    test_midi_notes_logged_for_echo()
     print("\n全部通过")
