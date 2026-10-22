@@ -19,6 +19,7 @@
 | 旧合成数据（保留作对照） | `dataset/chords/` | 同上 |
 | 音频网格缓存 | `cache/grid_<数据集名>/` | `*.npz`（每段一个）+ `norm.json` |
 | 实时采集 | `recordings/` | `recorder.py` 的产物 |
+| MIDI 时间线导出 | `recordings/roll_*.mid` | 页面卷轴传输停止时一句一档（`POST /api/roll/save`；format 0，通道 0/1/2 = 本页/MIDI 键盘/模型复述，与图例同色） |
 
 规则：
 

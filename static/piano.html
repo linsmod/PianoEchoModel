@@ -106,6 +106,9 @@
   .roll-legend .sw.midi { background: var(--ok); }
   .roll-legend .sw.echo { background: #ffaa3c; }
   .roll-legend .sw.echo-hollow { background: transparent; border: 1px solid #ffaa3c; }
+  /* 虚线框选：模型这次吃进去（复述推理输入）的音频区间 */
+  .roll-legend .sw.eat { width: 12px; height: 9px; border: 1px dashed rgba(255,170,60,.75);
+                         border-radius: 2px; }
   .roll-now { left: 50%; transform: translateX(-50%); color: #cfd6e4; }
   .roll-state { right: 8px; max-width: 46%; overflow: hidden;
                text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -314,13 +317,14 @@
     <button class="mini" id="echo-models" title="按路径选一个已有模型（按训练时间排序）">模型…</button>
   </div>
   <div class="roll-wrap" id="roll-wrap"
-       title="MIDI 时间线：渲染位置居中，左边是已渲染的音，右边是模型预测（空心=待播，虚线=预测了没播）；所有音播完 1.5 秒自动停止并存档到 recordings/。悬停某个音可看归属信息。">
+       title="MIDI 时间线：渲染位置居中，左边是已渲染的音，右边是模型预测（空心=待播，虚线=预测了没播）；虚线框 = 模型这次复述吃进去的音频区间；所有音播完 1.5 秒自动停止并存档到 recordings/。悬停某个音可看归属信息。">
     <canvas id="roll"></canvas>
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>本页</span>
       <span class="rl"><i class="sw midi"></i>MIDI 键盘</span>
       <span class="rl"><i class="sw echo"></i>模型</span>
       <span class="rl"><i class="sw echo-hollow"></i>模型预测</span>
+      <span class="rl"><i class="sw eat"></i>模型听取</span>
     </div>
     <div class="roll-now">▼ 渲染位置</div>
     <div class="roll-state" id="roll-state">弹一个音开始</div>
@@ -582,6 +586,7 @@ let rollW = 0, rollH = 0;
 let rollLo = 36, rollHi = 96;            // 音域：跟随琴键，越界音自动外扩
 let rollRightMs = 5500;                  // 右侧窗口：复述窗 + 0.5s 余量
 const rollRects = [];                    // 本句所有音 {note,t0,t1,vel,src,pred,state}
+const rollEats = [];                     // 本句“模型听取”区间 {t0,t1}（虚线框选）
 const rollOpen = new Map();              // "note|src" -> 在响的那条
 const rollLocalHeld = new Set();         // 本页正按着的音（区分 本页 / MIDI 键盘）
 let rollActive = false;                  // 传输是否在走
@@ -605,6 +610,7 @@ function rollEnsureRange(n) {
 // ---- 传输状态机：出现音符才走，播完 1.5s 没有新音就停止并存档 ----
 function rollStartRun(now) {
   rollRects.length = 0;
+  rollEats.length = 0;
   rollOpen.clear();
   rollActive = true;
   rollNow = now;
@@ -640,6 +646,12 @@ function rollStop() {
     }
   }
   rollOpen.clear();
+  if (!rollRects.some(r => r.t1 !== null)) {
+    // 只有听取区间/没有音符的一句（比如停手很久后手动复述且模型没出音）：
+    // 不写空文件，状态说清楚就行
+    $('roll-state').textContent = '已停止（本句无音符，未存档）';
+    return;
+  }
   rollSave();
 }
 async function rollSave() {
@@ -751,12 +763,20 @@ function rollPanic() {
   rollOpen.forEach(r => { if (r.t1 === null) { r.t1 = now; r.state = 'done'; } });
   rollOpen.clear();
 }
-// 模型预测（一次回弹的整批）：按 play_t0 + t_sec 排到渲染位置右侧
+// 一次复述结果：把模型吃进去的音频区间记成虚线框选，再把预测排到渲染位置右侧
 function rollPrediction(st) {
   const last = st && st.last;
-  if (!last || !last.events || !last.events.length || !last.play_t0) return;
-  if (last.t <= rollLastEchoT) return;          // 见过：不重复加
+  if (!last || !last.t || last.t <= rollLastEchoT) return;   // 见过：不重复加
   rollLastEchoT = last.t;
+  // 模型听取区间：trigger 取最近 seconds 秒插件输出当推理输入（取样发生在推理
+  // 之前，终点按 infer_ms 从结果时刻回退）。停下很久后手动复述也能靠它开一句，
+  // 否则虚线框会画到冻结的渲染位置的“未来”一侧去。
+  if (last.seconds) {
+    const endT = (last.t - (last.infer_ms || 0) / 1000) * 1000;
+    rollTouch(endT);
+    rollEats.push({ t0: endT - last.seconds * 1000, t1: endT });
+  }
+  if (!last.events || !last.events.length || !last.play_t0) return;
   const base = last.play_t0 * 1000;
   const pend = new Map();                       // note -> 待配 off 的预测条
   for (const e of last.events) {
@@ -834,6 +854,9 @@ function rollSweep(now) {
     }
     if (r.t1 !== null && r.t1 < now - ROLL_LEFT_MS - 500) rollRects.splice(i, 1);
   }
+  for (let i = rollEats.length - 1; i >= 0; i--) {
+    if (rollEats[i].t1 < now - ROLL_LEFT_MS - 500) rollEats.splice(i, 1);
+  }
 }
 function drawRoll() {
   if (!rollW || !rollH) return;
@@ -866,6 +889,20 @@ function drawRoll() {
     ctx.moveTo(x, 0); ctx.lineTo(x, rollH);
   }
   ctx.stroke();
+  // 模型听取区间（这次复述的推理输入）：虚线框选 + 极淡底色，见图例
+  for (const w of rollEats) {
+    if (w.t1 < now - ROLL_LEFT_MS - 300 || w.t0 > now + rollRightMs + 300) continue;
+    const x0 = Math.max(0, w.t0 <= now ? g.xL(w.t0) : g.xR(w.t0));
+    const x1 = Math.min(rollW, w.t1 <= now ? g.xL(w.t1) : g.xR(w.t1));
+    if (x1 - x0 < 1) continue;
+    ctx.fillStyle = 'rgba(255,170,60,.06)';
+    ctx.fillRect(x0, 0, x1 - x0, rollH);
+    ctx.strokeStyle = 'rgba(255,170,60,.55)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(x0 + .5, .5, x1 - x0 - 1, rollH - 1);
+    ctx.setLineDash([]);
+  }
   // 时间刻度
   ctx.font = '9px "Segoe UI", sans-serif';
   ctx.fillStyle = 'rgba(255,255,255,.30)';
@@ -1863,6 +1900,7 @@ async function reconnect() {
   outHold = [0, 0]; outVel = [0, 0];   // 峰值标记归零，别冻结在断线前的位置
   // MIDI 时间线归零：新会话从零开始（引擎侧的按键日志仍在，重连后会再取到近况）
   rollRects.length = 0;
+  rollEats.length = 0;
   rollOpen.clear();
   rollLocalHeld.clear();
   rollActive = false;
