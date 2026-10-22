@@ -1191,8 +1191,8 @@ class AsioEngine(object):
         """手动保存音源配置（等价于 DAW 的“保存工程”）。"""
         return self._post("vstsave", {"slot": int(slot)})
 
-    def set_mixer(self, gains=None, mutes=None, echo_src=None):
-        """混音台：每槽增益/静音 + 复述取音口径。走命令队列，改完推状态帧。"""
+    def set_mixer(self, gains=None, mutes=None, echo_src=None, echo_duck=None):
+        """混音台：每槽增益/静音 + 复述取音口径 + 闪避开关。走命令队列，改完推状态帧。"""
         args = {}
         if gains is not None:
             args["gains"] = list(gains)
@@ -1200,6 +1200,8 @@ class AsioEngine(object):
             args["mutes"] = list(mutes)
         if echo_src is not None:
             args["echo_src"] = echo_src
+        if echo_duck is not None:
+            args["echo_duck"] = bool(echo_duck)
         return self._post("mixer", args)
 
     # ---------------- 音源配置（chunk）落盘 ----------------
