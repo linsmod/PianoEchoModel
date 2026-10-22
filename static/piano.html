@@ -105,7 +105,7 @@
   .roll-legend .sw.local { background: var(--accent); }
   .roll-legend .sw.midi { background: var(--ok); }
   /* 完整输出预览：模型整批预测加显示偏移渲染在右侧窗（与真实播放时刻解耦） */
-  .roll-legend .sw.pred-full { background: transparent; border: 1px dashed rgba(255,170,60,.55); }
+  .roll-legend .sw.pred-full { background: rgba(197,146,255,.75); }
   /* 虚线框选：模型这次吃进去（复述推理输入）的音频区间 */
   .roll-legend .sw.eat { width: 12px; height: 9px; border: 1px dashed rgba(255,170,60,.75);
                          border-radius: 2px; }
@@ -125,6 +125,11 @@
 
   /* 键盘自己的选项行：贴在键盘上方 */
   .kb-opts { margin-bottom: 2px; }
+  /* 自动复述开关（开=橙色描边）与状态位（推理中/已复述/出错，贴右） */
+  #echo-auto.on { border-color: #ffaa3c; color: #ffaa3c; }
+  #echo-status { font-size: 11px; color: var(--dim); margin-left: auto;
+                 overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                 max-width: 34%; }
 
   /* 加载遮罩：初始化分步显示，完成后淡出 */
   #loader { position: fixed; inset: 0; z-index: 100; background: var(--bg);
@@ -284,10 +289,10 @@
          data-hint="第二路 MIDI 输入：点击重新扫描设备">
       <div class="k"><i class="dot"></i>MIDI 输入 2</div><div class="v" id="i-midi2">-</div></div>
     <div class="cell" id="c-echo" data-state="idle" data-act="echo"
-         data-hint="点击启动/停止复述（停手按工具栏「停手判定」的时长自动复述）／双击立刻复述一次">
-      <div class="k"><i class="dot"></i>LLM 复述</div>
-      <div class="v" id="i-echo">未启动</div>
-      <div class="v sub" id="i-echo-sub"></div></div>
+         data-hint="模型生命周期：点击加载/卸载复述模型；自动复述的开关在下方「停手判定」一排">
+      <div class="k"><i class="dot"></i>LLM 模型</div>
+      <div class="v" id="i-echo">未加载</div>
+      <div class="v sub" id="i-echo-sub">点击加载</div></div>
   </div>
 </div>
 
@@ -325,12 +330,14 @@
         <option value="2">2 秒</option>
       </select>
     </label>
+    <button class="mini" id="echo-auto" title="开/关自动复述：停手判定满足时自动把这段交给模型复述">自动复述</button>
     <button class="mini" id="echo-go" title="立刻把最近这段送去复述（不用等停手）">复述一次</button>
     <button class="mini" id="echo-stop" title="停掉模型正在弹的音">停</button>
     <button class="mini" id="echo-models" title="按路径选一个已有模型（按训练时间排序）">模型…</button>
+    <span id="echo-status" title="自动复述状态与最近一次结果"></span>
   </div>
   <div class="roll-wrap" id="roll-wrap"
-       title="MIDI 时间线：渲染位置居中，所有音的位置都由服务端时钟定（远程桌面口径）；淡橙虚线条 = 模型整批输出（后端定的播放时刻，随走带自然左移）；橙色虚线框 = 监听区（从你的第一个音起，随音符向后滑——按着的音没抬起时右缘一直贴住现在，停手且音全抬起才固定；超过复述窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个；尾段深色底 = 停手判定区，按着的音都松开、且最后一个音（含松手）后停满 auto_gap 才提交复述）；所有音播完 1.5 秒自动停止并存档到 recordings/。悬停某个音可看归属信息。">
+       title="MIDI 时间线：渲染位置居中，所有音的位置都由服务端时钟定（远程桌面口径）；紫色实心条 = 模型整批输出（后端定的播放时刻，随走带自然左移，紫色区域框=听取框同款，圈出整批起止）；橙色虚线框 = 监听区（从你的第一个音起，随音符向后滑——按着的音没抬起时右缘一直贴住现在，停手且音全抬起才固定；超过复述窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个；尾段深色底 = 停手判定区，按着的音都松开、且最后一个音（含松手）后停满 auto_gap 才提交复述）；句子播完自动停止；发生复述的句子才存档到 recordings/。悬停某个音可看归属信息。">
     <canvas id="roll"></canvas>
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>WebUI</span>
@@ -590,7 +597,6 @@ function applyActive() {
 // 模型实际发声的 port 3 事件不画——整批输出层已覆盖，画两遍只会重复；
 // 模型播放期间仅靠它续着传输（见 rollEchoOn）。
 const ROLL_IDLE_MS = 1500;       // 全部播完到停止的宽限
-const ROLL_LEFT_MS = 4000;       // 渲染位置左侧窗口（已渲染）
 const ROLL_MISS_MAX_MS = 60000;  // 挂音强制收尾（防 off 丢失永远挂在渲染线上）
 const ROLL_SRC_NAME = { local: 'MIDI2 · WebUI（本页）', midi: 'MIDI1 · 用户设备' };
 const rollCv = $('roll');
@@ -598,7 +604,7 @@ const rollCtx = rollCv.getContext('2d');
 const rollTip = $('roll-tip');
 let rollW = 0, rollH = 0;
 let rollLo = 36, rollHi = 96;            // 音域：跟随琴键，越界音自动外扩
-let rollRightMs = 5500;                  // 右侧窗口：复述窗 + 0.5s 余量
+let rollRightMs = 5500;                  // 半屏时间跨度（两侧对称）：复述窗 + 0.5s 余量
 let rollListenMs = 5000;                 // 监听窗上限 = 复述窗（echo-sec），超了截头保尾
 const rollRects = [];                    // 本句所有音 {note,t0,t1,vel,src,pred,state}
 // 监听区（滑动窗）：起音激活 → 随用户音符（MIDI1 设备 / MIDI2 本页）一直向后滑
@@ -614,6 +620,7 @@ let rollActive = false;                  // 传输是否在走
 let rollNow = 0;                         // 渲染位置（墙钟 ms；停止时冻结）
 let rollIdleSince = 0;                   // 最后一次“还有音在播/待播”的时刻
 let rollPhraseStart = 0;                 // 本句起点（存档 meta 用）
+let rollEchoed = false;                  // 本句是否发生过复述（没复述的句子不存 mid）
 const rollPhrase = [];                   // 本句的音符（归档缓冲；显示用 rollRects）
 let rollSinceSeq = 0;                    // /api/notes/log 游标（记账序号 seq）
 let rollLastEchoT = 0;                   // 已见过的 last.t（预测只取新的一批）
@@ -647,6 +654,7 @@ function rollStartTransport(now) {
 }
 function rollNewPhrase(now) {       // 新起一句（仅换归档缓冲，不动显示）
   rollPhrase.length = 0;
+  rollEchoed = false;
   rollPhraseStart = now;
   $('roll-state').textContent = '演奏中…';
 }
@@ -654,7 +662,7 @@ function rollTouch(now) {           // 有新活动
   if (!rollActive) {
     rollStartTransport(now);
     rollNewPhrase(now);
-  } else if (rollIdleSince && now - rollIdleSince > ROLL_IDLE_MS && !rollAlive(now)) {
+  } else if (rollIdleSince && now - rollIdleSince > rollPhraseBound() && !rollAlive(now)) {
     // 距上句最后一个音已超过一个边界、且确实一个音都不响了：上句归档
     // （兜底——正常由 rollUpdate 在边界那一刻做；这里覆盖 rAF 被节流/轮询
     // 卡顿的情况），再开新句。还有音在响（后台标签页刚回来）时不算新句，
@@ -671,11 +679,21 @@ function rollAlive(now) {
 function rollUpdate(now) {
   if (!rollActive) return;
   if (rollAlive(now)) rollIdleSince = Math.max(rollIdleSince, now);
-  else if (rollIdleSince && now - rollIdleSince > ROLL_IDLE_MS) rollFlush();
+  else if (rollIdleSince && now - rollIdleSince > rollPhraseBound()) rollFlush();
+}
+// 句边界停手时长：不早于停手判定窗（auto_gap + 0.5s 余量）——否则 gap 较大时
+// 复述触发晚于边界，本句还没标上"已复述"就被归档成"没复述"
+function rollPhraseBound() {
+  return Math.max(ROLL_IDLE_MS, rollAutoGapMs + 500);
 }
 // 一句的边界：归档这一句。不停走带、不清屏、不碰 rollActive/rollNow
 function rollFlush() {
   if (!rollPhrase.length) return;              // 没有音符的一句（只有预料/听取框）
+  if (!rollEchoed) {                           // 这句没发生复述：清缓冲不存盘
+    rollPhrase.length = 0;
+    $('roll-state').textContent = '（本句未复述，未存档）';
+    return;
+  }
   const now = rollActive ? Date.now() : rollNow;
   for (const r of rollPhrase) {
     if (r.t1 === null) {                       // 防御：边界上还开着的音（节流时）
@@ -877,30 +895,31 @@ function rollPrediction(st) {
   if (!last || !last.t || last.t <= rollLastEchoT) return;   // 见过：不重复加
   rollLastEchoT = last.t;
   rollPredBuildPreview(last);           // 完整输出预览（新批替换旧批）
+  if (rollActive) rollEchoed = true;    // 本句发生了复述：归档时才存 mid
 }
 
 // ---- 几何 / 绘制 ----
+// 单一时间→像素映射：整屏横跨 [now-(1-f)*span, now+f*span]，f = rollNowFrac
+// 是渲染位置在画布上的占比（0.5=居中）。两侧同一比例尺，没有左右两套函数；
+// 想把“现在”放偏一点（多看历史/多看未来）只调这一个数。
+let rollNowFrac = 0.5;
 function rollGeom(now) {
+  const px = rollW / (2 * rollRightMs);        // 像素/毫秒
   return {
-    xL: t => (t - (now - ROLL_LEFT_MS)) / ROLL_LEFT_MS * (rollW / 2),
-    xR: t => rollW / 2 + (t - now) / rollRightMs * (rollW / 2),
+    x: t => rollW * rollNowFrac + (t - now) * px,
     rowH: rollH / (rollHi - rollLo + 1),
   };
 }
 function rollEnd(r, now) {
   if (r.t1 !== null) return r.t1;
-  // 模型预测音：用预测终点（predEnd）定长，不随“在响”把右端钉在 now 上左移生长——
-  // 这样跟“完整输出预览”层一致（都展示模型给出的长度；没预测 off 的即短桩）。
-  // 真在响只靠绘制处的高亮帽表现。用户手弹的音（非 pred）才保留“按住生长”。
-  if (r.pred) return r.predEnd !== null ? r.predEnd : r.t0 + 400;
   if (r.state !== 'live') return r.t0 + 400;
-  return now;                                   // 用户正在按的音：右端抵着渲染位置
+  return now;                                   // 正在按的音：右端抵着渲染位置
 }
 function rollBox(r, g, now) {
   const end = rollEnd(r, now);
   return {
-    x0: r.t0 <= now ? g.xL(r.t0) : g.xR(r.t0),
-    x1: end <= now ? g.xL(end) : g.xR(end),
+    x0: g.x(r.t0),
+    x1: g.x(end),
     y: (rollHi - r.note) * g.rowH,
     h: Math.max(1.6, g.rowH - Math.min(1.2, g.rowH * 0.3)),
   };
@@ -916,7 +935,7 @@ function rollSweep(now) {
       }
       continue;
     }
-    if (r.t1 !== null && r.t1 < now - ROLL_LEFT_MS - 500) rollRects.splice(i, 1);
+    if (r.t1 !== null && r.t1 < now - rollRightMs - 500) rollRects.splice(i, 1);
   }
 }
 function drawRoll() {
@@ -945,12 +964,12 @@ function drawRoll() {
   ctx.strokeStyle = 'rgba(255,255,255,.07)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  for (let k = 1; k * 1000 <= ROLL_LEFT_MS; k++) {
-    const x = Math.round(g.xL(now - k * 1000)) + .5;
+  for (let k = 1; k * 1000 <= rollRightMs; k++) {
+    const x = Math.round(g.x(now - k * 1000)) + .5;
     ctx.moveTo(x, 0); ctx.lineTo(x, rollH);
   }
   for (let k = 1; k * 1000 <= rollRightMs; k++) {
-    const x = Math.round(g.xR(now + k * 1000)) + .5;
+    const x = Math.round(g.x(now + k * 1000)) + .5;
     ctx.moveTo(x, 0); ctx.lineTo(x, rollH);
   }
   ctx.stroke();
@@ -966,9 +985,9 @@ function drawRoll() {
     const L = rollListen;
     const active = L.live || L.nOpen > 0;          // 还按着没抬起的音也算活动
     const tR = active ? Math.max(L.t1, now) : L.t1;
-    if (L.t1 > 0 && !(tR < now - ROLL_LEFT_MS - 300 || L.t0 > now + rollRightMs + 300)) {
-      const x0 = Math.max(0, L.t0 <= now ? g.xL(L.t0) : g.xR(L.t0));
-      const x1 = Math.min(rollW, tR <= now ? g.xL(tR) : g.xR(tR));
+    if (L.t1 > 0 && !(tR < now - rollRightMs - 300 || L.t0 > now + rollRightMs + 300)) {
+      const x0 = Math.max(0, g.x(L.t0));
+      const x1 = Math.min(rollW, g.x(tR));
       if (x1 - x0 >= 1) {
         const rgb = echoOn ? '255,170,60' : '140,146,158';   // 复述关着：灰，仅标记
         ctx.fillStyle = 'rgba(' + rgb + ',.06)';
@@ -979,8 +998,8 @@ function drawRoll() {
         if (L.t1 > 0 && L.nOpen === 0) {
           const s0 = Math.max(L.t1, L.t0);
           const s1 = L.live ? Math.max(now, s0) : s0 + rollAutoGapMs;
-          const sx0 = Math.max(0, s0 <= now ? g.xL(s0) : g.xR(s0));
-          const sx1 = Math.min(rollW, s1 <= now ? g.xL(s1) : g.xR(s1));
+          const sx0 = Math.max(0, g.x(s0));
+          const sx1 = Math.min(rollW, g.x(s1));
           if (sx1 - sx0 >= 1) {
             ctx.fillStyle = 'rgba(' + rgb + ',' + (echoOn ? .17 : .13) + ')';
             ctx.fillRect(sx0, 0, sx1 - sx0, rollH);
@@ -994,17 +1013,19 @@ function drawRoll() {
       }
     }
   }
-  // 模型整批输出（时刻由后端定死，见 rollPredBuildPreview）：虚线淡橙空心条，
-  // 与用户音同一时间线、同一走带；“模型这批输出了什么”直接看位置对不对
+  // 模型整批输出（时刻由后端定死，见 rollPredBuildPreview）：实心紫条，
+  // 与用户音同一时间线、同一走带；整批时间范围用**听取框同款**的区域框
+  // （全高度淡底 + 虚线描边）圈出来，一眼看出“模型这一批”的起止。
   if (rollPred.notes.length) {
+    const PR = '197,146,255';
+    let bx0 = Infinity, bx1 = -Infinity;      // 整批时间范围（区域框用）
     for (const r of rollPred.notes) {
-      const noOff = r.t1 === null;            // 模型没预测止音：画红
-      const rgb = noOff ? '255,70,70'
-                        : (echoOn ? '255,170,60' : '140,146,158');
+      const noOff = r.t1 === null;            // 模型没预测止音：画红（同实心样式）
+      const rgb = noOff ? '255,70,70' : PR;
       const end = noOff ? r.t0 + 400 : r.t1;
-      if (end < now - ROLL_LEFT_MS - 300 || r.t0 > now + rollRightMs + 300) continue;
-      const x0 = Math.max(0, r.t0 <= now ? g.xL(r.t0) : g.xR(r.t0));
-      const x1 = Math.min(rollW, end <= now ? g.xL(end) : g.xR(end));
+      if (end < now - rollRightMs - 300 || r.t0 > now + rollRightMs + 300) continue;
+      const x0 = Math.max(0, g.x(r.t0));
+      const x1 = Math.min(rollW, g.x(end));
       if (x1 - x0 < 0.8) continue;
       const vel = (r.vel || 100) / 127;
       const y = (rollHi - r.note) * g.rowH;
@@ -1012,28 +1033,37 @@ function drawRoll() {
       ctx.beginPath();
       if (ctx.roundRect) ctx.roundRect(x0, y, x1 - x0, h, Math.min(2, h / 2));
       else ctx.rect(x0, y, x1 - x0, h);
-      ctx.fillStyle = 'rgba(' + rgb + ',' + (noOff ? 0.22 + 0.10 * vel
-                                                : 0.10 + 0.10 * vel).toFixed(3) + ')';
+      ctx.fillStyle = 'rgba(' + rgb + ',' + (0.34 + 0.36 * vel).toFixed(3) + ')';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(' + rgb + ',' + (noOff ? .9 : (echoOn ? .45 : .28)) + ')';
-      ctx.lineWidth = noOff ? 1.4 : 1;
-      ctx.setLineDash(noOff ? [] : [2, 2]);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      // 红短桩（没预测止音、已标红并强制收尾）也算这批的输出：一并包进区域框
+      bx0 = Math.min(bx0, g.x(r.t0));
+      bx1 = Math.max(bx1, g.x(end));
+    }
+    if (bx1 > bx0) {                          // 整批区域框（听取框同款样式）
+      const x0 = Math.max(0, bx0), x1 = Math.min(rollW, bx1);
+      if (x1 - x0 >= 1) {
+        ctx.fillStyle = 'rgba(' + PR + ',.06)';
+        ctx.fillRect(x0, 0, x1 - x0, rollH);
+        ctx.strokeStyle = 'rgba(' + PR + ',.5)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(x0 + .5, .5, x1 - x0 - 1, rollH - 1);
+        ctx.setLineDash([]);
+      }
     }
   }
   // 时间刻度
   ctx.font = '9px "Segoe UI", sans-serif';
   ctx.fillStyle = 'rgba(255,255,255,.30)';
   ctx.textBaseline = 'alphabetic';
-  for (let k = 1; k * 1000 <= ROLL_LEFT_MS; k++) {
+  for (let k = 1; k * 1000 <= rollRightMs; k++) {
     ctx.textAlign = 'left';
-    ctx.fillText('-' + k + 's', g.xL(now - k * 1000) + 2, rollH - 3);
+    ctx.fillText('-' + k + 's', g.x(now - k * 1000) + 2, rollH - 3);
   }
   const step = rollRightMs > 5500 ? 2 : 1;
   for (let k = step; k * 1000 <= rollRightMs; k += step) {
     ctx.textAlign = 'right';
-    ctx.fillText('+' + k + 's', g.xR(now + k * 1000) - 2, rollH - 3);
+    ctx.fillText('+' + k + 's', g.x(now + k * 1000) - 2, rollH - 3);
   }
   // 音名（只标 C）
   if (g.rowH >= 9) {
@@ -1049,7 +1079,7 @@ function drawRoll() {
   // 音符
   for (const r of rollRects) {
     const end = rollEnd(r, now);
-    if (end < now - ROLL_LEFT_MS - 300 || r.t0 > now + rollRightMs + 300) continue;
+    if (end < now - rollRightMs - 300 || r.t0 > now + rollRightMs + 300) continue;
     const b = rollBox(r, g, now);
     const cx0 = Math.max(0, b.x0), cx1 = Math.min(rollW, b.x1);
     if (cx1 - cx0 < 0.8) continue;
@@ -1064,7 +1094,7 @@ function drawRoll() {
     ctx.fillStyle = fill;
     ctx.fill();
     if (r.state === 'live' && r.t1 === null) {    // 在响：在“已发声到 now”处画亮帽（不靠生长表现）
-      const cxn = Math.min(rollW, g.xR(now));
+      const cxn = Math.min(rollW, g.x(now));
       if (cxn >= cx0 - 0.5) {
         ctx.fillStyle = 'rgba(255,255,255,.85)';
         ctx.fillRect(cxn - 1.5, b.y, 1.5, b.h);
@@ -1087,7 +1117,7 @@ function rollHit(mx, my, now) {
   const g = rollGeom(now);
   for (let i = rollRects.length - 1; i >= 0; i--) {
     const r = rollRects[i];
-    if (rollEnd(r, now) < now - ROLL_LEFT_MS || r.t0 > now + rollRightMs) continue;
+    if (rollEnd(r, now) < now - rollRightMs || r.t0 > now + rollRightMs) continue;
     const b = rollBox(r, g, now);
     if (mx >= b.x0 && mx <= b.x1 && my >= b.y && my <= b.y + b.h) return r;
   }
@@ -1443,8 +1473,14 @@ async function runCardAction(act) {
     await refreshMidiList();
     if ($(MIDI_SLOTS[slot].sel).value !== '') await doMidiOpen(slot, true);  // 服务端幂等
   } else if (act === 'echo') {
-    // 复述卡：点击启动/停止（启动即自动模式，停手约 0.7s 自动复述一句）
-    await echoSet(!echoOn);
+    // 复述卡只管模型生命周期：未加载→后台加载；已加载/加载中→卸载
+    // （自动复述的开关在工具栏 #echo-auto，与停手判定同排）
+    const st = echoState || {};
+    if (st.service_ok || (st.service || {}).starting) {
+      await post('/api/echo/model', { action: 'unload' });
+    } else {
+      await post('/api/echo/model', { action: 'load', warmup: true });
+    }
   }
 }
 document.querySelectorAll('.info .cell[data-act]').forEach(el => {
@@ -2106,60 +2142,90 @@ function echoStamp(m) {
   return parts.join(' · ');
 }
 
-let echoHadResult = false;   // 已显示过“已复述”结果：后端 send 语义会丢副本，
-                              // 后续空 last 帧不要把它回退成“等你弹”
-function paintEchoCard(st, errText) {
+let echoHadResult = false;   // 已显示过“已复述”结果：后续空 last 帧不要回退成“等你弹”
+let echoPendingId = null;    // 手动触发在途的 request_id（响应/结果帧到达即消）
+let echoAppliedId = null;    // 已应用结果的 request_id：过期 busy 帧按此忽略
+let echoErrLogged = '';      // 已 console 过的错误文本（错误帧会反复推，按内容去重）
+function echoLogErr(where, msg) {
+  if (!msg || msg === echoErrLogged) return;
+  echoErrLogged = msg;
+  console.warn('[echo] ' + where + ': ' + msg);
+}
+// 卡片只管模型生命周期（未加载/加载中/就绪/出错），点击=加载/卸载。
+// 自动复述的开关与结果/错误显示在工具栏（#echo-auto / #echo-status），
+// 与停手判定、复述一次这些触发侧的控件放在一起——两类状态不再混在一张卡上。
+let echoState = null;        // 最近一帧 echo 状态（卡片点击时判断加载/卸载）
+function paintModelCard(st) {
   if (!st) return;
-  const sub = $('i-echo-sub');
+  echoState = st;
   const svc = st.service || {};
   const m = st.model || {};
-  const g = (st.last && st.last.gap) || null;
-  // 1) 模型正在加载（页面加载阶段也会走到这里，进度步骤里同步显示）
   if (svc.starting) {
-    refreshCard('echo', 'busy', '模型加载中（首次约 3 秒）');
+    refreshCard('echo', 'busy', '模型加载中…');
     $('i-echo').textContent = '加载中…';
-    sub.textContent = m.ckpt || '';
+    $('i-echo-sub').textContent = m.ckpt || '';
     return;
   }
-  // 2) 模型不可用（server 用没装 torch 的 Python 启动时会走这里）
   if (!st.service_ok) {
-    refreshCard('echo', 'err', svc.error ||
-      '模型未加载：server 需用 H:\\Python\\Python310\\python.exe 启动');
-    $('i-echo').textContent = svc.error ? '模型出错' : '模型未加载';
-    sub.textContent = svc.error ? '看服务端控制台' : '';
+    refreshCard('echo', 'err', svc.error || '模型未加载，点击卡片加载');
+    $('i-echo').textContent = svc.error ? '模型出错' : '未加载';
+    $('i-echo-sub').textContent = svc.error ? '看服务端控制台' : '点击加载';
+    echoLogErr('模型服务', svc.error || '模型未加载');
     return;
   }
-  // 3) 模型就绪但复述没开（页面加载完就是这个状态）
-  if (!st.enabled) {
-    refreshCard('echo', 'idle', '模型已就绪，点击启动（启动后停手约 0.7s 自动复述）');
-    $('i-echo').textContent = '就绪';
-    const w = m.watch || {};
-    sub.textContent = [(m.device || 'cuda'), echoStamp(m),
-                       (w.error ? '换模型失败(用旧模型)' : ''), '点击启动']
-      .filter(Boolean).join(' · ');
-    return;
-  }
+  refreshCard('echo', 'ok', '模型已就绪 · 点击卸载');
+  $('i-echo').textContent = '就绪 · ' + (m.device || 'cuda') +
+    (m.load_sec != null ? ' · ' + echoNum(m.load_sec, 1) + 's' : '');
+  const w = m.watch || {};
+  if (w.error) echoLogErr('热替换模型', w.error);
+  $('i-echo-sub').textContent = [(m.ckpt || ''), echoStamp(m),
+                                 (w.error ? '换模型失败(用旧模型)' : '')]
+    .filter(Boolean).join(' · ');
+}
+function paintAutoCtl(st, errText) {
+  if (!st) return;
+  const on = !!st.enabled;
+  const btn = $('echo-auto');
+  btn.textContent = on ? '自动复述 ✓' : '自动复述';
+  btn.classList.toggle('on', on);
+  const status = $('echo-status');
+  const g = (st.last && st.last.gap) || null;
+  if (st.service_ok === false) { status.textContent = ''; return; }
   if (st.busy) {
-    refreshCard('echo', 'busy', '推理中');
-    $('i-echo').textContent = '推理中…';
+    // 推理中是中间状态：只认带新 request_id 的帧。结果已应用（id 相同）的
+    // 过期 busy 帧直接忽略——修掉“快照在推理完成前构建、推送却晚于结果帧”
+    // 的竞态，推理完成必然消掉
+    if (st.active_request_id && st.active_request_id === echoAppliedId) return;
+    status.textContent = '推理中…';
     return;
   }
   if (errText || st.error) {
-    refreshCard('echo', 'err', errText || st.error);
-    $('i-echo').textContent = '出错';
+    status.textContent = '出错: ' + (errText || st.error);
+    echoLogErr('复述调用', errText || st.error);
+    if (st.error_request_id) {
+      echoAppliedId = st.error_request_id;
+      if (st.error_request_id === echoPendingId) echoPendingId = null;
+    } else if (errText) {
+      echoPendingId = null;      // 本地伪状态（手动请求失败）：立即消掉在途
+    }
     return;
   }
   if (g && st.last) {
-    refreshCard('echo', 'ok', '已复述：' + (st.last.n_events || 0) + ' 个事件，推理 ' +
-      echoNum(st.last.infer_ms, 0) + 'ms，往返 ' + echoNum(st.last.roundtrip_ms, 0) +
-      'ms，预测 ' + (g.pred_notes || 0) + ' 个音（真 ' + (g.gt_notes || 0) + '）');
+    const rid = st.last.request_id;
+    if (rid) {
+      echoAppliedId = rid;
+      if (rid === echoPendingId) echoPendingId = null;
+    }
     echoHadResult = true;
+    status.textContent = '已复述 · ' + echoGapText(g);
   } else if (!echoHadResult) {
-    refreshCard('echo', 'ok', st.auto ? '已启动（自动复述）：等你弹…' : '已启动：等你弹…');
+    status.textContent = on ? '等你弹…' : '';
   }
-  $('i-echo').textContent = st.auto ? '自动' : '手动';
-  sub.textContent = [g ? echoGapText(g) : '等你弹…', echoStamp(m)]
-    .filter(Boolean).join(' · ');
+  echoErrLogged = '';            // 成功路径：清掉去重标记，同类错误下次再出现还会打
+}
+function paintEchoCard(st, errText) {
+  paintModelCard(st);
+  paintAutoCtl(st, errText);
 }
 
 async function echoSet(on) {
@@ -2171,28 +2237,33 @@ async function echoSet(on) {
   echoOn = !!(j && j.ok && j.state && j.state.enabled);
   paintEchoCard(j && j.state);
   rollPrediction(j && j.state);   // 万一这一帧带着没见过的预测批（幂等去重）
-  if (!echoOn) $('i-echo').textContent = '未启动';
   return j;
 }
 
 async function echoTriggerOnce() {
-  refreshCard('echo', 'busy', '推理中');
-  $('i-echo').textContent = '推理中…';
+  const rid = String(Date.now()) + '-' + Math.floor(Math.random() * 1e4);
+  echoPendingId = rid;
+  paintAutoCtl({ enabled: echoOn, busy: true, active_request_id: rid });
+  // 兜底：结果/错误帧都丢了（流断又没触发重连）也不让"推理中"挂死
+  setTimeout(() => {
+    if (echoPendingId === rid) {
+      echoPendingId = null;
+      $('echo-status').textContent = '推理超时';
+    }
+  }, 15000);
   try {
-    const r = await post('/api/echo/trigger', {});
+    const r = await post('/api/echo/trigger', { request_id: rid });
     if (r && r.ok) {
       echoLastT = r.t;
       rollPrediction({ last: r });   // 手动复述：响应里直接带预测批，立即画到右侧
-      $('i-echo').textContent = '自动';
-      $('i-echo-sub').textContent = echoGapText(r.gap);
-      refreshCard('echo', 'ok', '已复述：' + (r.n_events || 0) + ' 个事件，推理 ' +
-        echoNum(r.infer_ms, 0) + 'ms');
+      paintAutoCtl({ enabled: echoOn, last: r });
     } else {
-      refreshCard('echo', 'err', (r && r.error) || '复述失败');
-      $('i-echo').textContent = '出错';
+      paintAutoCtl({ enabled: echoOn,
+                     error: (r && r.error) || '复述失败',
+                     error_request_id: (r && r.request_id) || rid });
     }
   } catch (e) {
-    refreshCard('echo', 'err', '请求失败: ' + e);
+    paintAutoCtl({ enabled: echoOn, error: '请求失败: ' + String(e) });
   }
 }
 
@@ -2364,9 +2435,12 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') $('models-ov').classList.remove('show');
 });
 $('echo-stop').onclick = async () => {
-  try { await post('/api/echo/panic', {}); refreshCard('echo', 'ok', '已停止发声'); }
-  catch (e) { refreshCard('echo', 'err', '停止失败: ' + e); }
+  try { await post('/api/echo/panic', {}); $('echo-status').textContent = '已停止发声'; }
+  catch (e) { $('echo-status').textContent = '停止失败: ' + e; }
 };
+// 自动复述开关：开=监听提交都交给服务端（模型没加载会顺手加载）；
+// 关=停掉自动复述（模型保持加载，卡片/模型…仍可管模型）
+$('echo-auto').onclick = () => echoSet(!echoOn);
 
 bootstrap();
 </script>

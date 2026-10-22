@@ -16,6 +16,7 @@ echo_bridge.py -- 复述（echo）桥：模型直接跑在 server 进程里（�
 import threading
 import time
 import traceback
+import uuid
 
 import numpy as np
 
@@ -54,6 +55,8 @@ class EchoBridge(object):
         self.auto = False
         self.busy = False
         self.last = None          # 最近一次结果（给页面显示）
+        self._active_id = None    # 正在推理的请求 id（状态帧关联用）
+        self._err_req = None      # 最近一次失败的请求 id（错误帧关联用）
         self.count = 0
         self.error = ""
         self._cancel = threading.Event()
@@ -121,6 +124,8 @@ class EchoBridge(object):
             last = {k: v for k, v in last.items() if k != "all_events"}
         return {"enabled": self.enabled, "auto": self.auto, "busy": self.busy,
                 "count": self.count, "error": self.error,
+                "active_request_id": (self._active_id if self.busy else None),
+                "error_request_id": (self._err_req if self.error else None),
                 "service_ok": bool(m.get("ready")),
                 "service": {"starting": bool(m.get("starting")),
                             "error": m.get("error") or "",
@@ -155,6 +160,7 @@ class EchoBridge(object):
         svc = s.get("service") or {}
         return (s.get("enabled"), s.get("auto"), s.get("busy"),
                 s.get("service_ok"), s.get("error"),
+                s.get("active_request_id"), s.get("error_request_id"),
                 svc.get("starting"), svc.get("error"), svc.get("ckpt"),
                 m.get("ready"), m.get("error"), last.get("t"))
 
@@ -367,10 +373,12 @@ class EchoBridge(object):
                 "no_off": no_off}
 
     # ---------------- 主流程 ----------------
-    def trigger(self, play=True, auto=False):
-        """复述一次。auto=True 时是自动触发：出声前做最后一刻命中判定
-        （推理期间用户又弹了/还按着 → 判定脱靶，取消回放）。手动触发不套
-        这道闸——人就在手边，按没按着他自己清楚。"""
+    def trigger(self, play=True, auto=False, request_id=None):
+        """复述一次。request_id 供前端关联异步结果帧（推理中/完成/出错都带它）。
+
+        auto=True 时是自动触发：出声前做最后一刻命中判定（推理期间用户又
+        弹了/还按着 → 判定脱靶，取消回放）。手动触发不套这道闸——人就在
+        手边，按没按着他自己清楚。"""
         if self.busy:
             return {"ok": False, "error": "上一次复述还没结束"}
         if self.engine.state != "running":
@@ -387,20 +395,29 @@ class EchoBridge(object):
                     "error": st.get("error") or "模型未就绪"}
 
         self.busy = True
+        rid = request_id or uuid.uuid4().hex[:12]
+        self._active_id = rid
+        self._err_req = None
+        # 推理中即时帧（带 active_request_id）：前端按 id 关联"推理中↔完成"，
+        # 过期的推理中帧（id 已有结果）会被忽略——修掉快照/完成推送竞态
+        self._push_state()
         t_start = time.monotonic()
         try:
             sec = float(self.cfg["seconds"])
             pcm, s0, sr = self.engine.echo_audio(sec)
             if pcm.size < sr * 0.5:
+                self._err_req = rid
                 return {"ok": False, "error": "音频不足 0.5 秒"}
             peak = float(np.max(np.abs(pcm))) if pcm.size else 0.0
             if peak < 1e-3:
+                self._err_req = rid
                 return {"ok": False, "error": "这段是静音（先弹几个音再复述）",
                         "peak": peak}
 
             js = self.infer.infer(pcm, sr)
             if not js.get("ok"):
                 self.error = str(js.get("error"))
+                self._err_req = rid
                 return {"ok": False, "error": self.error}
 
             events = js.get("events") or []
@@ -438,9 +455,12 @@ class EchoBridge(object):
                     if auto and (self.engine.user_notes_held()
                                  or self.engine.echo_notes(
                                      s1, int(self.engine._echo_samples))):
-                        self.error = "推理期间检测到新的按键，已取消本次复述"
+                        # 不写 self.error（sticky）：脱靶是正常竞态不是故障，
+                        # 卡片不该停在"出错"；打服务端控制台留痕即可
+                        _perr("命中判定脱靶：推理期间检测到新的按键，"
+                              "已取消本次复述")
                         return {"ok": False, "cancelled": True,
-                                "error": self.error}
+                                "error": "推理期间检测到新的按键，已取消复述"}
                     self._play(new_events, sr)
             self._echoed_to = s1
             self.count += 1
@@ -454,6 +474,7 @@ class EchoBridge(object):
             if self._play_t0 is not None:
                 play_t0 = round(time.time() + (self._play_t0 - time.monotonic()), 3)
             self.last = {"ok": True, "t": round(time.time(), 2),
+                         "request_id": rid,
                          "seconds": sec, "n_events": len(events),
                          "play_t0": play_t0,
                          "all_events": [{"status": e.get("status"),
@@ -471,19 +492,19 @@ class EchoBridge(object):
             # 即时推送：预测批要赶在 lead_ms 后的回弹播放之前画到时间线右侧
             # （等 _auto_loop 的 0.2s 签名比对就晚了）
             self._push_state()
-            # send 语义：已广播给当前订阅者即丢弃自身副本，不再重放给后续
-            # 刷新/重连（否则 _auto_loop 的初值帧和 SSE 重连初值会把旧结果
-            # 又推一遍，页面看着像“还缓存着”）。
-            result = self.last
-            self.last = None
-            return result
+            # last 保留在状态里（不清空）：结果帧只推一次，前端若恰在此刻
+            # 断线错过，0.2s 签名比对无变化就永远不会再推——状态卡会停在
+            # "推理中…"。留着重连初值帧可恢复；页面按 last.t 去重，不会画两遍。
+            return dict(self.last)
         except Exception as e:      # noqa: BLE001
             self.error = "%s: %s" % (type(e).__name__, e)
+            self._err_req = rid
             _perr("trigger 异常: " + self.error)
             traceback.print_exc()
             return {"ok": False, "error": self.error}
         finally:
             self.busy = False
+            self._active_id = None
 
     def panic(self):
         self._cancel.set()

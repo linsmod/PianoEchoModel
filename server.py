@@ -395,7 +395,8 @@ class Handler(BaseHTTPRequestHandler):
                                      daemon=True).start()
             self._json({"ok": True, "state": echo.state()})
         elif path == "/api/echo/trigger":
-            self._json(echo.trigger(play=bool(body.get("play", True))))
+            self._json(echo.trigger(play=bool(body.get("play", True)),
+                                    request_id=body.get("request_id")))
         elif path == "/api/echo/panic":
             echo.panic()
             self._json({"ok": True})
