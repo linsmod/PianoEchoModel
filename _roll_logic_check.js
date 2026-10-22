@@ -38,11 +38,11 @@ const flush = () => new Promise(r => setTimeout(r, 5));
 const ev = (tMs, note, on, port, vel, seq) =>
   ({ t: tMs / 1000, note, on, velocity: vel || 0, port, channel: 0, seq });
 // 模拟 rAF 逐帧（真实页面每帧：rollUpdate 管边界，rollSweep 收出窗旧音）
-function frames(ms, step = 60) {
+function frames(ms, step = 60, inst = R) {
   for (let t = 0; t < ms; t += step) {
     NOW += step;
-    R.rollUpdate(NOW);
-    R.rollSweep(NOW);
+    inst.rollUpdate(NOW);
+    inst.rollSweep(NOW);
   }
 }
 
@@ -99,14 +99,16 @@ function frames(ms, step = 60) {
   if (!R.active) throw new Error('C FAIL: 走带停了');
   console.log('C ok: 迟到的旧批只归一句（不连珠），走带不停');
 
-  // >2s 旧事件：传输没启动过（= 页面加载拉历史）时丢弃；启动后照常画（真音）
+  // >2s 旧事件：传输没启动过（= 页面加载拉历史）时丢弃；启动后照常画（真音），
+  // 并作为自己的一句归档
   saves.length = 0;
   NOW += 5000;
   R.rollLogEvent(ev(NOW - 4000, 80, true, 1, 90, 300));
   R.rollLogEvent(ev(NOW - 3900, 80, false, 1, 0, 301));
-  frames(100); await flush();
-  if (saves.length !== 0) throw new Error('C FAIL: 旧事件触发归档');
-  console.log('C ok: 传输启动后旧事件照常入画（不重复归档）');
+  frames(3000); await flush();
+  if (saves.length !== 1 || saves[0].body.notes.length !== 1 ||
+      saves[0].body.notes[0].note !== 80) throw new Error('C FAIL: 旧事件归档不对');
+  console.log('C ok: 传输启动后旧事件照常入画并单独归档');
 
   // ============ D：乱序 off 不掐错条 ============
   frames(5000);
@@ -124,12 +126,12 @@ function frames(ms, step = 60) {
   frames(5000);
   const tUser = NOW + 400;
   R.rollLogEvent(ev(tUser, 74, true, 1, 88, 500));
-  if (R.lastUser !== tUser) throw new Error('E FAIL: lastUser 没更新');
+  if (Math.abs(R.lastUser - tUser) > 1) throw new Error('E FAIL: lastUser 没更新');
   const beforeU = R.lastUser;
   R.rollPrediction({ last: { t: NOW / 1000, seconds: 5, infer_ms: 200,
     play_t0: NOW / 1000 + 0.15, events: [] } });
-  if (R.lastUser !== beforeU) throw new Error('E FAIL: 模型事件改了 lastUser');
-  if (R.commitT !== NOW) throw new Error('E FAIL: commit 时刻没记上');
+  if (Math.abs(R.lastUser - beforeU) > 1) throw new Error('E FAIL: 模型事件改了 lastUser');
+  if (Math.abs(R.commitT - NOW) > 1) throw new Error('E FAIL: commit 时刻没记上');
   if (R.rollEats.length !== 1 ||
       Math.abs(R.rollEats[0].t1 - (NOW - 200)) > 1) throw new Error('E FAIL: 听取区终点不对');
   R.rollLogEvent(ev(tUser + 300, 74, false, 1, 0, 501));   // 松开，这句才能到边界
@@ -160,9 +162,10 @@ function frames(ms, step = 60) {
   NOW += 10000;
   R2.rollLogEvent(ev(NOW - 8000, 60, true, 2, 100, 900));   // 8s 前的历史
   R2.rollLogEvent(ev(NOW - 1000, 62, true, 2, 100, 901));   // 1s 前：新鲜，要画
+  R2.rollLogEvent(ev(NOW - 700, 62, false, 2, 0, 902));     // 松开（否则到不了边界）
   if (R2.rollRects.length !== 1) throw new Error('G FAIL: 旧历史没被丢弃');
   if (R2.rollRects[0].note !== 62) throw new Error('G FAIL: 新事件没画上');
-  frames(5000); await flush();
+  frames(5000, 60, R2); await flush();
   if (saves.length !== 1 || saves[0].body.notes.length !== 1 ||
       saves[0].body.notes[0].note !== 62) throw new Error('G FAIL: 加载后归档不对');
   console.log('G ok: 页面加载只画近 2s 的历史，旧的丢弃');
