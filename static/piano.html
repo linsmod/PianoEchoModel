@@ -639,23 +639,27 @@ function rollTouch(now) {           // 有新活动
   if (!rollActive) {
     rollStartTransport(now);
     rollNewPhrase(now);
-  } else if (rollIdleSince && now - rollIdleSince > ROLL_IDLE_MS) {
-    // 距上句最后一个音已超过一个边界：上句归档（兜底——正常由 rollUpdate
-    // 在边界那一刻做；这里覆盖 rAF 被节流/轮询卡顿的情况），再开新句
+  } else if (rollIdleSince && now - rollIdleSince > ROLL_IDLE_MS && !rollAlive(now)) {
+    // 距上句最后一个音已超过一个边界、且确实一个音都不响了：上句归档
+    // （兜底——正常由 rollUpdate 在边界那一刻做；这里覆盖 rAF 被节流/轮询
+    // 卡顿的情况），再开新句。还有音在响（后台标签页刚回来）时不算新句，
+    // 接着这一句——否则会把还按着的音截断入档
     rollFlush();
     rollNewPhrase(now);
   }
   rollIdleSince = Math.max(rollIdleSince, now);   // 陈旧事件不倒抽空闲计时
 }
+// 是否还有音在播/待播（在响的音，或还没到点的预测）
+function rollAlive(now) {
+  if (rollOpen.size > 0) return true;
+  for (const r of rollRects) {
+    if (r.pred && r.state === 'pending' && r.t0 > now + ROLL_DUE_MS) return true;
+  }
+  return false;
+}
 function rollUpdate(now) {
   if (!rollActive) return;
-  let alive = rollOpen.size > 0;
-  if (!alive) {
-    for (const r of rollRects) {
-      if (r.pred && r.state === 'pending' && r.t0 > now + ROLL_DUE_MS) { alive = true; break; }
-    }
-  }
-  if (alive) rollIdleSince = Math.max(rollIdleSince, now);
+  if (rollAlive(now)) rollIdleSince = Math.max(rollIdleSince, now);
   else if (rollIdleSince && now - rollIdleSince > ROLL_IDLE_MS) rollFlush();
 }
 // 一句的边界：归档这一句。不停走带、不清屏、不碰 rollActive/rollNow
