@@ -436,6 +436,9 @@ class EchoBridge(object):
             # 给页面 MIDI 时间线：这次实际要回弹的批 + 回弹起点的墙钟时刻。
             # 页面按 play_t0 + t_sec 把预测画在渲染位置右侧，被实际发声确认后
             # 由空心转实心（预测了没播的会一直空心，直接可见模型缺陷）。
+            # all_events = 整批（不受回放游标过滤）：页面把它加显示偏移完整
+            # 渲染到右侧窗（“模型这批到底输出了什么”），与 events（增量=实际
+            # 回弹部分）各司其职。
             play_t0 = None
             if self._play_t0 is not None:
                 play_t0 = round(time.time() + (self._play_t0 - time.monotonic()), 3)
@@ -448,6 +451,12 @@ class EchoBridge(object):
                                      "t_sec": round(float(e.get("t_sec", 0.0)), 4)}
                                     for e in new_events
                                     if e.get("status") in ("note_on", "note_off")],
+                         "all_events": [{"status": e.get("status"),
+                                        "note": int(e["note"]),
+                                        "velocity": int(e.get("velocity", 100)),
+                                        "t_sec": round(float(e.get("t_sec", 0.0)), 4)}
+                                       for e in events
+                                       if e.get("status") in ("note_on", "note_off")],
                          "infer_ms": js.get("latency_ms"),
                          "roundtrip_ms": round(
                              (time.monotonic() - t_start) * 1000.0, 1),

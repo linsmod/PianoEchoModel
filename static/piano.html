@@ -106,6 +106,8 @@
   .roll-legend .sw.midi { background: var(--ok); }
   .roll-legend .sw.echo { background: #ffaa3c; }
   .roll-legend .sw.echo-hollow { background: transparent; border: 1px solid #ffaa3c; }
+  /* 完整输出预览：模型整批预测加显示偏移渲染在右侧窗（与真实播放时刻解耦） */
+  .roll-legend .sw.pred-full { background: transparent; border: 1px dashed rgba(255,170,60,.55); }
   /* 虚线框选：模型这次吃进去（复述推理输入）的音频区间 */
   .roll-legend .sw.eat { width: 12px; height: 9px; border: 1px dashed rgba(255,170,60,.75);
                          border-radius: 2px; }
@@ -330,13 +332,14 @@
     <button class="mini" id="echo-models" title="按路径选一个已有模型（按训练时间排序）">模型…</button>
   </div>
   <div class="roll-wrap" id="roll-wrap"
-       title="MIDI 时间线：渲染位置居中，左边是已渲染的音，右边是模型预测（空心=待播，虚线=预测了没播）；橙色虚线框 = 监听区（从你的第一个音起，随音符向后滑——按着的音没抬起时右缘一直贴住现在，停手且音全抬起才固定；超过复述窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个）；所有音播完 1.5 秒自动停止并存档到 recordings/。悬停某个音可看归属信息。">
+       title="MIDI 时间线：渲染位置居中，左边是已渲染的音，右边是模型预测（空心=待播，虚线=预测了没播）；淡橙虚线条 = 完整输出预览（模型整批预测加显示偏移渲染在右侧，与真实播放时刻解耦，新批替换旧批）；橙色虚线框 = 监听区（从你的第一个音起，随音符向后滑——按着的音没抬起时右缘一直贴住现在，停手且音全抬起才固定；超过复述窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个）；所有音播完 1.5 秒自动停止并存档到 recordings/。悬停某个音可看归属信息。">
     <canvas id="roll"></canvas>
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>WebUI</span>
       <span class="rl"><i class="sw midi"></i>MIDI 设备</span>
       <span class="rl"><i class="sw echo"></i>模型</span>
       <span class="rl"><i class="sw echo-hollow"></i>模型预测</span>
+      <span class="rl"><i class="sw pred-full"></i>完整输出</span>
       <span class="rl"><i class="sw eat"></i>模型听取</span>
       <span class="rl"><i class="sw eat-pending"></i>待听取</span>
     </div>
@@ -621,6 +624,11 @@ let rollPhraseStart = 0;                 // 本句起点（存档 meta 用）
 const rollPhrase = [];                   // 本句的音符（归档缓冲；显示用 rollRects）
 let rollSinceSeq = 0;                    // /api/notes/log 游标（记账序号 seq）
 let rollLastEchoT = 0;                   // 已见过的 last.t（预测只取新的一批）
+// 完整输出预览：模型整批预测（all_events，不受播放游标过滤）加**显示偏移**渲染
+// 到渲染位置右侧——与锚定真实播放时刻的“空心转实心”比对层解耦，一个 echo
+// 状态帧就能把模型这批的完整输出画全。origin = 到达时刻 + 偏移；scale ≤ 1
+// （整批超过右侧窗宽时等比压缩）；notes 已是显示时刻（墙钟 ms）。
+const rollPred = { t: 0, origin: 0, scale: 1, notes: [] };
 let rollAutoGapMs = 700;                 // 停手判定：#echo-gap 下拉框驱动（复述开着时与服务端 auto_gap 同步）
 const rollSaveQ = [];                    // 保存中的句子排队（payload 在入队时抓好）
 let rollSaving = false;
@@ -862,12 +870,48 @@ function rollOff(note, port, t) {
   // 监听窗：用户音的止音把右缘推到音符结束（模型回弹 port3 不进窗）
   if (port !== 3) rollListenOff(note + '|' + src, t);
 }
-// 一次复述结果：只把预测排到渲染位置右侧（监听窗由用户音符事件直接驱动，
-// 不再从结果回推——见 rollListenOn）
+// ---- 完整输出预览：整批预测 + 显示偏移，渲染到右侧窗 ----
+// 偏移锚在“到达时刻 + pad”，整批时长超过右侧窗宽（rollRightMs）时等比压缩
+// 时间轴——偏移量永远不超过实时位置到右侧的距离，整段一定落在可见区内。
+// 新批到达整体替换旧批（同监听窗：下一个撤销上一个）；不随播放消耗。
+function rollPredBuildPreview(last) {
+  rollPred.t = last.t;
+  const evs = last.all_events;
+  if (!evs || !evs.length) { rollPred.notes.length = 0; return; }
+  const arr = [];                       // [{note, t0, t1, vel}]（秒，相对批起点）
+  const pend = new Map();               // note -> 待配 off 的预测条
+  for (const e of evs) {
+    const ts = e.t_sec || 0;
+    rollEnsureRange(e.note);
+    if (e.status === 'note_on') {
+      const r = { note: e.note, t0: ts, t1: null, vel: e.velocity || 100 };
+      arr.push(r);
+      if (!pend.has(e.note)) pend.set(e.note, []);
+      pend.get(e.note).push(r);
+    } else if (e.status === 'note_off') {
+      const r = (pend.get(e.note) || []).find(x => x.t1 === null);
+      if (r) r.t1 = ts;
+    }
+  }
+  const T = arr.reduce((m, r) => Math.max(m, r.t1 === null ? r.t0 : r.t1), 0);
+  const pad = 250;                      // 显示偏移：离渲染位置一点点，别贴线
+  const scale = Math.min(1, (rollRightMs - pad) / Math.max(T, 0.001));
+  const origin = Date.now() + pad;      // 锚定到达时刻 + 偏移
+  rollPred.origin = origin;
+  rollPred.scale = scale;
+  rollPred.notes = arr.map(r => ({
+    note: r.note, vel: r.vel,
+    t0: origin + r.t0 * 1000 * scale,
+    t1: r.t1 === null ? null : origin + r.t1 * 1000 * scale,
+  }));
+}
+// 一次复述结果：① 整批预测加偏移渲染到右侧（完整输出）；② 增量（实际回弹
+// 部分）按真实播放时刻排到右侧，被实际发声确认后空心转实心（预测 vs 实际）
 function rollPrediction(st) {
   const last = st && st.last;
   if (!last || !last.t || last.t <= rollLastEchoT) return;   // 见过：不重复加
   rollLastEchoT = last.t;
+  rollPredBuildPreview(last);           // 完整输出预览（新批替换旧批）
   if (!last.events || !last.events.length || !last.play_t0) return;
   const base = last.play_t0 * 1000;
   const pend = new Map();                       // note -> 待配 off 的预测条
@@ -1002,6 +1046,32 @@ function drawRoll() {
         ctx.strokeRect(x0 + .5, .5, x1 - x0 - 1, rollH - 1);
         ctx.setLineDash([]);
       }
+    }
+  }
+  // 完整输出预览（模型整批预测 + 显示偏移，见 rollPredBuildPreview）：虚线
+  // 淡橙空心条，与锚定真实播放时刻的“空心转实心”比对层样式区分——这层回答
+  // “模型这批到底输出了什么”，那层回答“预测的和实际弹的对不对得上”
+  if (rollPred.notes.length) {
+    const rgb = echoOn ? '255,170,60' : '140,146,158';
+    for (const r of rollPred.notes) {
+      const end = r.t1 === null ? r.t0 + 400 * rollPred.scale : r.t1;
+      if (end < now - ROLL_LEFT_MS - 300 || r.t0 > now + rollRightMs + 300) continue;
+      const x0 = Math.max(0, r.t0 <= now ? g.xL(r.t0) : g.xR(r.t0));
+      const x1 = Math.min(rollW, end <= now ? g.xL(end) : g.xR(end));
+      if (x1 - x0 < 0.8) continue;
+      const vel = (r.vel || 100) / 127;
+      const y = (rollHi - r.note) * g.rowH;
+      const h = Math.max(1.6, g.rowH - Math.min(1.2, g.rowH * 0.3));
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x0, y, x1 - x0, h, Math.min(2, h / 2));
+      else ctx.rect(x0, y, x1 - x0, h);
+      ctx.fillStyle = 'rgba(' + rgb + ',' + (0.10 + 0.10 * vel).toFixed(3) + ')';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(' + rgb + ',' + (echoOn ? .45 : .28) + ')';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 2]);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
   }
   // 时间刻度
@@ -2034,6 +2104,7 @@ async function reconnect() {
   rollPhraseStart = 0;
   rollSinceSeq = 0;
   rollLastEchoT = 0;
+  rollPred.t = 0; rollPred.origin = 0; rollPred.scale = 1; rollPred.notes.length = 0;
   rollListen.t0 = 0; rollListen.t1 = 0; rollListen.lastOn = 0;
   rollListen.live = false; rollListen.nOpen = 0; rollListen.notes.clear();
   rollSaveQ.length = 0;
