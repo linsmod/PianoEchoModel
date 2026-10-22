@@ -158,11 +158,18 @@ class EchoBridge(object):
         m = s.get("model") or {}
         last = s.get("last") or {}
         svc = s.get("service") or {}
+        w = m.get("watch") or {}
+        # 模型身份字段（epoch/ckpt_time/watch.reloads…）必须进签名：训练脚本热
+        # 替换同一个 best.pt 时路径不变、ready 仍是 True，少了它们签名不变，
+        # 状态帧推不出来，页面卡片会一直挂着旧模型的 epoch/时间戳
         return (s.get("enabled"), s.get("auto"), s.get("busy"),
                 s.get("service_ok"), s.get("error"),
                 s.get("active_request_id"), s.get("error_request_id"),
                 svc.get("starting"), svc.get("error"), svc.get("ckpt"),
-                m.get("ready"), m.get("error"), last.get("t"))
+                m.get("ready"), m.get("error"), last.get("t"),
+                m.get("epoch"), m.get("ckpt_time"), m.get("load_sec"),
+                m.get("device"),
+                w.get("reloads"), w.get("error"), w.get("loaded_mtime"))
 
     # ---------------- 播放 ----------------
     def _stop_play(self):
