@@ -377,7 +377,7 @@ class PianoInference(object):
             torch = self._torch
             with torch.no_grad():
                 audio = self._features(pcm, sr)
-                note, onset, vel, pedal = self._denoise(
+                note, onset, off, vel, pedal = self._denoise(
                     self.model, audio, int(audio.shape[1]),
                     rounds=int(self.rounds if rounds is None else rounds),
                     thr_note=float(self.thr if thr is None else thr),
@@ -387,7 +387,8 @@ class PianoInference(object):
                     nb, onset[0].cpu().numpy() > 0.5, vel[0].cpu().numpy(),
                     pedal[0].cpu().numpy(), hop_ms=self.hop_ms, smooth=3,
                     min_on=int(self.min_on if min_on is None else min_on),
-                    min_off=int(self.min_off if min_off is None else min_off))
+                    min_off=int(self.min_off if min_off is None else min_off),
+                    off=off[0].cpu().numpy() > 0.5)
         out = []
         for e in evs:
             st = e["status"]

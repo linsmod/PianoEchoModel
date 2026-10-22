@@ -63,10 +63,10 @@ def compute_loss(logits, gt, masks, pad_mask, n_vel=32, weights=None,
                 note 正样本 ~5%，onset 帧级正样本 ~0.01%，不加权会塌成恒 0）。
     """
     B, T = gt["note"].shape[:2]
-    w = {"note": 1.0, "onset": 1.0, "vel": 1.0, "pedal": 1.0}
+    w = {"note": 1.0, "onset": 1.0, "off": 1.0, "vel": 1.0, "pedal": 1.0}
     if weights:
         w.update(weights)
-    pw = {"note": 1.0, "onset": 1.0, "pedal": 1.0}
+    pw = {"note": 1.0, "onset": 1.0, "pedal": 1.0, "off": 1.0}
     if pos_weight:
         pw.update(pos_weight)
     pw_t = {k: torch.tensor(float(v), device=pad_mask.device)
@@ -81,6 +81,14 @@ def compute_loss(logits, gt, masks, pad_mask, n_vel=32, weights=None,
     onset_loss = _wmean(F.binary_cross_entropy_with_logits(
         logits["onset"], gt["onset"], reduction="none",
         pos_weight=pw_t["onset"]), masks["onset"] & r3)
+    # offset 头：显式建模 note_off（下降沿帧）。稀疏度与 onset 同量级，
+    # pos_weight 对齐 onset。gt/masks 缺 "off" 时自动跳过（向后兼容）。
+    if "off" in gt and "off" in masks and "off" in logits:
+        off_loss = _wmean(F.binary_cross_entropy_with_logits(
+            logits["off"], gt["off"], reduction="none",
+            pos_weight=pw_t["off"]), masks["off"] & r3)
+    else:
+        off_loss = torch.zeros((), device=pad_mask.device)
 
     keep_v = masks["vel"] & (gt["onset"] == 1) & r3     # [B,T,88]
     vlog = logits["velocity"]                           # [B,T,88,n_vel]
@@ -94,9 +102,11 @@ def compute_loss(logits, gt, masks, pad_mask, n_vel=32, weights=None,
         pos_weight=pw_t["pedal"]), masks["pedal"] & r3)
 
     total = (w["note"] * note_loss + w["onset"] * onset_loss
+             + w["off"] * off_loss
              + w["vel"] * vel_loss + w["pedal"] * pedal_loss)
     return total, {
         "note": float(note_loss), "onset": float(onset_loss),
+        "off": float(off_loss),
         "vel": float(vel_loss), "pedal": float(pedal_loss),
         "total": float(total),
     }

@@ -164,8 +164,13 @@ class BridgeDataset(torch.utils.data.Dataset):
         st = self.stats
         mel = _norm(mel.astype(np.float32), st["mel_in_mean"], st["mel_in_std"])
         cqt = _norm(cqt.astype(np.float32), st["cqt_in_mean"], st["cqt_in_std"])
+        # offset 帧（note_off 的显式监督目标）：note 下降沿，t>0 且 note[t]==0
+        # 且 note[t-1]==1。段尾仍按住的音没有下降沿，不标（推理时也不会有）
+        off = np.zeros_like(note)
+        if note.shape[0] > 1:
+            off[1:] = ((note[1:] == 0) & (note[:-1] == 1)).astype(note.dtype)
         return {"db": db, "dbfs": dbfs,
-                "note": note, "onset": onset,
+                "note": note, "onset": onset, "off": off,
                 "vel": velocity.astype(np.float32),
                 "pedal": pedal.astype(np.float32),
                 "audio": np.concatenate([mel, cqt], axis=1).astype(np.float16)}
@@ -178,6 +183,7 @@ class BridgeDataset(torch.utils.data.Dataset):
         sl = slice(s, e)
         return {"note": torch.from_numpy(d["note"][sl].astype(np.float32)),
                 "onset": torch.from_numpy(d["onset"][sl].astype(np.float32)),
+                "off": torch.from_numpy(d["off"][sl].astype(np.float32)),
                 "vel": torch.from_numpy(d["vel"][sl]),
                 "pedal": torch.from_numpy(d["pedal"][sl]),
                 "audio": torch.from_numpy(d["audio"][sl].astype(np.float32)),
@@ -188,7 +194,7 @@ class BridgeDataset(torch.utils.data.Dataset):
 def collate(batch):
     T = max(b["note"].shape[0] for b in batch)
     out = {}
-    for k in ("note", "onset", "vel", "pedal", "audio", "db"):
+    for k in ("note", "onset", "off", "vel", "pedal", "audio", "db"):
         out[k] = torch.stack([F.pad(b[k], (0, 0, 0, T - b[k].shape[0])) for b in batch])
     out["dbfs"] = torch.stack([F.pad(b["dbfs"], (0, T - b["dbfs"].shape[0]))
                               for b in batch])
@@ -272,6 +278,10 @@ def main():
                     help="note 头 BCE 正样本权重（正样本率 ~2%%，1.0 会塌成恒 0；"
                          "60 使贝叶斯最优概率 ~0.57，稳过 0.5 阈值）")
     ap.add_argument("--onset_pw", type=float, default=20.0)
+    ap.add_argument("--off_pw", type=float, default=20.0,
+                    help="offset 头 BCE 正样本权重（下降沿稀疏度与 onset 同量级）")
+    ap.add_argument("--patience", type=int, default=8,
+                    help="早停：valF1 多少轮无提升就停（0=关）")
     ap.add_argument("--audio_dropout", type=float, default=0.15)
     ap.add_argument("--mask_rate", type=float, default=1.0,
                     help="mask 上限（默认 1.0=全遮蔽）")
@@ -375,11 +385,13 @@ def main():
     # w=60 时 p*≈0.57，正常样本才有开火的激励。onset 太稀疏（q~0.02%）靠
     # BCE 加权救不回来，起音一律由 note 上升沿派生（frames_to_events 默认）。
     pos_weight = {"note": args.note_pw, "onset": args.onset_pw,
-                  "pedal": 1.0}
+                  "off": args.off_pw, "pedal": 1.0}
 
     start_ep = 1
     best_val = 1e9
     best_f1 = -1.0          # best 选择：fill 帧级 F1 优先，val_main 只在 F1 打平时兜底
+    best_ep = 0
+    stale = 0               # 早停计数：valF1 连续无提升的轮数
     history = []
     last_path = os.path.join(out_dir, "last.pt")
     if args.resume and os.path.exists(last_path):
@@ -399,13 +411,14 @@ def main():
         args.epochs = start_ep
     for ep in range(start_ep, args.epochs + 1):
         model.train()
-        acc = {"total": 0.0, "note": 0.0, "onset": 0.0, "vel": 0.0,
-               "pedal": 0.0, "ac": 0.0}
+        acc = {"total": 0.0, "note": 0.0, "onset": 0.0, "off": 0.0,
+               "vel": 0.0, "pedal": 0.0, "ac": 0.0}
         nb = 0
         tot_steps = len(ld_tr)
         t0 = tep = time.time()
         for b in ld_tr:
             gt = {"note": b["note"].to(device), "onset": b["onset"].to(device),
+                  "off": b["off"].to(device),
                   "velocity": b["vel"].to(device), "pedal": b["pedal"].to(device)}
             audio = b["audio"].to(device)
             pad = b["pad_mask"].to(device)
@@ -416,6 +429,7 @@ def main():
             rate = float(np.random.uniform(args.mask_min, args.mask_rate))
             masks = {k: v.to(device) for k, v in
                      sample_masks(B, T, device, rate).items()}
+            masks["off"] = masks["note"]      # offset 与 note 同掩码
             logits = model(gt["note"], gt["onset"], gt["velocity"], gt["pedal"],
                            masks=masks, audio=audio)
             loss, parts = compute_loss(logits, gt, masks, pad,
@@ -436,7 +450,7 @@ def main():
             opt.step()
             opt.zero_grad(set_to_none=True)
             nb += 1
-            for k in ("total", "note", "onset", "vel", "pedal"):
+            for k in ("total", "note", "onset", "off", "vel", "pedal"):
                 acc[k] += parts[k]
             acc["ac"] += ac_val
             if nb % max(1, args.log_every) == 0 or nb == tot_steps:
@@ -449,43 +463,69 @@ def main():
             if args.max_steps and nb >= args.max_steps:
                 break
         nb = max(1, nb)
-        msg = "  ep %d  main=%.4f (n=%.2f o=%.2f v=%.2f p=%.2f)  L_ac=%.2fdB  %.1fs" % (
+        msg = ("  ep %d  main=%.4f (n=%.2f o=%.2f f=%.2f v=%.2f p=%.2f)  "
+               "L_ac=%.2fdB  %.1fs") % (
             ep, acc["total"] / nb, acc["note"] / nb, acc["onset"] / nb,
-            acc["vel"] / nb, acc["pedal"] / nb, acc["ac"] / nb, time.time() - t0)
-        # 验证 + 敏感度
-        model.eval()
-        vb = next(iter(ld_va))
+            acc["off"] / nb, acc["vel"] / nb, acc["pedal"] / nb,
+            acc["ac"] / nb, time.time() - t0)
+        # 验证：走**整个** val 划分（曾只取一个 batch=4 窗，F1 是噪声，
+        # best 选择被带歪过——valF1 0.558 实际泛化只有 ~0.1）
+        vsum = {"total": 0.0, "note": 0.0, "onset": 0.0, "off": 0.0,
+                "vel": 0.0, "pedal": 0.0, "ac": 0.0}
+        vtp = vfp = vfn = 0.0
+        nvb = 0
+        sens = 0.0
+        for vb in ld_va:
+            with torch.no_grad():
+                vgt = {"note": vb["note"].to(device),
+                       "onset": vb["onset"].to(device),
+                       "off": vb["off"].to(device),
+                       "velocity": vb["vel"].to(device),
+                       "pedal": vb["pedal"].to(device)}
+                vpad = vb["pad_mask"].to(device)
+                vB, vT = vgt["note"].shape[:2]
+                vmasks = {k: v.to(device) for k, v in
+                          sample_masks(vB, vT, device, args.mask_rate,
+                                       seed=7).items()}
+                vmasks["off"] = vmasks["note"]
+                vlog = model(vgt["note"], vgt["onset"], vgt["velocity"],
+                             vgt["pedal"], masks=vmasks,
+                             audio=vb["audio"].to(device))
+                vloss, vparts = compute_loss(vlog, vgt, vmasks, vpad,
+                                             n_vel=model.n_vel,
+                                             pos_weight=pos_weight)
+                _, vac = acoustic_loss(proxy, vlog, vb["db"].to(device),
+                                       vb["dbfs"].to(device), vpad, mean_t,
+                                       std_t, args.lam,
+                                       vel_mode=args.vel_mode)
+                # fill 模式帧级 F1（note 头 @0.5，只看被 mask 的真实帧）：
+                # 加权 BCE 会偏爱"不开火"的早期模型（FP 权重 60 倍），best 选择
+                # 必须换成真正关心的量，否则选出来的 ckpt 复述永远 0 事件
+                p_n = torch.sigmoid(vlog["note"]) > 0.5
+                g_n = vgt["note"] > 0.5
+                cell = vmasks["note"] & vpad.bool().unsqueeze(-1)
+                vtp += float((p_n & g_n & cell).sum())
+                vfp += float((p_n & ~g_n & cell).sum())
+                vfn += float((~p_n & g_n & cell).sum())
+                for k in vsum:
+                    if k != "ac":
+                        vsum[k] += vparts.get(k, 0.0)
+                vsum["ac"] += vac
+                nvb += 1
+        if nvb == 0:
+            raise RuntimeError("val 划分是空的")
+        for k in vsum:
+            vsum[k] /= nvb
+        vf1 = 2 * vtp / max(1e-9, 2 * vtp + vfp + vfn)
         with torch.no_grad():
-            vgt = {"note": vb["note"].to(device), "onset": vb["onset"].to(device),
-                   "velocity": vb["vel"].to(device), "pedal": vb["pedal"].to(device)}
-            vpad = vb["pad_mask"].to(device)
-            vB, vT = vgt["note"].shape[:2]
-            vmasks = {k: v.to(device) for k, v in
-                      sample_masks(vB, vT, device, args.mask_rate, seed=7).items()}
-            vlog = model(vgt["note"], vgt["onset"], vgt["velocity"], vgt["pedal"],
-                         masks=vmasks, audio=vb["audio"].to(device))
-            vloss, vparts = compute_loss(vlog, vgt, vmasks, vpad,
-                                         n_vel=model.n_vel, pos_weight=pos_weight)
-            _, vac = acoustic_loss(proxy, vlog, vb["db"].to(device),
-                                   vb["dbfs"].to(device), vpad, mean_t, std_t, args.lam,
-                                   vel_mode=args.vel_mode)
-            sens = sensitivity(proxy, vlog, vb["db"].to(device), vb["dbfs"].to(device),
-                               vpad, mean_t, std_t, vel_mode=args.vel_mode)
-            # fill 模式帧级 F1（note 头 @0.5，只看被 mask 的真实帧）：
-            # 加权 BCE 会偏爱"不开火"的早期模型（FP 权重 60 倍），best 选择
-            # 必须换成真正关心的量，否则选出来的 ckpt 复述永远 0 事件
-            p_n = torch.sigmoid(vlog["note"]) > 0.5
-            g_n = vgt["note"] > 0.5
-            cell = vmasks["note"] & vpad.bool().unsqueeze(-1)
-            tp = float((p_n & g_n & cell).sum())
-            fp = float((p_n & ~g_n & cell).sum())
-            fn = float((~p_n & g_n & cell).sum())
-            vf1 = 2 * tp / max(1e-9, 2 * tp + fp + fn)
+            sens = sensitivity(proxy, vlog, vb["db"].to(device),
+                               vb["dbfs"].to(device), vpad, mean_t, std_t,
+                               vel_mode=args.vel_mode)
         print(msg + "  | val=%.4f L_ac=%.2fdB  valF1=%.3f  力度敏感度=%.2fdB/0.3vel"
-              % (vparts["total"], vac, vf1, sens), flush=True)
+              % (vsum["total"], vsum["ac"], vf1, sens), flush=True)
         rec = {"epoch": ep, "train_main": acc["total"] / nb,
-               "train_l_ac": acc["ac"] / nb, "val_main": vparts["total"],
-               "val_l_ac": vac, "val_f1": vf1, "sens": sens}
+               "train_l_ac": acc["ac"] / nb, "val_main": vsum["total"],
+               "val_l_ac": vsum["ac"], "val_f1": vf1, "sens": sens}
         history.append(rec)
         mcfg = {"dropout": 0.1, "audio_dim": 256,
                 "audio_dropout": args.audio_dropout}
@@ -495,17 +535,26 @@ def main():
                   "B", model, args=vars(args),
                   stats_path=os.path.join(root, "dataset_stats.json"),
                   preset=args.preset, model_cfg=mcfg, hop_ms=_hop),
-              "epoch": ep, "best_val": min(best_val, vparts["total"]),
+              "epoch": ep, "best_val": min(best_val, vsum["total"]),
               "val": rec, "history": history + [rec],
               "opt": opt.state_dict()}
         if vf1 > best_f1 + 1e-6 or (abs(vf1 - best_f1) <= 1e-6
-                                    and vparts["total"] < best_val):
+                                    and vsum["total"] < best_val):
             if vf1 > best_f1 + 1e-6:
                 best_f1 = vf1
-            best_val = min(best_val, vparts["total"])
+                best_ep = ep
+            best_val = min(best_val, vsum["total"])
             torch.save(ck, os.path.join(out_dir, "best.pt"))
-            print("    ^ best 更新：valF1=%.3f val=%.4f" % (vf1, vparts["total"]),
+            print("    ^ best 更新：valF1=%.3f val=%.4f" % (vf1, vsum["total"]),
                   flush=True)
+            stale = 0
+        else:
+            stale += 1
+            if args.patience and stale >= args.patience:
+                print("早停：valF1 %d 轮无提升（best=%.3f @ ep%d）"
+                      % (stale, best_f1, best_ep), flush=True)
+                torch.save(ck, last_path)
+                break
         torch.save(ck, last_path)
     print("DONE %s" % out_dir, flush=True)
     return 0

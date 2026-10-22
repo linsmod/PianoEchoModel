@@ -1476,13 +1476,21 @@ async function runCardAction(act) {
     await refreshMidiList();
     if ($(MIDI_SLOTS[slot].sel).value !== '') await doMidiOpen(slot, true);  // 服务端幂等
   } else if (act === 'echo') {
-    // 复述卡只管模型：未加载→后台加载；已加载→打开切换（前端不提供卸载，
-    // 卸载只在换模型时由服务端完成）。自动复述的开关在工具栏 #echo-auto
+    // 复述卡只管模型：已加载/加载中→打开切换；未加载→先试加载，
+    // 服务端报过错（默认 ckpt 没了等）就直接弹模型窗口让用户挑，
+    // 不再干等一次注定失败的后台加载。自动复述的开关在工具栏 #echo-auto
     const st = echoState || {};
     if (st.service_ok || (st.service || {}).starting) {
       mvOpen();
+    } else if ((st.model || {}).error) {
+      $('mv-msg').textContent = '当前模型加载失败，请选择其他模型';
+      mvOpen();
     } else {
-      await post('/api/echo/model', { action: 'load', warmup: true });
+      const r = await post('/api/echo/model', { action: 'load', warmup: true });
+      if (!r || !r.ok) {
+        $('mv-msg').textContent = '加载失败: ' + ((r && r.error) || '未知原因');
+        mvOpen();
+      }
     }
   }
 }
@@ -1959,9 +1967,14 @@ async function bootstrap() {
       }
       const r2 = await post('/api/echo/model', { action: 'load', warmup: true });
       if (!r2 || !r2.ok) throw new Error((r2 && r2.error) || '模型加载请求失败');
-      await waitReady('', performance.now());
+      if (await waitReady('', performance.now())) return;
+      // 默认模型也没装上（文件被删/契约不符/超时）：弹出模型窗口让用户切换
+      $('mv-msg').textContent = '默认模型加载失败，请选择其他模型';
+      mvOpen();
     } catch (e) {
       setStep('echo', 'warn', String((e && e.message) || e));
+      $('mv-msg').textContent = '模型加载失败，请选择其他模型';
+      mvOpen();
     }
   })();
 
