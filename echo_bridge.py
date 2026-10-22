@@ -15,15 +15,21 @@ echo_bridge.py -- 复述（echo）桥：模型直接跑在 server 进程里（�
 """
 import threading
 import time
+import traceback
 
 import numpy as np
 
 from inference import PianoInference
 
+
+def _perr(msg):
+    """错误打到控制台：页面卡片上的错误会被下一次成功刷新掉，控制台能回看。"""
+    print("[echo] %s" % msg, flush=True)
+
 DEFAULTS = {
     "seconds": 5.0,
     "rounds": 6,
-    "init": "aux",
+    "init": "zero",
     "thr": 0.5,
     "min_on": 6,
     "min_off": 3,
@@ -50,6 +56,9 @@ class EchoBridge(object):
         self.count = 0
         self.error = ""
         self._cancel = threading.Event()
+        self._echoed_to = 0        # 已复述到的绝对采样点（游标，防重复播放）
+        self._play_thread = None   # 当前播放线程（互斥用）
+        self._play_gen = 0         # 播放代次：旧线程即使迟醒也不会再发声
         self._last_fire = 0.0
         self._last_use = 0.0
         self._thread = None
@@ -115,9 +124,29 @@ class EchoBridge(object):
                 "last": self.last}
 
     # ---------------- 播放 ----------------
+    def _stop_play(self):
+        """停掉正在播放的线程（join 有超时；迟醒的旧线程靠代次检查拦住）。"""
+        self._cancel.set()
+        th = self._play_thread
+        if th is not None:
+            th.join(timeout=0.3)
+        self._play_thread = None
+
+    def _alive(self, gen):
+        """本轮播放是否还有效：没被 panic/停止，且没有被更新的播放取代。"""
+        return not self._cancel.is_set() and self._play_gen == gen
+
     def _play(self, events, sr):
-        """按事件时间重新弹一遍（src='echo'，不计进 gap 的 ground truth）。"""
+        """按事件时间重新弹一遍（src='echo'，不计进 gap 的 ground truth）。
+
+        播放期间把引擎回写音频静音（set_echo_mute），否则模型下一轮会把自己
+        上轮回弹的声音当输入再转写一遍，auto 模式下形成回声反馈。
+        互斥用「代次」：join 有超时，迟醒的旧线程靠 _alive 保证不会再发声。
+        """
+        self._stop_play()          # 先停旧播放，再清取消标志
         self._cancel.clear()
+        self._play_gen += 1
+        gen = self._play_gen
         notes = [e for e in events if e.get("status") == "note_on"]
         if len(notes) > int(self.cfg["max_notes"]):
             keep = {id(e) for e in notes[:int(self.cfg["max_notes"])]}
@@ -125,33 +154,61 @@ class EchoBridge(object):
                       if e.get("status") != "note_on" or id(e) in keep]
         lead = float(self.cfg["lead_ms"]) / 1000.0
         t0 = time.monotonic() + lead
+        tail = max((float(e.get("t_sec", 0.0)) for e in events), default=0.0) + 0.05
 
         def run():
             try:
+                try:
+                    self.engine.set_echo_mute(True)
+                except Exception as e:     # noqa: BLE001
+                    _perr("set_echo_mute(True) 失败: %s: %s"
+                          % (type(e).__name__, e))
+                held = set()
                 for e in events:
-                    if self._cancel.is_set():
+                    if not self._alive(gen):
                         break
                     due = t0 + float(e.get("t_sec", 0.0))
                     dt = due - time.monotonic()
                     if dt > 0:
                         time.sleep(dt)
-                    if self._cancel.is_set():
+                    if not self._alive(gen):
                         break
                     st = e.get("status")
                     if st == "note_on":
-                        self.engine.note_on(int(e["note"]),
-                                            int(e.get("velocity", 100)),
+                        n = int(e["note"])
+                        held.add(n)
+                        self.engine.note_on(n, int(e.get("velocity", 100)),
                                             src="echo")
                     elif st == "note_off":
-                        self.engine.note_off(int(e["note"]), src="echo")
+                        n = int(e["note"])
+                        held.discard(n)
+                        self.engine.note_off(n, src="echo")
+                # 批尾配对：本批有 on 无 off 的音（模型漏 off / off 落在下一窗），
+                # 在批尾补 off，否则键会一直挂到 panic
+                for n in sorted(held):
+                    if not self._alive(gen):
+                        break
+                    dt = t0 + tail - time.monotonic()
+                    if dt > 0:
+                        time.sleep(dt)
+                    if self._alive(gen):
+                        held.discard(n)
+                        self.engine.note_off(n, src="echo")
             finally:
+                try:
+                    self.engine.set_echo_mute(False)
+                except Exception as e:     # noqa: BLE001
+                    _perr("set_echo_mute(False) 失败: %s: %s"
+                          % (type(e).__name__, e))
                 if self._cancel.is_set():
                     try:
                         self.engine.all_notes_off(0)
-                    except Exception:     # noqa: BLE001
-                        pass
+                    except Exception as e:     # noqa: BLE001
+                        _perr("播放结束 all_notes_off 失败: %s: %s"
+                              % (type(e).__name__, e))
 
         th = threading.Thread(target=run, daemon=True, name="echo-play")
+        self._play_thread = th
         th.start()
         return th
 
@@ -231,9 +288,28 @@ class EchoBridge(object):
             events = js.get("events") or []
             s1 = s0 + int(pcm.size)
             user = self.engine.echo_notes(s0, s1, src="user")
-            gap = self._gap(events, user, sr)
+            gap = self._gap(events, user, sr)   # gap 仍按整窗算，评估口径不变
             if play and events:
-                self._play(events, sr)
+                # 游标：只播「已复述到的位置」之后的新起音。没有它时每次触发
+                # 都把整个窗口重弹，auto 模式下历史音被反复播（"按三遍"）。
+                # note_off 只随本批新起音放行（旧音的 off 重发是空操作，还可能
+                # 误杀用户重弹的同名音）；批尾配对负责兜底补 off。
+                cut = max(self._echoed_to, s0)
+                new_events, on_keys = [], set()
+                for e in events:
+                    st = e.get("status")
+                    if st == "note_on":
+                        if s0 + float(e.get("t_sec", 0.0)) * sr >= cut:
+                            new_events.append(e)
+                            on_keys.add(int(e["note"]))
+                    elif st == "note_off":
+                        if int(e["note"]) in on_keys:
+                            new_events.append(e)
+                    else:
+                        new_events.append(e)           # cc 踏板原样
+                if new_events:
+                    self._play(new_events, sr)
+            self._echoed_to = s1
             self.count += 1
             self._last_fire = time.monotonic()
             self.error = ""
@@ -248,6 +324,8 @@ class EchoBridge(object):
             return self.last
         except Exception as e:      # noqa: BLE001
             self.error = "%s: %s" % (type(e).__name__, e)
+            _perr("trigger 异常: " + self.error)
+            traceback.print_exc()
             return {"ok": False, "error": self.error}
         finally:
             self.busy = False
@@ -256,10 +334,30 @@ class EchoBridge(object):
         self._cancel.set()
         try:
             self.engine.all_notes_off(0)
-        except Exception:      # noqa: BLE001
-            pass
+        except Exception as e:      # noqa: BLE001
+            _perr("panic all_notes_off 失败: %s: %s" % (type(e).__name__, e))
 
     # ---------------- 自动模式 ----------------
+    def _auto_should_fire(self, n0, sr, win):
+        """auto 触发判定（抽成方法便于测试）：窗口里有「游标之后的新用户键」、
+        且停手够 auto_gap 才触发。
+
+        注意只要 note_on：窗口里可能只有 note_off（上一窗按住的音在本窗
+        松开），那时没有"停手多久"可算，也没有新键要复述——早期实现对
+        这种窗口直接 max() 空序列抛异常（auto: max() arg is an empty
+        sequence），而且每 0.2s 刷一次错误。
+        """
+        user = self.engine.echo_notes(n0 - win, n0, src="user")
+        ons = [e for e in user if e.get("on")]
+        if not ons:
+            return False
+        last_on = max(int(e["sample"]) for e in ons)
+        idle = (win - last_on) / float(sr)
+        if idle < float(self.cfg["auto_gap"]):
+            return False
+        w0 = n0 - win
+        return any((w0 + int(e["sample"])) >= self._echoed_to for e in ons)
+
     def _auto_loop(self):
         while True:
             time.sleep(0.2)
@@ -273,12 +371,9 @@ class EchoBridge(object):
                         n0 = int(self.engine._echo_samples)   # noqa: SLF001
                         sr = int(self.engine.sample_rate or 48000)
                         win = int(float(self.cfg["seconds"]) * sr)
-                        user = self.engine.echo_notes(n0 - win, n0, src="user")
-                        if user:
-                            last_on = max(e["sample"] for e in user
-                                          if e.get("on"))
-                            idle = (win - last_on) / float(sr)
-                            if idle >= float(self.cfg["auto_gap"]):
-                                self.trigger(play=True)
+                        if self._auto_should_fire(n0, sr, win):
+                            self.trigger(play=True)
             except Exception as e:      # noqa: BLE001
-                self.error = "auto: %s" % e
+                self.error = "auto: %s: %s" % (type(e).__name__, e)
+                _perr("auto 循环异常: " + self.error)
+                traceback.print_exc()

@@ -329,7 +329,8 @@ const $ = id => document.getElementById(id);
 const LS = { dev: 'piano_dev', vst: 'piano_vst', oct: 'piano_octave',
              vel: 'piano_velocity', prog: 'piano_prog_', midi: 'piano_midi',
              midiname: 'piano_midi_name', size: 'piano_keysize',
-             midi2: 'piano_midi2', midi2name: 'piano_midi2_name' };
+             midi2: 'piano_midi2', midi2name: 'piano_midi2_name',
+             model: 'piano_model' };
 // 两路 MIDI 输入的槽位配置：slot 是服务端引擎槽位（0/1），各自记住偏好
 const MIDI_SLOTS = [
   { slot: 0, sel: 'midilist',  lsIdx: LS.midi,  lsName: LS.midiname,   card: 'midi'  },
@@ -1223,26 +1224,46 @@ async function bootstrap() {
   })();
 
   // LLM 复述模型：和设备/音源/MIDI 并行加载（服务端后台线程，不阻塞这一步）
+  // 模型选择和其他选项一样记在 localStorage：有客户端偏好就直接装它，
+  // 偏好失效（文件被删/契约不符/装不上）时清掉偏好、落回服务端默认
+  const savedModel = lsGet(LS.model, '');
   const trackF = (async () => {
     setStep('echo', 'active');
-    try {
-      const r = await post('/api/echo/model', { action: 'load', warmup: true });
-      if (!r || !r.ok) throw new Error((r && r.error) || '模型加载请求失败');
-      const t0 = performance.now();
+    const waitReady = async (path, t0) => {
       while (performance.now() - t0 < 40000) {
+        await new Promise(res => setTimeout(res, 400));
         const j = await get('/api/echo/state');
         const st = (j && j.state) || {};
         const m = st.model || {};
-        if (st.service_ok) {
+        if (st.service_ok && (!path || m.ckpt === path)) {
           setStep('echo', 'done', (m.device || 'cuda') + ' · ' +
             (m.load_sec ? m.load_sec + 's' : Math.round(performance.now() - t0) + 'ms'));
-          return;
+          return st;
         }
-        if (m.error) { setStep('echo', 'warn', m.error); return; }
+        if (m.error) { setStep('echo', 'warn', m.error); return null; }
         setStep('echo', 'active', ((performance.now() - t0) / 1000).toFixed(1) + 's');
-        await new Promise(res => setTimeout(res, 400));
       }
       setStep('echo', 'warn', '加载超时');
+      return null;
+    };
+    try {
+      const t0 = performance.now();
+      if (savedModel) {
+        const j0 = await get('/api/echo/state');
+        const cur = (((j0 || {}).state || {}).model) || {};
+        if (cur.ckpt !== savedModel) {
+          const r = await post('/api/echo/model',
+                               { action: 'load', path: savedModel });
+          if (r && r.ok && (await waitReady(savedModel, t0))) return;
+          // 只有被明确拒绝（文件没了/契约不符）才清偏好；装到一半失败先保留
+          if (!(r && r.ok)) localStorage.removeItem(LS.model);
+        } else if (await waitReady(savedModel, t0)) {
+          return;                               // 已在用：等到就绪即可
+        }
+      }
+      const r2 = await post('/api/echo/model', { action: 'load', warmup: true });
+      if (!r2 || !r2.ok) throw new Error((r2 && r2.error) || '模型加载请求失败');
+      await waitReady('', performance.now());
     } catch (e) {
       setStep('echo', 'warn', String((e && e.message) || e));
     }
@@ -1590,6 +1611,7 @@ async function mvPick(path) {
     const st = (j && j.state) || {};
     const m = st.model || {};
     if (m.ready && m.ckpt === path) {
+      localStorage.setItem(LS.model, path);   // 记住选择，刷新/重开页面自动恢复
       $('mv-msg').textContent = '已切换';
       paintEchoCard(st);
       MV.list.forEach(x => { x.current = (x.path === path); });

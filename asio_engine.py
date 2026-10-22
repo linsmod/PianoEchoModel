@@ -854,6 +854,9 @@ class AsioEngine(object):
         self._echo_pos = 0            # 环形写指针
         self._echo_samples = 0        # 累计写入样本数（时间基准）
         self._note_log = deque(maxlen=4096)   # (sample_pos, note, on, velocity)
+        # 复述播放期间置 True：回写音频写静音（时间基照常推进），防止模型把
+        # 自己上轮回弹的声音当输入再转写，auto 模式下形成回声反馈
+        self._echo_mute = False
 
         # VST 插件：在音频回调（bufferSwitch）内处理，替代测试音/静音
         self.vst = None
@@ -1283,6 +1286,9 @@ class AsioEngine(object):
         if k > self._echo_cap:
             x = x[-self._echo_cap:]
             k = x.size
+        if self._echo_mute:
+            # 复述播放中：写静音但保持 _echo_samples 时间基连续
+            x = np.zeros(k, dtype=np.float32)
         p = self._echo_pos
         end = p + k
         if end <= self._echo_cap:
@@ -1293,6 +1299,10 @@ class AsioEngine(object):
             self._echo_ring[:k - first] = x[first:]
         self._echo_pos = end % self._echo_cap
         self._echo_samples += k
+
+    def set_echo_mute(self, on):
+        """复述播放期间把回写音频静音（见 _echo_push）。播放线程成对调用。"""
+        self._echo_mute = bool(on)
 
     def echo_audio(self, seconds=6.0):
         """取最近 seconds 秒的插件输出（单声道 float32）+ 该段起始的绝对样本号。"""

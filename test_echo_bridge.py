@@ -25,6 +25,10 @@ class FakeEngine(object):
         self._echo_samples = int(len(pcm))
         self._notes = list(notes or [])
         self.played = []
+        self.echo_mute = False
+
+    def set_echo_mute(self, on):
+        self.echo_mute = bool(on)
 
     def echo_audio(self, seconds):
         n = min(int(seconds * self.sample_rate), len(self._pcm))
@@ -150,9 +154,66 @@ def test_silence_rejected():
     print("test_silence_rejected OK", flush=True)
 
 
+def test_trigger_cursor_no_replay():
+    """游标回归：同一窗口触发两次，第二次不应重播已复述过的音。"""
+    sr = 48000
+    pcm = np.zeros(int(5 * sr), dtype=np.float32)
+    pcm[int(0.2 * sr):int(0.6 * sr)] = 0.2
+    user = [{"sample": int(0.2 * sr), "note": 60, "on": True, "velocity": 90},
+            {"sample": int(0.6 * sr), "note": 60, "on": False, "velocity": 0}]
+    eng = FakeEngine(pcm, sr, [(e["sample"], e["note"], e["on"], e["velocity"],
+                                "user") for e in user])
+    br = EchoBridge(eng)
+    br.infer = FakeInfer()
+    br.cfg["lead_ms"] = 30
+    r1 = br.trigger(play=True)
+    assert r1["ok"], r1
+    time.sleep(0.9)                            # 等播放线程跑完
+    n_on = len([p for p in eng.played if p[0] == "on"])
+    assert n_on == 1, eng.played
+    assert not eng.echo_mute, "播放结束后应解除静音"
+    r2 = br.trigger(play=True)                 # 同一窗口：游标后无新起音
+    assert r2["ok"], r2
+    time.sleep(0.5)
+    n_on2 = len([p for p in eng.played if p[0] == "on"])
+    assert n_on2 == 1, "第二次触发重播了旧音: %s" % (eng.played,)
+    print("test_trigger_cursor_no_replay OK played=%s" % (eng.played,), flush=True)
+
+
+def test_auto_only_note_off_no_crash():
+    """回归：窗口里只有 note_off（上一窗按住的音在本窗松开）时不能触发，
+    也不能抛 max() arg is an empty sequence（早期实现的坑）。"""
+    sr = 48000
+    n0 = 10 * sr
+    win = int(5.0 * sr)
+    eng = FakeEngine(np.zeros(sr, np.float32), sr,
+                     [(n0 - int(0.5 * sr), 60, False, 0, "user")])
+    br = EchoBridge(eng)
+    assert br._auto_should_fire(n0, sr, win) is False   # noqa: SLF001
+    print("test_auto_only_note_off_no_crash OK", flush=True)
+
+
+def test_auto_fires_on_new_note_after_cursor():
+    """auto 只在「停手够久 + 游标之后有新用户键」时触发。"""
+    sr = 48000
+    n0 = 10 * sr
+    win = int(5.0 * sr)
+    eng = FakeEngine(np.zeros(sr, np.float32), sr,
+                     [(n0 - int(2.0 * sr), 60, True, 90, "user")])
+    br = EchoBridge(eng)
+    br._echoed_to = n0 - win          # 游标在窗口起点：窗内的 on 是新的
+    assert br._auto_should_fire(n0, sr, win) is True    # noqa: SLF001
+    br._echoed_to = n0                # 游标推到当前：没有新键，别空转
+    assert br._auto_should_fire(n0, sr, win) is False   # noqa: SLF001
+    print("test_auto_fires_on_new_note_after_cursor OK", flush=True)
+
+
 if __name__ == "__main__":
     test_gap_perfect()
     test_gap_miss_and_extra()
     test_trigger_plays()
     test_silence_rejected()
+    test_trigger_cursor_no_replay()
+    test_auto_only_note_off_no_crash()
+    test_auto_fires_on_new_note_after_cursor()
     print("\n全部通过")
