@@ -1244,6 +1244,12 @@ class AsioEngine(object):
         self._close_vst_editor()
         with self._vst_lock:   # 等音频回调里正在进行的 process() 退出
             v, self.vst = self.vst, None
+            # 实例即将 effClose：挂着的声音随之中断。先按各音自己的 port 补
+            # off 记账再清活动音集合——静默清账的话页面拿不到 off，卷轴上会
+            # 留下无结尾的音（刷新后新页面重载音源、引擎关闭都走这里）
+            for port, ch, note in list(self._active_notes):
+                self._log_note(self._echo_samples, note, False, 0, port, ch)
+            self._active_notes = set()
         target = self._vst_state_file()   # vst_info 清空之前先把路径算好
         if v is not None:
             # 相当于 DAW 保存工程：把当前音源配置存下来，下次加载自动恢复。
@@ -1424,8 +1430,32 @@ class AsioEngine(object):
             if self.vst is None:
                 return {"ok": False, "error": "尚未加载 VST 插件"}
             self.vst.all_notes_off(channel)
-            # 活动音键是 (port, channel, note)：按 channel 清
-            self._active_notes = {k for k in self._active_notes if k[1] != (channel & 0x0F)}
+            # 这些音确实被止了：按各音自己的 port 补 off 记账。静默清账的话
+            # 页面（/api/notes/off、复述 panic、会话回收都走这里）拿不到 off，
+            # 卷轴上会留下无结尾的音（前端正是按“off 会记账”设计的，见
+            # piano.html rollOff 的注释）
+            ch = channel & 0x0F
+            for port, pch, note in [k for k in self._active_notes if k[1] == ch]:
+                self._log_note(self._echo_samples, note, False, 0, port, pch)
+            self._active_notes = {k for k in self._active_notes if k[1] != ch}
+        return {"ok": True}
+
+    def user_notes_held(self):
+        """当前是否有还按着的用户音（WebUI/MIDI 设备；模型播放的音不算）。
+
+        停手判定用：按着的音还在响，就不算"停手"。
+        """
+        with self._vst_lock:
+            return any(k[0] != PORT_ECHO for k in self._active_notes)
+
+    def soft_clean(self):
+        """软清理：停掉所有挂着的声音并按各音自己的 port 补 off 记账。
+
+        会话回收/断开时的统一口径（WebUI、MIDI 设备、复述回弹一视同仁）。
+        off 记账后随电平帧/近史帧到达页面，卷轴上不会留下无结尾的音。
+        幂等：没有活动音时是空操作。
+        """
+        self._panic_notes()
         return {"ok": True}
 
     def active_notes(self):
@@ -1965,11 +1995,11 @@ class AsioEngine(object):
         self._echo_sr = float(self.sample_rate or 48000)
         self._pc0 = time.perf_counter()
         self._echo_t0 = time.time() - (int(self._echo_samples) / self._echo_sr)
-        # 上一段流还没随电平帧播出去的日志事件作废：t0 重新锚定后，旧样本位
-        # 换算出的墙钟会错（见 _echo_t0 注释）。SSE 连上时服务端会补推最近
-        # 10s 近史，页面不会因此丢音。
-        with self._vst_lock:
-            self._log_unsent = []
+        # 上一段流还没随电平帧播出去的日志事件**保留**（不随重启作废）：
+        # 推给页面的增量只带记账时记下的墙钟 tw（_log_note 里按当时的锚换算，
+        # 本来就对），不用样本位重算——流停止期间补记的 off（会话回收/panic）
+        # 全靠它送到已连着的页面；丢掉的话卷轴上就会留下无结尾的音。
+        # （样本位 sp 只供复述 echo_notes 按 _note_log 过滤，同样跨启停累计。）
 
         try:
             err = self.driver.start()
@@ -2419,15 +2449,31 @@ class AsioEngine(object):
         return {"ok": True}
 
     def _panic_notes(self):
+        """停掉全部挂着的声音并补 off 记账（软清理的核心，自带 _vst_lock）。
+
+        收尾对象**不止内存记账（_active_notes）**：还有按键日志里“最后一条
+        仍是 on”的音。记账可能被某些路径静默清掉（VST 重载、异常重启），
+        而日志就是页面卷轴的数据源——按它收尾才能保证卷轴上不留下无结尾
+        的音，也正好回答“没 off 的音也要被清理”。
+        """
         with self._vst_lock:
             if self.vst is not None:
                 try:
                     self.vst.all_notes_off(0)
                 except Exception:  # noqa: BLE001
                     pass
+            pend = set(self._active_notes)
+            last = {}                 # (port, ch, note) -> 日志里是否还开着
+            for _sp, note, on, _vel, port, ch, _seq, _tw in self._note_log:
+                k = (port, ch & 0x0F, note)
+                if on:
+                    last[k] = True
+                else:
+                    last.pop(k, None)
+            pend.update(last)
             # 这些音确实被止了：按各自的 port 补 off 记账，否则卷轴上留下
             # 张着嘴的音（关 MIDI 设备时用户还按着的音，同 All-Notes-Off 口径）
-            for port, ch, note in list(self._active_notes):
+            for port, ch, note in sorted(pend):
                 self._log_note(self._echo_samples, note, False, 0, port, ch)
             self._active_notes = set()
 

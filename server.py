@@ -120,6 +120,11 @@ store = SessionStore(engine, ttl=SESSION_TTL)
 # torch 延迟加载；server.py 需用 H:\Python\Python310\python.exe 启动）
 echo = EchoBridge(engine, {"ckpt": os.environ.get("ECHO_CKPT"),
                            "stats": os.environ.get("ECHO_STATS")})
+# 会话回收时的复述软清理：停掉正在回弹的线程/挂音、清预测批缓存（echo.last），
+# 下一个连上来的页面初值帧不带旧结果（引擎侧的 soft_clean 由 sessions 自己调）
+store.on_closed = lambda reason: echo.soft_clean()
+# beacon 关闭被新页面认领撤销时同样清（刷新 = 软 clean 一次，两条时序都覆盖）
+store.on_reclaimed = lambda: echo.soft_clean()
 # 一直盯着 ckpt：训练脚本一覆盖文件就后台重建并热替换（正在跑的推理用旧模型
 # 跑完，之后的请求自动用新的；加载失败保留旧模型继续服务）
 try:

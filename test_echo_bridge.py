@@ -28,6 +28,7 @@ class FakeEngine(object):
         self.played = []
         self.frames = []               # _broadcast 收到的帧（SSE 推送验证用）
         self.echo_mute = False
+        self.held = False              # user_notes_held() 的返回（停手判定用）
 
     def set_echo_mute(self, on):
         self.echo_mute = bool(on)
@@ -58,6 +59,9 @@ class FakeEngine(object):
     def all_notes_off(self, channel=0):
         self.played.append(("all_off",))
         return {"ok": True}
+
+    def user_notes_held(self):
+        return bool(self.held)
 
     def _broadcast(self, frame):
         # echo_bridge 经 SSE 推状态帧用（真引擎的 _broadcast）：假引擎记下来
@@ -173,6 +177,30 @@ def test_trigger_plays(monkeypatch_ret=None):
           % (r["n_events"], eng.played), flush=True)
 
 
+def test_auto_cancelled_when_user_acting():
+    """命中判定：auto 触发在出声前再校验——推理"期间"用户还按着音，
+    取消回放（游标不动，下一轮连新输入一起复述）。手动触发不受影响。"""
+    sr = 48000
+    pcm = np.zeros(int(5 * sr), dtype=np.float32)
+    pcm[int(0.2 * sr):int(0.6 * sr)] = 0.2
+    user = [{"sample": int(0.2 * sr), "note": 60, "on": True, "velocity": 90},
+            {"sample": int(0.6 * sr), "note": 60, "on": False, "velocity": 0}]
+    eng = FakeEngine(pcm, sr, [(e["sample"], e["note"], e["on"], e["velocity"],
+                                PORT_WEB) for e in user])
+    br = EchoBridge(eng)
+    br.infer = FakeInfer()
+    eng.held = True                       # 出声前再校验时还按着：脱靶
+    r = br.trigger(play=True, auto=True)
+    assert not r["ok"] and r.get("cancelled"), r
+    assert not eng.played, eng.played
+    eng.held = False                      # 松手：下一次正常复述
+    r2 = br.trigger(play=True)
+    assert r2["ok"], r2
+    time.sleep(0.9)
+    assert len([p for p in eng.played if p[0] == "on"]) == 1, eng.played
+    print("test_auto_cancelled_when_user_acting OK", flush=True)
+
+
 def test_silence_rejected():
     eng = FakeEngine(np.zeros(48000, np.float32))
     br = EchoBridge(eng)
@@ -234,6 +262,22 @@ def test_auto_fires_on_new_note_after_cursor():
     br._echoed_to = n0                # 游标推到当前：没有新键，别空转
     assert br._auto_should_fire(n0, sr, win) is False   # noqa: SLF001
     print("test_auto_fires_on_new_note_after_cursor OK", flush=True)
+
+
+def test_auto_blocked_while_holding():
+    """按着不放不算停手：idle 够久也不触发；没有按着的音才放行。"""
+    sr = 48000
+    n0 = 10 * sr
+    win = int(5.0 * sr)
+    eng = FakeEngine(np.zeros(sr, np.float32), sr,
+                     [(n0 - int(2.0 * sr), 60, True, 90, PORT_WEB)])
+    br = EchoBridge(eng)
+    br._echoed_to = n0 - win
+    eng.held = True
+    assert br._auto_should_fire(n0, sr, win) is False   # noqa: SLF001
+    eng.held = False                                   # 松手：放行
+    assert br._auto_should_fire(n0, sr, win) is True    # noqa: SLF001
+    print("test_auto_blocked_while_holding OK", flush=True)
 
 
 class ScriptInfer(FakeInfer):
@@ -388,6 +432,8 @@ if __name__ == "__main__":
     test_trigger_cursor_no_replay()
     test_auto_only_note_off_no_crash()
     test_auto_fires_on_new_note_after_cursor()
+    test_auto_blocked_while_holding()
+    test_auto_cancelled_when_user_acting()
     test_play_held_force_release()
     test_trigger_off_passthrough_for_held()
     test_midi_notes_logged_for_echo()

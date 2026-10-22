@@ -117,8 +117,8 @@ class EchoBridge(object):
         last = self.last
         if since_t is not None and last is not None \
                 and float(last.get("t") or 0.0) <= float(since_t):
-            # 页面已经见过这一次结果：events（预测批）不必反复重传
-            last = {k: v for k, v in last.items() if k != "events"}
+            # 页面已经见过这一次结果：整批预测不必反复重传
+            last = {k: v for k, v in last.items() if k != "all_events"}
         return {"enabled": self.enabled, "auto": self.auto, "busy": self.busy,
                 "count": self.count, "error": self.error,
                 "service_ok": bool(m.get("ready")),
@@ -137,7 +137,7 @@ class EchoBridge(object):
     def _push_state(self):
         """把复述状态广播给所有 SSE 订阅者（页面卡片/预测刷新用）。
 
-        页面不再轮询 /api/echo/state：预测批（last.events）必须赶在回弹播放
+        页面不再轮询 /api/echo/state：预测批（last.all_events）必须赶在回弹播放
         之前画到 MIDI 时间线右侧，轮询的 150ms 间隔会直接把"预测未播"误判
         做出来。广播失败不影响复述本身（下次签名变化还会推）。
         """
@@ -367,7 +367,10 @@ class EchoBridge(object):
                 "no_off": no_off}
 
     # ---------------- 主流程 ----------------
-    def trigger(self, play=True):
+    def trigger(self, play=True, auto=False):
+        """复述一次。auto=True 时是自动触发：出声前做最后一刻命中判定
+        （推理期间用户又弹了/还按着 → 判定脱靶，取消回放）。手动触发不套
+        这道闸——人就在手边，按没按着他自己清楚。"""
         if self.busy:
             return {"ok": False, "error": "上一次复述还没结束"}
         if self.engine.state != "running":
@@ -428,29 +431,31 @@ class EchoBridge(object):
                     else:
                         new_events.append(e)           # cc 踏板原样
                 if new_events:
+                    # 命中判定（出声前最后一刻，auto 专属）：决策到出声之间
+                    # 隔着推理+lead 的飞行时间，这期间用户又弹了/还按着的话，
+                    # 就是"没击中敌人敌人却死了"——取消回放，游标不动，
+                    # 下一轮把这段连同新输入一起重新复述。
+                    if auto and (self.engine.user_notes_held()
+                                 or self.engine.echo_notes(
+                                     s1, int(self.engine._echo_samples))):
+                        self.error = "推理期间检测到新的按键，已取消本次复述"
+                        return {"ok": False, "cancelled": True,
+                                "error": self.error}
                     self._play(new_events, sr)
             self._echoed_to = s1
             self.count += 1
             self._last_fire = time.monotonic()
             self.error = ""
-            # 给页面 MIDI 时间线：这次实际要回弹的批 + 回弹起点的墙钟时刻。
-            # 页面按 play_t0 + t_sec 把预测画在渲染位置右侧，被实际发声确认后
-            # 由空心转实心（预测了没播的会一直空心，直接可见模型缺陷）。
-            # all_events = 整批（不受回放游标过滤）：页面把它加显示偏移完整
-            # 渲染到右侧窗（“模型这批到底输出了什么”），与 events（增量=实际
-            # 回弹部分）各司其职。
+            # 给页面 MIDI 时间线：回弹起点的墙钟时刻 + 整批预测。
+            # 页面把 all_events（整批，不受回放游标过滤）按 play_t0 + t_sec 加
+            # 显示偏移画到渲染位置右侧（"模型这批到底输出了什么"）；实际回弹
+            # 的音由按键日志（port 3）随流画出，不再拆增量单独推一遍。
             play_t0 = None
             if self._play_t0 is not None:
                 play_t0 = round(time.time() + (self._play_t0 - time.monotonic()), 3)
             self.last = {"ok": True, "t": round(time.time(), 2),
                          "seconds": sec, "n_events": len(events),
                          "play_t0": play_t0,
-                         "events": [{"status": e.get("status"),
-                                     "note": int(e["note"]),
-                                     "velocity": int(e.get("velocity", 100)),
-                                     "t_sec": round(float(e.get("t_sec", 0.0)), 4)}
-                                    for e in new_events
-                                    if e.get("status") in ("note_on", "note_off")],
                          "all_events": [{"status": e.get("status"),
                                         "note": int(e["note"]),
                                         "velocity": int(e.get("velocity", 100)),
@@ -466,7 +471,12 @@ class EchoBridge(object):
             # 即时推送：预测批要赶在 lead_ms 后的回弹播放之前画到时间线右侧
             # （等 _auto_loop 的 0.2s 签名比对就晚了）
             self._push_state()
-            return self.last
+            # send 语义：已广播给当前订阅者即丢弃自身副本，不再重放给后续
+            # 刷新/重连（否则 _auto_loop 的初值帧和 SSE 重连初值会把旧结果
+            # 又推一遍，页面看着像“还缓存着”）。
+            result = self.last
+            self.last = None
+            return result
         except Exception as e:      # noqa: BLE001
             self.error = "%s: %s" % (type(e).__name__, e)
             _perr("trigger 异常: " + self.error)
@@ -483,26 +493,41 @@ class EchoBridge(object):
         except Exception as e:      # noqa: BLE001
             _perr("panic all_notes_off 失败: %s: %s" % (type(e).__name__, e))
 
+    def soft_clean(self):
+        """断开/会话回收时的软清理（引擎的 soft_clean 管不到这里的状态）：
+
+        * 停掉正在回弹的线程（panic：代次失效，迟醒也不会再发声）；
+        * 清掉预测批缓存 last（下一个连上来的页面初值帧不带旧结果）；
+        * 清掉上一次的 error（旧页面的失败不该挂在状态卡上）。
+        配置（enabled/auto/cfg）保留：刷新后的新页面会按原配置继续。
+        """
+        self.panic()
+        self.last = None
+        self.error = ""
+        return {"ok": True}
+
     # ---------------- 自动模式 ----------------
     def _auto_should_fire(self, n0, sr, win):
         """auto 触发判定（抽成方法便于测试）：窗口里有「游标之后的新用户键」、
         且停手够 auto_gap 才触发。
 
-        注意只要 note_on：窗口里可能只有 note_off（上一窗按住的音在本窗
-        松开），那时没有"停手多久"可算，也没有新键要复述——早期实现对
-        这种窗口直接 max() 空序列抛异常（auto: max() arg is an empty
-        sequence），而且每 0.2s 刷一次错误。
+        停手的口径（与页面监听区的冻结判定一致）：
+          * 当前没有还按着的用户音——按住不放不算停手（音还在响）；
+          * 最后一个音符事件（起音**或止音**）距今 >= auto_gap——松手后还要
+            安静一小段才提交，而不是长按一松手立刻打过去。
         """
         user = self.engine.echo_notes(n0 - win, n0)
-        ons = [e for e in user if e.get("on")]
-        if not ons:
+        if not user:
             return False
-        last_on = max(int(e["sample"]) for e in ons)
-        idle = (win - last_on) / float(sr)
+        last_ev = max(int(e["sample"]) for e in user)
+        idle = (win - last_ev) / float(sr)
         if idle < float(self.cfg["auto_gap"]):
             return False
+        if self.engine.user_notes_held():
+            return False
         w0 = n0 - win
-        return any((w0 + int(e["sample"])) >= self._echoed_to for e in ons)
+        return any((w0 + int(e["sample"])) >= self._echoed_to
+                   for e in user if e.get("on"))
 
     def _auto_loop(self):
         sig = None
@@ -527,7 +552,7 @@ class EchoBridge(object):
                         sr = int(self.engine.sample_rate or 48000)
                         win = int(float(self.cfg["seconds"]) * sr)
                         if self._auto_should_fire(n0, sr, win):
-                            self.trigger(play=True)
+                            self.trigger(play=True, auto=True)
             except Exception as e:      # noqa: BLE001
                 self.error = "auto: %s: %s" % (type(e).__name__, e)
                 _perr("auto 循环异常: " + self.error)

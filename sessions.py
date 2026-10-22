@@ -71,6 +71,13 @@ class SessionStore:
         self._pending = {}      # sid -> Timer：收到“页面卸载”信标、等新页面认领的会话
         self._sweeper = None
         self._stop = threading.Event()
+        # 会话真正回收后的钩子（server.py 注入）：复述等引擎之外的全局资源
+        # 的软清理（停回弹、清预测缓存）在 这里做，本模块不 import echo_bridge
+        self.on_closed = None    # callable(reason: str) -> None
+        # beacon 关闭被新页面认领撤销时的钩子：旧页面已死、新页面从零接管，
+        # 旧页面遗留的复述回弹/预测缓存一并清掉（引擎侧挂音由本模块直接
+        # engine.soft_clean() 处理）
+        self.on_reclaimed = None   # callable() -> None
 
     # ---------------- 会话生命周期 ----------------
     def get_or_create(self, sid=None):
@@ -126,18 +133,35 @@ class SessionStore:
         return q
 
     # ---------------- beacon 关闭的挂起 / 认领 ----------------
-    def _claim_locked(self, sid):
-        """新页面复用了这个会话：撤销 pagehide 信标挂起的关闭。调用方持锁。"""
+    def _claim_locked(self, sid, from_beacon=False):
+        """新页面复用了这个会话：撤销 pagehide 信标挂起的关闭。调用方持锁。
+
+        from_beacon=True 是 beacon 去重（同一次卸载重复发信标），不算认领。
+        真认领（新页面第一个请求/挂流）= 旧页面已死、新页面从零接管：旧页面
+        遗留的挂音此时没人会再发 off，这里直接软清理（引擎补 off 记账 + 钩子
+        清复述），否则卷轴上留下无结尾的音、复述还在自顾自弹。
+        """
         t = self._pending.pop(sid, None)
         if t is not None:
             t.cancel()
+            if not from_beacon:
+                try:
+                    self.engine.soft_clean()
+                    if self.on_reclaimed is not None:
+                        self.on_reclaimed()
+                    print("[%s] [session] sid=%s.. 认领撤销：已软清理（挂音补 off"
+                          " + 复述停回弹/清缓存）"
+                          % (time.strftime("%H:%M:%S"), sid[:8]), flush=True)
+                except Exception as e:  # noqa: BLE001
+                    print("[session] 认领时软清理失败: %s: %s"
+                          % (type(e).__name__, e), flush=True)
             print("[%s] [session] sid=%s.. beacon 关闭被认领撤销（页面复用）"
                   % (time.strftime("%H:%M:%S"), sid[:8]), flush=True)
         return t is not None
 
     def _defer_close_locked(self, sid):
         """把 beacon 关闭挂起 close_grace 秒（刷新页面在这期间会认领回去）。"""
-        self._claim_locked(sid)      # 同一次卸载重复发信标：只留一个计时器
+        self._claim_locked(sid, from_beacon=True)   # 同一次卸载重复发信标：只留一个计时器
         t = threading.Timer(self.close_grace, self._close_pending, args=(sid,))
         t.daemon = True
         self._pending[sid] = t
@@ -299,12 +323,22 @@ class SessionStore:
                 pass
             self.engine.unsubscribe(q)
 
-        # 2) 补发 note_off，避免会话中断时留残音
-        for ch, note in notes:
+        # 2) 软清理。顺序：先停复述回弹（echo 可能正在自顾自弹，不停住的话
+        #    它会在引擎清理之后又按下新音），再统一停所有挂着的声音
+        #    （WebUI、MIDI 设备、复述回弹一视同仁），并按各音自己的 port 补
+        #    off 记账——off 随电平帧/近史帧到达页面，卷轴上不会留下无结尾的音。
+        #    session.notes 只覆盖 WebUI 的音，统一走引擎口径才不会漏
+        #    （旧实现逐个 note_off 且固定按 WebUI 记账）。
+        if self.on_closed is not None:
             try:
-                self.engine.note_off(note, ch)
-            except Exception:  # noqa: BLE001
-                pass
+                self.on_closed(reason)
+            except Exception as e:  # noqa: BLE001
+                print("[session] on_closed 钩子失败: %s: %s"
+                      % (type(e).__name__, e), flush=True)
+        try:
+            self.engine.soft_clean()
+        except Exception as e:      # noqa: BLE001
+            released["soft_clean_error"] = str(e)
 
         # 2.5) 本会话持有的 MIDI 输入设备：随会话释放
         #      （即使还有别的会话存活，也必须关 —— MIDI 绑定在会话+槽位上；
