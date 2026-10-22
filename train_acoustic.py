@@ -389,6 +389,7 @@ def main():
     out_dir = os.path.join(HERE, args.out, args.tag)
     os.makedirs(out_dir, exist_ok=True)
     log_path = trainlog.setup(out_dir)
+    trainlog.lock_run(out_dir, "train_acoustic --tag %s" % args.tag)
     print("=" * 70, flush=True)
     print("run=%s  日志=%s" % (args.tag, log_path), flush=True)
     print("args: %s" % vars(args), flush=True)

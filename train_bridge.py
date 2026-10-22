@@ -44,6 +44,12 @@ from model import build_model                   # noqa: E402
 from stageA_loss import _wmean, compute_loss    # noqa: E402
 from train_acoustic import AcousticProxy, masked_db_loss    # noqa: E402
 
+# 音频输入维度：mel(128) + cqt(128) + flux(128)。flux 是 log-CQT 的半波
+# 整流差分（起音瞬态）：连击/起音在 note 通道不可见（持续中无上升沿、
+# onset 头学不出），瞬态是唯一能定位 attack 的信号。训练/推理两侧都从
+# 原始 cqt 现算，口径天然一致，不用改 pack 格式
+AUDIO_DIM = 384
+
 
 def sample_masks(B, T, device, rate, seed=None):
     if seed is None:
@@ -162,8 +168,14 @@ class BridgeDataset(torch.utils.data.Dataset):
             velocity, pedal = f["velocity"], f["pedal"]
             mel, cqt = f["mel_in"], f["cqt_in"]
         st = self.stats
+        cqt_raw = cqt.astype(np.float32)      # 归一化前的原始 log-CQT
         mel = _norm(mel.astype(np.float32), st["mel_in_mean"], st["mel_in_std"])
-        cqt = _norm(cqt.astype(np.float32), st["cqt_in_mean"], st["cqt_in_std"])
+        cqt = _norm(cqt_raw, st["cqt_in_mean"], st["cqt_in_std"])
+        # 起音瞬态特征（flux）：log-CQT 的半波整流差分 /20dB。连击/起音在
+        # note 通道不可见（持续中没有上升沿、onset 头又学不出），瞬态是
+        # 唯一能定位 attack 的信号——包括同键连击的再起音
+        flux = np.maximum(np.diff(cqt_raw, axis=0, prepend=cqt_raw[:1]),
+                          0.0) / 20.0
         # dur 目标：每个起音格子上标「这个音持续多少帧」。note_off 时刻
         # = onset + dur，绕开下降沿 0.02% 正样本率的 BCE 陷阱
         dur = np.zeros_like(note, dtype=np.float32)
@@ -176,7 +188,8 @@ class BridgeDataset(torch.utils.data.Dataset):
                 "note": note, "onset": onset, "dur": dur,
                 "vel": velocity.astype(np.float32),
                 "pedal": pedal.astype(np.float32),
-                "audio": np.concatenate([mel, cqt], axis=1).astype(np.float16)}
+                "audio": np.concatenate([mel, cqt, flux],
+                                        axis=1).astype(np.float16)}
 
     def __getitem__(self, j):
         i, s, w = self.idx[j]
@@ -401,6 +414,7 @@ def main():
         import shutil
         shutil.copyfile(_src_stats, os.path.join(out_dir, "dataset_stats.json"))
     log_path = trainlog.setup(out_dir)
+    trainlog.lock_run(out_dir, "train_bridge --tag %s" % args.tag)
     print("=" * 70, flush=True)
     print("run=%s  日志=%s" % (args.tag, log_path), flush=True)
     print("args: %s" % vars(args), flush=True)
@@ -448,7 +462,7 @@ def main():
         print("样本不足", flush=True)
         return 1
 
-    model = build_model(args.preset, dropout=0.1, audio_dim=256,
+    model = build_model(args.preset, dropout=0.1, audio_dim=AUDIO_DIM,
                         audio_dropout=args.audio_dropout).to(device)
     print("主模型 params=%.2fM" % (model.num_params() / 1e6), flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
@@ -638,7 +652,7 @@ def main():
                "val_l_ac": vsum["ac"], "val_f1": vf1, "val_off_f1": of1,
                "val_ev_f1": ef1, "sens": sens}
         history.append(rec)
-        mcfg = {"dropout": 0.1, "audio_dim": 256,
+        mcfg = {"dropout": 0.1, "audio_dim": AUDIO_DIM,
                 "audio_dropout": args.audio_dropout}
         ck = {"model": model.state_dict(), "args": vars(args), "proxy": pck,
               "preset": args.preset, "model_cfg": mcfg,

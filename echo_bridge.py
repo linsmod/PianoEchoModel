@@ -383,9 +383,11 @@ class EchoBridge(object):
     def trigger(self, play=True, auto=False, request_id=None):
         """复述一次。request_id 供前端关联异步结果帧（推理中/完成/出错都带它）。
 
-        auto=True 时是自动触发：出声前做最后一刻命中判定（推理期间用户又
-        弹了/还按着 → 判定脱靶，取消回放）。手动触发不套这道闸——人就在
-        手边，按没按着他自己清楚。"""
+        auto 参数保留（调用方与状态帧口径），但**不再做命中判定取消回放**：
+        以前「推理期间用户又弹了就整批枪毙」，是因为没有混音台、两路声音搅
+        在一起没法分开控制。现在混音台（每槽音量/静音 + 复述取音口径）能管
+        这个，用户想各取所需自己调——回弹照常播，重叠也播。
+        """
         if self.busy:
             return {"ok": False, "error": "上一次复述还没结束"}
         if self.engine.state != "running":
@@ -455,19 +457,6 @@ class EchoBridge(object):
                     else:
                         new_events.append(e)           # cc 踏板原样
                 if new_events:
-                    # 命中判定（出声前最后一刻，auto 专属）：决策到出声之间
-                    # 隔着推理+lead 的飞行时间，这期间用户又弹了/还按着的话，
-                    # 就是"没击中敌人敌人却死了"——取消回放，游标不动，
-                    # 下一轮把这段连同新输入一起重新复述。
-                    if auto and (self.engine.user_notes_held()
-                                 or self.engine.echo_notes(
-                                     s1, int(self.engine._echo_samples))):
-                        # 不写 self.error（sticky）：脱靶是正常竞态不是故障，
-                        # 卡片不该停在"出错"；打服务端控制台留痕即可
-                        _perr("命中判定脱靶：推理期间检测到新的按键，"
-                              "已取消本次复述")
-                        return {"ok": False, "cancelled": True,
-                                "error": "推理期间检测到新的按键，已取消复述"}
                     self._play(new_events, sr)
             self._echoed_to = s1
             self.count += 1

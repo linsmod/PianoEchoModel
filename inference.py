@@ -362,10 +362,26 @@ class PianoInference(object):
     def _features(self, pcm, sr):
         from audio_feats import audio_features
         mel, cqt = audio_features(pcm, sr, hop_ms=self.hop_ms)
+        cqt_raw = cqt.astype(np.float32)      # 归一化前的原始 log-CQT
+        # 按当前模型的 audio_proj 输入维度决定拼不拼 flux：旧 ckpt(256) 只喂
+        # mel+cqt，新 ckpt(384) 追加 flux。混用旧模型时不会再维度炸
+        ap = getattr(self.model, "audio_proj", None)
+        want = int(ap.in_features) if ap is not None else 256
         st = self._stats
         mel = (mel - st["mel_mean"]) / (st["mel_std"] + 1e-6)
         cqt = (cqt - st["cqt_mean"]) / (st["cqt_std"] + 1e-6)
-        feats = np.concatenate([mel, cqt], axis=1).astype(np.float32)
+        parts = [mel, cqt]
+        if want > 256:
+            # flux（起音瞬态）：与训练侧 BridgeDataset 同口径——原始 log-CQT
+            # 的半波整流差分 /20dB。两侧都从原始 cqt 现算，不依赖 pack 格式
+            flux = np.maximum(np.diff(cqt_raw, axis=0, prepend=cqt_raw[:1]),
+                              0.0) / 20.0
+            parts.append(flux[:, :want - 256])
+        feats = np.concatenate(parts, axis=1).astype(np.float32)
+        if feats.shape[1] != want:
+            raise RuntimeError(
+                "音频特征维度 %d 与模型期望 %d 不符（hop/特征口径不一致？）"
+                % (feats.shape[1], want))
         return self._torch.from_numpy(feats)[None].to(self.device)
 
     def infer(self, pcm, sr=48000, rounds=None, init=None, thr=None,
@@ -412,7 +428,7 @@ class PianoInference(object):
                     pedal[0].cpu().numpy(), hop_ms=self.hop_ms, smooth=3,
                     min_on=int(self.min_on if min_on is None else min_on),
                     min_off=int(self.min_off if min_off is None else min_off),
-                    dur=dur[0].cpu().numpy())
+                    dur=dur[0].cpu().numpy() if dur is not None else None)
         out = []
         for e in evs:
             st = e["status"]

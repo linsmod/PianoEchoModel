@@ -9,7 +9,12 @@ trainlog.py -- 把 stdout/stderr 同时写进 run 目录（runs/xxx/<tag>/train.
 
 日志每行带相对时间前缀（[ 12.3s]），中断后重跑同一个 tag 会**追加**，
 不会覆盖上一次的记录。
+
+单实例锁：trainlog.setup 后调 lock_run(out_dir)，在 run 目录写 .run.pid。
+已有活进程占用就拒绝启动——防止两个训练进程抢同一个目录（踩过：取消的
+工具调用没杀掉 python，二次启动把 best/last.pt 和 train.log 写花）。
 """
+import atexit
 import os
 import sys
 import time
@@ -59,6 +64,53 @@ def setup(out_dir, name="train.log", echo=True):
     tee = _Tee(path, stream)
     sys.stdout = tee
     sys.stderr = tee
+    return path
+
+
+def _pid_alive(pid):
+    """Windows/Linux 通用：信号 0 探活。"""
+    if not pid or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    except Exception:      # noqa: BLE001
+        return True
+    return True
+
+
+def _unlink_if_mine(path):
+    try:
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                if int(f.read().strip() or 0) == os.getpid():
+                    os.remove(path)
+    except Exception:      # noqa: BLE001
+        pass
+
+
+def lock_run(out_dir, name="train"):
+    """单实例锁：<out_dir>/.run.pid。已有活进程在跑就 SystemExit 拒载，
+    过期 pid（进程已死）自动清理后接管。atexit 自动解锁。"""
+    path = os.path.join(out_dir, ".run.pid")
+    if os.path.exists(path):
+        old = 0
+        try:
+            with open(path, encoding="utf-8") as f:
+                old = int(f.read().strip() or 0)
+        except Exception:      # noqa: BLE001
+            old = 0
+        if _pid_alive(old):
+            raise SystemExit(
+                "run 目录 %s 正被进程 %d 占用（%s 已在跑）。\n"
+                "如确认那进程已死/僵住，删掉 %s 再启动。"
+                % (out_dir, old, name, path))
+        print("锁：清理过期 pid 文件 %s（pid %d 已不在）" % (path, old),
+              flush=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+    atexit.register(_unlink_if_mine, path)
     return path
 
 

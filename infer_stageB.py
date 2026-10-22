@@ -54,10 +54,11 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
         B, T = audio.shape[:2]
     N, P = model.n_notes, model.n_pedal
     nv = model.n_vel
+    has_dur = hasattr(model, "dur_head")     # 旧 ckpt 没有 dur 头：dur 走 None
 
     note = torch.zeros(B, T, N, device=device)
     onset = torch.zeros(B, T, N, device=device)
-    dur = torch.zeros(B, T, N, device=device)
+    dur = torch.zeros(B, T, N, device=device) if has_dur else None
     vel = torch.zeros(B, T, N, device=device)
     pedal = torch.zeros(B, T, P, device=device)
     m_note = torch.ones(B, T, N, dtype=torch.bool, device=device)
@@ -96,7 +97,8 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
 
         note.view(-1)[idx] = (p_note.view(-1)[idx] > thr_note).to(note.dtype)
         onset.view(-1)[idx] = (p_on.view(-1)[idx] > thr_onset).to(onset.dtype)
-        dur.view(-1)[idx] = logits["dur"].view(-1)[idx]
+        if has_dur:
+            dur.view(-1)[idx] = logits["dur"].view(-1)[idx]
         vel_bucket = logits["velocity"].reshape(-1, nv)[idx].argmax(-1)
         vel.view(-1)[idx] = vel_bucket.to(vel.dtype)
         m_note.view(-1)[idx] = False
@@ -133,7 +135,7 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
                masks={"note": none_note, "onset": none_note,
                       "vel": none_note, "pedal": none_ped}, audio=audio)
     vel = lg["velocity"].argmax(-1).to(vel.dtype)
-    if "dur" in lg:
+    if has_dur and "dur" in lg:
         dur = lg["dur"]
     return note, onset, dur, vel, pedal
 
@@ -312,7 +314,8 @@ def run(model, loader, device, rounds, use_audio=True, thr_note=0.5,
                 t0 = t1
             note = torch.cat([p[0] for p in parts], dim=1)
             onset = torch.cat([p[1] for p in parts], dim=1)
-            dur = torch.cat([p[2] for p in parts], dim=1)
+            dur = (torch.cat([p[2] for p in parts], dim=1)
+                   if parts[0][2] is not None else None)
             vel = torch.cat([p[3] for p in parts], dim=1)
             pedal = torch.cat([p[4] for p in parts], dim=1)
 
@@ -346,7 +349,7 @@ def run(model, loader, device, rounds, use_audio=True, thr_note=0.5,
                                        vel[0].cpu().numpy(),
                                        pedal[0].cpu().numpy(), hop_ms=hop_ms,
                                        smooth=0, min_on=1, min_off=1,
-                                       dur=dur[0].cpu().numpy())
+                                       dur=dur[0].cpu().numpy() if dur is not None else None)
                 name = "item_%03d" % n
                 write_midi(evs, os.path.join(save_midi, name + ".mid"),
                            end_sec=real * hop_ms / 1000.0)

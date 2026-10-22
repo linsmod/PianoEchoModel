@@ -206,7 +206,8 @@ def main():
                                    args.window_sec))
     out_dir = os.path.join(HERE, args.ckpt_dir, tag)
     os.makedirs(out_dir, exist_ok=True)
-    log_path = trainlog.setup(out_dir)          # 之后所有 print 同时进 train.log
+    log_path = trainlog.setup(out_dir)
+    trainlog.lock_run(out_dir, "train_stageA --tag %s" % args.tag)          # 之后所有 print 同时进 train.log
     print("=" * 70, flush=True)
     print("run=%s  ckpt_dir=%s" % (tag, out_dir), flush=True)
     print("日志（追加）: %s" % log_path, flush=True)

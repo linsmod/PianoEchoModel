@@ -177,9 +177,9 @@ def test_trigger_plays(monkeypatch_ret=None):
           % (r["n_events"], eng.played), flush=True)
 
 
-def test_auto_cancelled_when_user_acting():
-    """命中判定：auto 触发在出声前再校验——推理"期间"用户还按着音，
-    取消回放（游标不动，下一轮连新输入一起复述）。手动触发不受影响。"""
+def test_overlap_plays_even_when_user_acting():
+    """重叠也播：auto 触发不再做命中判定——推理期间用户还按着音也照常回放。
+    （2026-10 起混音台可管两路音量/取音，不再靠整批枪毙避免声音纠缠。）"""
     sr = 48000
     pcm = np.zeros(int(5 * sr), dtype=np.float32)
     pcm[int(0.2 * sr):int(0.6 * sr)] = 0.2
@@ -189,16 +189,13 @@ def test_auto_cancelled_when_user_acting():
                                 PORT_WEB) for e in user])
     br = EchoBridge(eng)
     br.infer = FakeInfer()
-    eng.held = True                       # 出声前再校验时还按着：脱靶
+    eng.held = True                       # 出声前还按着：以前脱靶取消，现在照播
     r = br.trigger(play=True, auto=True)
-    assert not r["ok"] and r.get("cancelled"), r
-    assert not eng.played, eng.played
-    eng.held = False                      # 松手：下一次正常复述
-    r2 = br.trigger(play=True)
-    assert r2["ok"], r2
+    assert r["ok"], r
+    assert not r.get("cancelled"), r
     time.sleep(0.9)
     assert len([p for p in eng.played if p[0] == "on"]) == 1, eng.played
-    print("test_auto_cancelled_when_user_acting OK", flush=True)
+    print("test_overlap_plays_even_when_user_acting OK", flush=True)
 
 
 def test_silence_rejected():
@@ -433,7 +430,7 @@ if __name__ == "__main__":
     test_auto_only_note_off_no_crash()
     test_auto_fires_on_new_note_after_cursor()
     test_auto_blocked_while_holding()
-    test_auto_cancelled_when_user_acting()
+    test_overlap_plays_even_when_user_acting()
     test_play_held_force_release()
     test_trigger_off_passthrough_for_held()
     test_midi_notes_logged_for_echo()
