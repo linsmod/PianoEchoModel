@@ -293,7 +293,7 @@
          data-hint="第二路 MIDI 输入：点击重新扫描设备">
       <div class="k"><i class="dot"></i>MIDI 输入 2</div><div class="v" id="i-midi2">-</div></div>
     <div class="cell" id="c-echo" data-state="idle" data-act="echo"
-         data-hint="模型生命周期：点击加载/卸载复述模型；自动复述的开关在下方「停手判定」一排">
+         data-hint="模型生命周期：未加载点击加载，已加载点击切换模型（前端不提供卸载）；自动复述的开关在下方「停手判定」一排">
       <div class="k"><i class="dot"></i>LLM 模型</div>
       <div class="v" id="i-echo">未加载</div>
       <div class="v sub" id="i-echo-sub">点击加载</div></div>
@@ -337,7 +337,6 @@
     <button class="mini" id="echo-auto" title="开/关自动复述：停手判定满足时自动把这段交给模型复述">自动复述</button>
     <button class="mini" id="echo-go" title="立刻把最近这段送去复述（不用等停手）">复述一次</button>
     <button class="mini" id="echo-stop" title="停掉模型正在弹的音">停</button>
-    <button class="mini" id="echo-models" title="按路径选一个已有模型（按训练时间排序）">模型…</button>
     <span id="echo-status" title="自动复述状态与最近一次结果"></span>
   </div>
   <div class="roll-wrap" id="roll-wrap"
@@ -1477,11 +1476,11 @@ async function runCardAction(act) {
     await refreshMidiList();
     if ($(MIDI_SLOTS[slot].sel).value !== '') await doMidiOpen(slot, true);  // 服务端幂等
   } else if (act === 'echo') {
-    // 复述卡只管模型生命周期：未加载→后台加载；已加载/加载中→卸载
-    // （自动复述的开关在工具栏 #echo-auto，与停手判定同排）
+    // 复述卡只管模型：未加载→后台加载；已加载→打开切换（前端不提供卸载，
+    // 卸载只在换模型时由服务端完成）。自动复述的开关在工具栏 #echo-auto
     const st = echoState || {};
     if (st.service_ok || (st.service || {}).starting) {
-      await post('/api/echo/model', { action: 'unload' });
+      mvOpen();
     } else {
       await post('/api/echo/model', { action: 'load', warmup: true });
     }
@@ -2177,7 +2176,7 @@ function paintModelCard(st) {
     echoLogErr('模型服务', svc.error || '模型未加载');
     return;
   }
-  refreshCard('echo', 'ok', '模型已就绪 · 点击卸载');
+  refreshCard('echo', 'ok', '模型已就绪 · 点击切换模型');
   $('i-echo').textContent = '就绪 · ' + (m.device || 'cuda') +
     (m.load_sec != null ? ' · ' + echoNum(m.load_sec, 1) + 's' : '');
   const w = m.watch || {};
@@ -2402,11 +2401,11 @@ async function mvPick(path) {
   $('mv-msg').textContent = '超时（模型可能还在加载）';
 }
 
-$('echo-models').onclick = () => {
+function mvOpen() {
   MV.tab = 'ok';                 // 每次打开默认只看可用的
   $('models-ov').classList.add('show');
   mvLoad(false);
-};
+}
 $('mv-close').onclick = () => $('models-ov').classList.remove('show');
 $('mv-refresh').onclick = () => mvLoad(true);
 $('mv-q').oninput = () => mvRender();
