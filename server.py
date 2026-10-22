@@ -45,11 +45,72 @@ from model_index import list_models
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
+RECORDINGS_DIR = os.path.join(BASE_DIR, "recordings")
 
 COOKIE_NAME = "asio_sid"
 # 会话保持时长：页面关掉/断网后 TTL 内重连复用同一会话，超时才回收全部资源
 # （临时调成 10s 便于观察回收；要恢复改回 60，或用环境变量 ASIO_SESSION_TTL 覆盖）
 SESSION_TTL = float(os.environ.get("ASIO_SESSION_TTL", "10"))
+
+# ---------------- MIDI 时间线落盘（传输停止时一句一档） ----------------
+# 通道区分归属（与页面图例同色）：0=本页弹奏 1=MIDI 键盘 2=模型复述。
+# format 0 单轨、PPQ 480、120BPM（1s = 960 tick），时间相对本句第一个音。
+_ROLL_CH = {"local": 0, "midi": 1, "echo": 2}
+_ROLL_PPQ = 480
+
+
+def _vlq(n):
+    """MIDI delta-time 可变长度编码。"""
+    n = max(0, int(n))
+    b = [n & 0x7F]
+    n >>= 7
+    while n:
+        b.append((n & 0x7F) | 0x80)
+        n >>= 7
+    return bytes(reversed(b))
+
+
+def _roll_meta_event(kind, payload):
+    # delta 0 + FF <kind> <len> <payload>：meta 事件前同样必须有时值
+    return b"\x00" + bytes([0xFF, kind]) + _vlq(len(payload)) + payload
+
+
+def write_roll_mid(notes, path, meta=""):
+    """把一次传输（一句）的音符写成 Standard MIDI File。
+
+    notes: [{note, t0(ms), t1(ms), velocity, src}]，src ∈ local/midi/echo；
+    t1 为空的音跳过（页面停止时会先把挂音收尾再送上来）。
+    """
+    evs = []
+    notes = [n for n in notes if n.get("t1") is not None]
+    if notes:
+        base = min(float(n["t0"]) for n in notes)
+        for n in notes:
+            ch = _ROLL_CH.get(n.get("src") or "local", 0)
+            note = max(0, min(127, int(n.get("note", 60))))
+            vel = max(1, min(127, int(n.get("velocity") or 100)))
+            on = max(0, int(round((float(n["t0"]) - base) * 0.96)))
+            off = max(on + 1, int(round((float(n["t1"]) - base) * 0.96)))
+            evs.append((on, 1, note, vel, ch))
+            evs.append((off, 0, note, 0, ch))
+    evs.sort(key=lambda e: (e[0], e[1]))      # 同一 tick 先 off 后 on
+    data = bytearray()
+    data += b"\x00\xff\x51\x03\x07\xa1\x20"   # tempo 120BPM（500000us/四分音符）
+    if meta:
+        data += _roll_meta_event(0x01, str(meta).encode("utf-8"))   # text
+    data += _roll_meta_event(0x03, "roll".encode("utf-8"))          # track name
+    last = 0
+    for tick, kind, note, vel, ch in evs:
+        data += _vlq(tick - last)
+        last = tick
+        data += bytes([(0x90 if kind else 0x80) | ch, note, vel])
+    data += b"\x00\xff\x2f\x00"               # end of track
+    hdr = b"MThd" + (6).to_bytes(4, "big") + (0).to_bytes(2, "big") \
+        + (1).to_bytes(2, "big") + _ROLL_PPQ.to_bytes(2, "big")
+    with open(path, "wb") as f:
+        f.write(hdr)
+        f.write(b"MTrk" + len(data).to_bytes(4, "big") + bytes(data))
+    return path
 
 engine = AsioEngine()
 engine.start()
@@ -178,7 +239,20 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/record/state":
             self._json(engine.recorder_state())
         elif path == "/api/echo/state":
-            self._json({"ok": True, "state": echo.state()})
+            # since_t：页面轮询带上已见过的 last.t，避免每次重传预测批 events
+            try:
+                since_t = float(self.path.split("since_t=", 1)[1].split("&", 1)[0])
+            except (IndexError, ValueError):
+                since_t = None
+            self._json({"ok": True, "state": echo.state(since_t=since_t)})
+        elif path == "/api/notes/log":
+            # MIDI 时间线用：按键日志增量（墙钟 + 力度 + 来源），游标续传
+            try:
+                since = int(float(self.path.split("since=", 1)[1].split("&", 1)[0]))
+            except (IndexError, ValueError):
+                since = 0
+            events, mx = engine.note_log_events(since)
+            self._json({"ok": True, "events": events, "max_sp": mx})
         elif path == "/api/models":
             # 选模型用：runs/**/*.pt + 训练信息（epoch/val/参数量），按时间倒序
             refresh = "refresh=1" in self.path
@@ -311,6 +385,27 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/echo/panic":
             echo.panic()
             self._json({"ok": True})
+        elif path == "/api/roll/save":
+            # MIDI 时间线：一次传输（一句）停止时落盘（通道区分归属，见 write_roll_mid）
+            notes = body.get("notes")
+            if not isinstance(notes, list) or not notes:
+                self._json({"ok": False, "error": "没有音符"}, 400)
+                return
+            os.makedirs(RECORDINGS_DIR, exist_ok=True)
+            out = os.path.join(RECORDINGS_DIR,
+                               "roll_%s.mid" % time.strftime("%Y%m%d_%H%M%S"))
+            n = 1
+            while os.path.exists(out):      # 同一秒内存两句：加序号别覆盖
+                out = os.path.join(RECORDINGS_DIR, "roll_%s_%d.mid"
+                                   % (time.strftime("%Y%m%d_%H%M%S"), n))
+                n += 1
+            try:
+                write_roll_mid(notes, out, meta=body.get("meta") or "")
+            except Exception as e:      # noqa: BLE001
+                self._json({"ok": False,
+                            "error": "%s: %s" % (type(e).__name__, e)})
+                return
+            self._json({"ok": True, "path": out, "n": len(notes)})
         elif path == "/api/record/start":
             # 监听输入 RMS 超阈值自动录制训练数据（见 recorder.SessionRecorder）
             self._json(engine.rec_start(

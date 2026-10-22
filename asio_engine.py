@@ -853,7 +853,11 @@ class AsioEngine(object):
         self._echo_ring = np.zeros(self._echo_cap, dtype=np.float32)
         self._echo_pos = 0            # 环形写指针
         self._echo_samples = 0        # 累计写入样本数（时间基准）
-        self._note_log = deque(maxlen=4096)   # (sample_pos, note, on, velocity)
+        # 样本号 -> 墙钟的锚点：每次 start 用当前累计样本重新对齐（stop 期间
+        # 计数不动、映射冻结；重启后按新锚点续上）。None = 还没启动过。
+        self._echo_t0 = None
+        self._echo_sr = None
+        self._note_log = deque(maxlen=4096)   # (sample_pos, note, on, velocity, src)
         # 复述播放期间置 True：回写音频写静音（时间基照常推进），防止模型把
         # 自己上轮回弹的声音当输入再转写，auto 模式下形成回声反馈
         self._echo_mute = False
@@ -1329,6 +1333,28 @@ class AsioEngine(object):
                         "on": bool(on), "velocity": int(vel)})
         out.sort(key=lambda e: e["sample"])
         return out
+
+    def note_log_events(self, since_sample=0, seconds=10.0):
+        """按键日志增量（页面的 MIDI 时间线用）：样本位 > since_sample 且落在
+        最近 seconds 秒内的事件，换算成墙钟时间 + 力度 + 来源。
+
+        返回 (events, max_sample)：max_sample 是本批游标上限，页面下次带它
+        来就不会重复收到。src: "user" = 页面/MIDI 输入，"echo" = 复述播放。
+        没启动过（_echo_t0 未锚定）返回空。
+        """
+        sr = float(self._echo_sr or self.sample_rate or 48000)
+        t0 = self._echo_t0
+        hi = int(self._echo_samples)
+        if t0 is None:
+            return [], hi
+        lo = max(int(since_sample), int((time.time() - float(seconds) - t0) * sr))
+        out = []
+        for sp, note, on, vel, src in list(self._note_log):
+            if sp <= lo or sp > hi:
+                continue
+            out.append({"t": round(t0 + sp / sr, 4), "note": int(note),
+                        "on": bool(on), "velocity": int(vel), "src": src})
+        return out, hi
 
     def all_notes_off(self, channel=0):
         with self._vst_lock:
@@ -1867,6 +1893,12 @@ class AsioEngine(object):
                 self._ui_call(lambda: v.start(self.sample_rate, self.buffer_size))
             except Exception as e:  # noqa: BLE001
                 self.vst_info["error"] = "VST 启动失败: %s" % e
+
+        # 按键日志的时间基：_echo_samples 跨启停累计，每次 start 用当前计数
+        # 重新锚定墙钟时刻（之后每个回调块 +n，t = _echo_t0 + sp / _echo_sr）。
+        # 必须赶在 driver.start() 之前：回调一启动就开始记样本。
+        self._echo_sr = float(self.sample_rate or 48000)
+        self._echo_t0 = time.time() - (int(self._echo_samples) / self._echo_sr)
 
         try:
             err = self.driver.start()

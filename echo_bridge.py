@@ -59,6 +59,7 @@ class EchoBridge(object):
         self._echoed_to = 0        # 已复述到的绝对采样点（游标，防重复播放）
         self._play_thread = None   # 当前播放线程（互斥用）
         self._play_gen = 0         # 播放代次：旧线程即使迟醒也不会再发声
+        self._play_t0 = None       # 最近一批回弹的起点（单调钟；页面换算预测位置用）
         self._echo_held = {}       # 回声正按着的音 -> 起音时刻（跨窗放行 off 用）
         self._last_fire = 0.0
         self._last_use = 0.0
@@ -107,8 +108,13 @@ class EchoBridge(object):
             self._thread.start()
         return self.state()
 
-    def state(self):
+    def state(self, since_t=None):
         m = self.model_status()
+        last = self.last
+        if since_t is not None and last is not None \
+                and float(last.get("t") or 0.0) <= float(since_t):
+            # 页面已经见过这一次结果：events（预测批）不必反复重传
+            last = {k: v for k, v in last.items() if k != "events"}
         return {"enabled": self.enabled, "auto": self.auto, "busy": self.busy,
                 "count": self.count, "error": self.error,
                 "service_ok": bool(m.get("ready")),
@@ -122,7 +128,7 @@ class EchoBridge(object):
                 "cfg": {k: self.cfg[k] for k in
                         ("seconds", "rounds", "init", "lead_ms", "tol_ms",
                          "max_notes")},
-                "last": self.last}
+                "last": last}
 
     # ---------------- 播放 ----------------
     def _stop_play(self):
@@ -157,6 +163,7 @@ class EchoBridge(object):
                       if e.get("status") != "note_on" or id(e) in keep]
         lead = float(self.cfg["lead_ms"]) / 1000.0
         t0 = time.monotonic() + lead
+        self._play_t0 = t0          # 供 trigger() 换算成墙钟（页面 MIDI 时间线的预测基准）
         hold_max = float(self.cfg["seconds"])   # 一个复述窗内没有 off 就强释
         # 起音就登记（同步，不等播放线程）：游标过滤要据此放行"跨窗迟来的 off"
         for e in events:
@@ -368,6 +375,7 @@ class EchoBridge(object):
             s1 = s0 + int(pcm.size)
             user = self.engine.echo_notes(s0, s1, src="user")
             gap = self._gap(events, user, sr)   # gap 仍按整窗算，评估口径不变
+            new_events = []
             if play and events:
                 # 游标：只播「已复述到的位置」之后的新起音。没有它时每次触发
                 # 都把整个窗口重弹，auto 模式下历史音被反复播（"按三遍"）。
@@ -396,8 +404,21 @@ class EchoBridge(object):
             self.count += 1
             self._last_fire = time.monotonic()
             self.error = ""
+            # 给页面 MIDI 时间线：这次实际要回弹的批 + 回弹起点的墙钟时刻。
+            # 页面按 play_t0 + t_sec 把预测画在渲染位置右侧，被实际发声确认后
+            # 由空心转实心（预测了没播的会一直空心，直接可见模型缺陷）。
+            play_t0 = None
+            if self._play_t0 is not None:
+                play_t0 = round(time.time() + (self._play_t0 - time.monotonic()), 3)
             self.last = {"ok": True, "t": round(time.time(), 2),
                          "seconds": sec, "n_events": len(events),
+                         "play_t0": play_t0,
+                         "events": [{"status": e.get("status"),
+                                     "note": int(e["note"]),
+                                     "velocity": int(e.get("velocity", 100)),
+                                     "t_sec": round(float(e.get("t_sec", 0.0)), 4)}
+                                    for e in new_events
+                                    if e.get("status") in ("note_on", "note_off")],
                          "infer_ms": js.get("latency_ms"),
                          "roundtrip_ms": round(
                              (time.monotonic() - t_start) * 1000.0, 1),

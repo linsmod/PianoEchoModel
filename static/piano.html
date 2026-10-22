@@ -91,6 +91,32 @@
   #keyboard.dense .wkey .nn, #keyboard.dense .bkey .nn { display: none; }
   #keyboard.dense .wkey .kk { font-size: 10px; }
 
+  /* ---- MIDI 时间线（键盘上方）：渲染位置居中，右侧为模型预测 ---- */
+  .roll-wrap { position: relative; height: 148px; margin-top: 8px;
+               background: #0a0c10; border: 1px solid var(--line);
+               border-radius: 8px; overflow: hidden; }
+  #roll { display: block; width: 100%; height: 100%; }
+  .roll-legend, .roll-now, .roll-state { position: absolute; top: 5px;
+               font-size: 11px; color: var(--dim); pointer-events: none;
+               white-space: nowrap; }
+  .roll-legend { left: 8px; display: flex; gap: 10px; }
+  .roll-legend .rl { display: inline-flex; align-items: center; gap: 4px; }
+  .roll-legend .sw { width: 9px; height: 9px; border-radius: 2px; }
+  .roll-legend .sw.local { background: var(--accent); }
+  .roll-legend .sw.midi { background: var(--ok); }
+  .roll-legend .sw.echo { background: #ffaa3c; }
+  .roll-legend .sw.echo-hollow { background: transparent; border: 1px solid #ffaa3c; }
+  .roll-now { left: 50%; transform: translateX(-50%); color: #cfd6e4; }
+  .roll-state { right: 8px; max-width: 46%; overflow: hidden;
+               text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+  /* 悬停某个音符时的归属信息（音名/力度/来源/起止/状态） */
+  .roll-tip { position: absolute; z-index: 5; display: none; padding: 5px 8px;
+               background: rgba(21, 26, 34, .95); border: 1px solid var(--line);
+               border-radius: 6px; font-size: 11px; line-height: 1.55;
+               color: var(--text); pointer-events: none; white-space: nowrap; }
+  .roll-tip.show { display: block; }
+  .roll-tip .d { color: var(--dim); }
+
   /* 键盘自己的选项行：贴在键盘上方 */
   .kb-opts { margin-bottom: 2px; }
 
@@ -286,6 +312,19 @@
     <button class="mini" id="echo-go" title="立刻把最近这段送去复述（不用等停手）">复述一次</button>
     <button class="mini" id="echo-stop" title="停掉模型正在弹的音">停</button>
     <button class="mini" id="echo-models" title="按路径选一个已有模型（按训练时间排序）">模型…</button>
+  </div>
+  <div class="roll-wrap" id="roll-wrap"
+       title="MIDI 时间线：渲染位置居中，左边是已渲染的音，右边是模型预测（空心=待播，虚线=预测了没播）；所有音播完 1.5 秒自动停止并存档到 recordings/。悬停某个音可看归属信息。">
+    <canvas id="roll"></canvas>
+    <div class="roll-legend">
+      <span class="rl"><i class="sw local"></i>本页</span>
+      <span class="rl"><i class="sw midi"></i>MIDI 键盘</span>
+      <span class="rl"><i class="sw echo"></i>模型</span>
+      <span class="rl"><i class="sw echo-hollow"></i>模型预测</span>
+    </div>
+    <div class="roll-now">▼ 渲染位置</div>
+    <div class="roll-state" id="roll-state">弹一个音开始</div>
+    <div class="roll-tip" id="roll-tip"></div>
   </div>
   <div id="keyboard"></div>
 </div>
@@ -519,6 +558,446 @@ function applyActive() {
   });
 }
 
+// ---------------- MIDI 时间线（键盘上方的卷轴窗） ----------------
+// 布局：渲染位置（now）居中；左半 = 已渲染，右半 = 模型预测（空心=待播）。
+// 传输：窗口里出现音符才开始走；所有音播完再等 ROLL_IDLE_MS 没有新音 -> 停止，
+// 并把这一句写成 recordings/roll_*.mid（通道区分归属，见 server.write_roll_mid）。
+// 数据源：
+//   /api/notes/log（引擎按键日志增量：墙钟 + 力度 + src）—— 实际发声的音
+//   /api/echo/state 的 last.events（模型这次实际回弹的批，t_sec 相对回弹起点
+//     play_t0）—— 右侧的预测；被实际发声确认后空心转实心，预测了没播的一直
+//     空心（模型缺陷直接可见）
+const ROLL_IDLE_MS = 1500;       // 全部播完到停止的宽限
+const ROLL_LEFT_MS = 4000;       // 渲染位置左侧窗口（已渲染）
+const ROLL_DUE_MS = 300;         // 预测到点未发声算“预测未播”的容差
+const ROLL_MISS_MAX_MS = 60000;  // 挂音强制收尾（防 off 丢失永远挂在渲染线上）
+const ROLL_MATCH_MS = 1500;      // 预测与实际发声配对的最大时间差
+const ROLL_SRC_NAME = { local: '本页', midi: 'MIDI 键盘', echo: '模型复述' };
+const ROLL_PRED_STATE = { pending: '预测待播', missed: '预测未播',
+                          live: '回弹中', done: '已回弹' };
+const rollCv = $('roll');
+const rollCtx = rollCv.getContext('2d');
+const rollTip = $('roll-tip');
+let rollW = 0, rollH = 0;
+let rollLo = 36, rollHi = 96;            // 音域：跟随琴键，越界音自动外扩
+let rollRightMs = 5500;                  // 右侧窗口：复述窗 + 0.5s 余量
+const rollRects = [];                    // 本句所有音 {note,t0,t1,vel,src,pred,state}
+const rollOpen = new Map();              // "note|src" -> 在响的那条
+const rollLocalHeld = new Set();         // 本页正按着的音（区分 本页 / MIDI 键盘）
+let rollActive = false;                  // 传输是否在走
+let rollNow = 0;                         // 渲染位置（墙钟 ms；停止时冻结）
+let rollIdleSince = 0;                   // 最后一次“还有音在播/待播”的时刻
+let rollRunStart = 0;                    // 本句起点
+let rollSince = 0;                       // /api/notes/log 游标（样本位）
+let rollLastEchoT = 0;                   // 已见过的 last.t（预测只取新的一批）
+let rollSaving = false;
+let rollPollStarted = false;
+
+function rollUpdateRight() {
+  rollRightMs = (parseFloat($('echo-sec').value) + 0.5) * 1000;
+}
+function rollResetRange() { rollLo = keyRange[0]; rollHi = keyRange[1]; }
+function rollEnsureRange(n) {
+  if (n < rollLo) rollLo = Math.max(0, n);
+  else if (n > rollHi) rollHi = Math.min(127, n);
+}
+
+// ---- 传输状态机：出现音符才走，播完 1.5s 没有新音就停止并存档 ----
+function rollStartRun(now) {
+  rollRects.length = 0;
+  rollOpen.clear();
+  rollActive = true;
+  rollNow = now;
+  rollIdleSince = now;
+  rollRunStart = now;
+  $('roll-state').textContent = '播放中…';
+}
+function rollTouch(now) {           // 有新活动：停了就新开一句
+  if (!rollActive) rollStartRun(now);
+  rollIdleSince = now;
+}
+function rollUpdate(now) {
+  if (!rollActive) return;
+  let alive = rollOpen.size > 0;
+  if (!alive) {
+    for (const r of rollRects) {
+      if (r.pred && r.state === 'pending' && r.t0 > now + ROLL_DUE_MS) { alive = true; break; }
+    }
+  }
+  if (alive) rollIdleSince = now;
+  else if (now - rollIdleSince > ROLL_IDLE_MS) rollStop();
+}
+function rollStop() {
+  rollActive = false;
+  const now = rollNow;
+  for (const r of rollRects) {
+    if (r.state === 'pending') {           // 理论上不会残留（待播会吊着传输）
+      r.state = 'missed';
+      r.t1 = r.predEnd !== null ? r.predEnd : r.t0 + 150;
+    } else if (r.t1 === null) {
+      r.t1 = now;
+      r.state = 'done';
+    }
+  }
+  rollOpen.clear();
+  rollSave();
+}
+async function rollSave() {
+  if (rollSaving) return;
+  rollSaving = true;
+  const notes = rollRects.filter(r => r.t1 !== null)
+    .map(r => ({ note: r.note, t0: r.t0, t1: r.t1, velocity: r.vel, src: r.src }));
+  const cnt = { local: 0, midi: 0, echo: 0 };
+  notes.forEach(n => { cnt[n.src] = (cnt[n.src] || 0) + 1; });
+  const st = $('roll-state');
+  try {
+    const j = await post('/api/roll/save', {
+      notes,
+      meta: 'web piano roll · ' + new Date(rollRunStart).toLocaleString() +
+            ' · local ' + cnt.local + ' / midi ' + cnt.midi + ' / echo ' + cnt.echo +
+            ' · ch0 本页 ch1 MIDI 键盘 ch2 模型复述',
+    });
+    if (j && j.ok) {
+      st.textContent = '已存 ' + j.path + ' · ' + notes.length + ' 音（本页 ' +
+        cnt.local + ' / MIDI ' + cnt.midi + ' / 模型 ' + cnt.echo + '）';
+      st.title = st.textContent;
+    } else {
+      st.textContent = '保存失败: ' + ((j && j.error) || '');
+    }
+  } catch (e) {
+    st.textContent = '保存失败: ' + e;
+  }
+  rollSaving = false;
+}
+
+// ---- 音符进出 ----
+function rollOpenNote(r) {
+  const key = r.note + '|' + r.src;
+  if (rollOpen.has(key)) return;      // 同源同音已开着（服务端活动音也是集合）
+  rollOpen.set(key, r);
+  rollRects.push(r);
+}
+function rollLocalOn(note, vel) {
+  const now = Date.now();
+  rollTouch(now);
+  rollEnsureRange(note);
+  rollOpenNote({ note, t0: now, t1: null, vel, src: 'local', pred: false, state: 'live' });
+}
+function rollLocalOff(note) {
+  const r = rollOpen.get(note + '|local');
+  if (!r) return;
+  r.t1 = Date.now();
+  r.state = 'done';
+  rollOpen.delete(note + '|local');
+}
+// 按键日志事件（实际发声）：src=user 且本页没在按 -> MIDI 键盘
+function rollLogEvent(e) {
+  const t = e.t * 1000, note = e.note;
+  rollEnsureRange(note);
+  if (e.on) {
+    if (e.src === 'echo') rollEchoOn(note, t, e.velocity);
+    else {
+      if (rollOpen.has(note + '|local')) return;    // 本页自己按的（已即时画过）
+      rollTouch(t);
+      rollOpenNote({ note, t0: t, t1: null, vel: e.velocity, src: 'midi',
+                     pred: false, state: 'live' });
+    }
+  } else {
+    rollOff(note, e.src, t);
+  }
+}
+// 模型实际发声：配到最早的、时间接近的待确认预测（空心转实心），配不到就新开一条
+function rollEchoOn(note, t, vel) {
+  rollTouch(t);
+  let best = null;
+  for (const r of rollRects) {
+    if (r.src !== 'echo' || !r.pred || r.state !== 'pending' || r.note !== note) continue;
+    if (Math.abs(r.t0 - t) > ROLL_MATCH_MS) continue;
+    if (!best || r.t0 < best.t0) best = r;
+  }
+  if (best) {
+    best.state = 'live';
+    best.t0 = t;
+    if (vel) best.vel = vel;
+    rollOpen.set(note + '|echo', best);
+  } else {
+    rollOpenNote({ note, t0: t, t1: null, vel, src: 'echo', pred: false, state: 'live' });
+  }
+}
+// 止音：先关同源那条；user 的 off 关不到时按“本页没在按”关 echo
+// （panic/会话回收会把挂着的 echo 音按 user 记账）
+function rollOff(note, src, t) {
+  if (src === 'echo') {
+    const r = rollOpen.get(note + '|echo');
+    if (r) { r.t1 = t; r.state = 'done'; rollOpen.delete(note + '|echo'); }
+    return;
+  }
+  for (const s of ['local', 'midi']) {
+    const r = rollOpen.get(note + '|' + s);
+    if (!r) continue;
+    if (s === 'local' && rollLocalHeld.has(note)) continue;   // 本页还按着：不是关它
+    r.t1 = t;
+    r.state = 'done';
+    rollOpen.delete(note + '|' + s);
+    return;
+  }
+  if (!rollLocalHeld.has(note)) {
+    const r = rollOpen.get(note + '|echo');
+    if (r) { r.t1 = t; r.state = 'done'; rollOpen.delete(note + '|echo'); }
+  }
+}
+function rollPanic() {
+  const now = Date.now();
+  rollOpen.forEach(r => { if (r.t1 === null) { r.t1 = now; r.state = 'done'; } });
+  rollOpen.clear();
+}
+// 模型预测（一次回弹的整批）：按 play_t0 + t_sec 排到渲染位置右侧
+function rollPrediction(st) {
+  const last = st && st.last;
+  if (!last || !last.events || !last.events.length || !last.play_t0) return;
+  if (last.t <= rollLastEchoT) return;          // 见过：不重复加
+  rollLastEchoT = last.t;
+  const base = last.play_t0 * 1000;
+  const pend = new Map();                       // note -> 待配 off 的预测条
+  for (const e of last.events) {
+    const t = base + (e.t_sec || 0) * 1000;
+    rollEnsureRange(e.note);
+    if (e.status === 'note_on') {
+      rollTouch(t);
+      let r = null;
+      // 竞态：实际发声比预测先到（两条轮询时序不同）——把那条已在中线的实音
+      // 转成预测条（同一条，空心/实心共用），否则它会被误判成“预测未播”
+      const live = rollRects.find(x => x.src === 'echo' && !x.pred &&
+        x.note === e.note && x.state === 'live' && Math.abs(x.t0 - t) <= ROLL_MATCH_MS);
+      if (live) {
+        live.pred = true;
+        live.predT0 = t;
+        r = live;
+      } else {
+        r = { note: e.note, t0: t, t1: null, vel: e.velocity || 100, src: 'echo',
+              pred: true, predT0: t, predEnd: null, state: 'pending' };
+        rollRects.push(r);
+      }
+      if (!pend.has(e.note)) pend.set(e.note, []);
+      pend.get(e.note).push(r);
+    } else if (e.status === 'note_off') {
+      let r = (pend.get(e.note) || []).find(x => x.predEnd === null);
+      if (!r) {
+        // 跨窗迟来的 off：配到本句里同音、还没配到终点的预测条
+        r = rollRects.find(x => x.src === 'echo' && x.pred && x.note === e.note &&
+                                x.predEnd === null && x.state !== 'done');
+      }
+      if (r) r.predEnd = t;
+    }
+  }
+}
+
+// ---- 几何 / 绘制 ----
+function rollGeom(now) {
+  return {
+    xL: t => (t - (now - ROLL_LEFT_MS)) / ROLL_LEFT_MS * (rollW / 2),
+    xR: t => rollW / 2 + (t - now) / rollRightMs * (rollW / 2),
+    rowH: rollH / (rollHi - rollLo + 1),
+  };
+}
+function rollEnd(r, now) {
+  if (r.t1 !== null) return r.t1;
+  if (r.pred && r.state !== 'live') return r.predEnd !== null ? r.predEnd : r.t0 + 400;
+  return now;                                   // 在响：右端抵着渲染位置
+}
+function rollBox(r, g, now) {
+  const end = rollEnd(r, now);
+  return {
+    x0: r.t0 <= now ? g.xL(r.t0) : g.xR(r.t0),
+    x1: end <= now ? g.xL(end) : g.xR(end),
+    y: (rollHi - r.note) * g.rowH,
+    h: Math.max(1.6, g.rowH - Math.min(1.2, g.rowH * 0.3)),
+  };
+}
+function rollSweep(now) {
+  for (let i = rollRects.length - 1; i >= 0; i--) {
+    const r = rollRects[i];
+    if (r.state === 'pending') {
+      if (r.t0 + ROLL_DUE_MS < now) {           // 到点没发声：预测未播
+        r.state = 'missed';
+        r.t1 = r.predEnd !== null ? r.predEnd : r.t0 + 150;
+      }
+      continue;
+    }
+    if (r.state === 'live') {
+      if (now - r.t0 > ROLL_MISS_MAX_MS) {      // 挂音强制收尾（防 off 丢失）
+        r.t1 = now;
+        r.state = 'done';
+        rollOpen.delete(r.note + '|' + r.src);
+      }
+      continue;
+    }
+    if (r.t1 !== null && r.t1 < now - ROLL_LEFT_MS - 500) rollRects.splice(i, 1);
+  }
+}
+function drawRoll() {
+  if (!rollW || !rollH) return;
+  const ctx = rollCtx;
+  const now = rollActive ? Date.now() : rollNow;
+  if (rollActive) { rollNow = now; rollSweep(now); rollUpdate(now); }
+  const g = rollGeom(now);
+  ctx.clearRect(0, 0, rollW, rollH);
+  // 音高行：黑键行加深，C 行略亮
+  for (let n = rollLo; n <= rollHi; n++) {
+    const pc = n % 12;
+    if (pc === 1 || pc === 3 || pc === 6 || pc === 8 || pc === 10) ctx.fillStyle = 'rgba(255,255,255,.030)';
+    else if (pc === 0) ctx.fillStyle = 'rgba(255,255,255,.055)';
+    else continue;
+    ctx.fillRect(0, (rollHi - n) * g.rowH, rollW, g.rowH);
+  }
+  // 右侧预测区淡淡的橙色底
+  ctx.fillStyle = 'rgba(255,170,60,.035)';
+  ctx.fillRect(rollW / 2, 0, rollW / 2, rollH);
+  // 时间网格（整秒）
+  ctx.strokeStyle = 'rgba(255,255,255,.07)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let k = 1; k * 1000 <= ROLL_LEFT_MS; k++) {
+    const x = Math.round(g.xL(now - k * 1000)) + .5;
+    ctx.moveTo(x, 0); ctx.lineTo(x, rollH);
+  }
+  for (let k = 1; k * 1000 <= rollRightMs; k++) {
+    const x = Math.round(g.xR(now + k * 1000)) + .5;
+    ctx.moveTo(x, 0); ctx.lineTo(x, rollH);
+  }
+  ctx.stroke();
+  // 时间刻度
+  ctx.font = '9px "Segoe UI", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,.30)';
+  ctx.textBaseline = 'alphabetic';
+  for (let k = 1; k * 1000 <= ROLL_LEFT_MS; k++) {
+    ctx.textAlign = 'left';
+    ctx.fillText('-' + k + 's', g.xL(now - k * 1000) + 2, rollH - 3);
+  }
+  const step = rollRightMs > 5500 ? 2 : 1;
+  for (let k = step; k * 1000 <= rollRightMs; k += step) {
+    ctx.textAlign = 'right';
+    ctx.fillText('+' + k + 's', g.xR(now + k * 1000) - 2, rollH - 3);
+  }
+  // 音名（只标 C）
+  if (g.rowH >= 9) {
+    ctx.fillStyle = 'rgba(255,255,255,.35)';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (let n = rollLo; n <= rollHi; n++) {
+      if (n % 12 !== 0) continue;
+      ctx.fillText(noteName(n), 3, (rollHi - n) * g.rowH + g.rowH / 2);
+    }
+    ctx.textBaseline = 'alphabetic';
+  }
+  // 音符
+  for (const r of rollRects) {
+    const end = rollEnd(r, now);
+    if (end < now - ROLL_LEFT_MS - 300 || r.t0 > now + rollRightMs + 300) continue;
+    const b = rollBox(r, g, now);
+    const cx0 = Math.max(0, b.x0), cx1 = Math.min(rollW, b.x1);
+    if (cx1 - cx0 < 0.8) continue;
+    const vel = (r.vel || 100) / 127;
+    let fill = null, stroke = null, dash = false;
+    if (r.src === 'local') fill = 'rgba(79,140,255,' + (0.40 + 0.45 * vel).toFixed(3) + ')';
+    else if (r.src === 'midi') fill = 'rgba(62,207,142,' + (0.40 + 0.40 * vel).toFixed(3) + ')';
+    else if (r.pred && r.state !== 'live' && r.state !== 'done') {
+      stroke = r.state === 'missed' ? 'rgba(255,170,60,.32)' : 'rgba(255,170,60,.85)';
+      dash = r.state === 'missed';
+    } else fill = 'rgba(255,170,60,' + (0.45 + 0.45 * vel).toFixed(3) + ')';
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(cx0, b.y, cx1 - cx0, b.h, Math.min(2, b.h / 2));
+    else ctx.rect(cx0, b.y, cx1 - cx0, b.h);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1;
+      ctx.setLineDash(dash ? [2, 2] : []);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (r.state === 'live' && r.t1 === null) {    // 在响：右端亮帽
+      ctx.fillStyle = 'rgba(255,255,255,.85)';
+      ctx.fillRect(Math.min(cx1, rollW) - 1.5, b.y, 1.5, b.h);
+    }
+  }
+  // 渲染位置（now）：居中亮线 + 两侧渐隐
+  const glow = ctx.createLinearGradient(rollW / 2 - 18, 0, rollW / 2 + 18, 0);
+  glow.addColorStop(0, 'rgba(120,170,255,0)');
+  glow.addColorStop(.5, 'rgba(120,170,255,.14)');
+  glow.addColorStop(1, 'rgba(120,170,255,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(rollW / 2 - 18, 0, 36, rollH);
+  ctx.fillStyle = 'rgba(255,255,255,.92)';
+  ctx.fillRect(rollW / 2 - .75, 0, 1.5, rollH);
+}
+
+// ---- 悬停信息（确认每个音的归属） ----
+function rollHit(mx, my, now) {
+  const g = rollGeom(now);
+  for (let i = rollRects.length - 1; i >= 0; i--) {
+    const r = rollRects[i];
+    if (rollEnd(r, now) < now - ROLL_LEFT_MS || r.t0 > now + rollRightMs) continue;
+    const b = rollBox(r, g, now);
+    if (mx >= b.x0 && mx <= b.x1 && my >= b.y && my <= b.y + b.h) return r;
+  }
+  return null;
+}
+rollCv.addEventListener('mousemove', e => {
+  const rect = rollCv.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const now = rollActive ? Date.now() : rollNow;
+  const r = rollHit(mx, my, now);
+  if (!r) { rollTip.classList.remove('show'); return; }
+  const rel = ms => (ms >= 0 ? '+' : '') + (ms / 1000).toFixed(2) + 's';
+  const st = r.pred ? (ROLL_PRED_STATE[r.state] || r.state)
+                    : (r.state === 'live' ? '在响' : '已渲染');
+  let html = '<b>' + noteName(r.note) + '</b>（' + r.note + '）· 力度 ' +
+             (r.vel ? r.vel : '-') + ' · ' + (ROLL_SRC_NAME[r.src] || r.src) +
+             '<br><span class="d">起 ' + rel(r.t0 - now) + ' · 止 ' +
+             (r.t1 !== null ? rel(r.t1 - now) : '进行中') + ' · ' + st + '</span>';
+  if (r.pred && r.state === 'live' && r.predT0 !== undefined &&
+      Math.abs(r.t0 - r.predT0) > 20) {
+    html += '<br><span class="d">预测 ' + rel(r.predT0 - now) + '（实际偏差 ' +
+            ((r.t0 - r.predT0) / 1000).toFixed(3) + 's）</span>';
+  }
+  rollTip.innerHTML = html;
+  rollTip.classList.add('show');
+  const tw = rollTip.offsetWidth, th = rollTip.offsetHeight;
+  rollTip.style.left = Math.max(4, Math.min(mx + 12, rollW - tw - 4)) + 'px';
+  rollTip.style.top = Math.max(4, my - th - 10) + 'px';
+});
+rollCv.addEventListener('mouseleave', () => rollTip.classList.remove('show'));
+
+// ---- 数据轮询 ----
+// 实际发声的音：100ms 增量（断线时停询，重连后游标归零重来）
+async function rollLogPoll() {
+  if (!netDown) {
+    try {
+      const j = await get('/api/notes/log?since=' + rollSince);
+      if (j && j.ok) {
+        if (j.max_sp) rollSince = j.max_sp;
+        for (const e of (j.events || [])) rollLogEvent(e);
+      }
+    } catch (e) { /* 断线时忽略 */ }
+  }
+  setTimeout(rollLogPoll, netDown ? 400 : 100);
+}
+
+function rollResize() {
+  const rect = rollCv.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  rollW = Math.max(1, Math.round(rect.width));
+  rollH = Math.max(1, Math.round(rect.height));
+  rollCv.width = Math.round(rollW * dpr);
+  rollCv.height = Math.round(rollH * dpr);
+  rollCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', rollResize);
+rollUpdateRight();
+rollResetRange();
+rollResize();
+
 // ---------------- 发音 ----------------
 const noteAt = new Map();   // note -> 本地按下时刻（等服务器回声期间防抖）
 
@@ -529,6 +1008,9 @@ async function press(note, source) {
   activeNotes.add(note);
   noteAt.set(note, performance.now());
   applyActive();
+  // MIDI 时间线：本页按下的音立即画（不等轮询），并记下“本页正按着”
+  rollLocalOn(note, +$('velocity').value);
+  rollLocalHeld.add(note);
   const j = await post('/api/note', { note, velocity: +$('velocity').value, on: true });
   if (!j.ok) {
     // 切换/启动过程中按下的键会被服务端拒掉（防爆音），这属于正常情况：只记日志。
@@ -542,6 +1024,8 @@ async function release(note) {
   if (!activeNotes.has(note)) return;
   activeNotes.delete(note);
   noteAt.delete(note);
+  rollLocalHeld.delete(note);
+  rollLocalOff(note);
   applyActive();
   await post('/api/note', { note, on: false });
 }
@@ -551,6 +1035,8 @@ function panic() {
   noteAt.clear();
   heldKeys.clear();
   pointerNote = null;
+  rollLocalHeld.clear();
+  rollPanic();
   applyActive();
   // 弹奏反馈就是琴键高亮，息音不再额外提示
   post('/api/notes/off', {});
@@ -663,6 +1149,7 @@ function applyKeySize(size, quiet) {
   }
   buildKeyboard();
   applyActive();
+  rollResetRange();     // 时间线音域跟随琴键
 }
 $('keysize').onchange = () => {
   heldKeys.forEach(n => release(n));
@@ -1101,6 +1588,7 @@ function tick(ts) {
       $('od' + i).textContent = isFinite(d) ? d.toFixed(1) + ' dB' : '-inf dB';
     }
   }
+  drawRoll();       // MIDI 时间线（渲染位置居中，随传输推进）
   requestAnimationFrame(tick);
 }
 
@@ -1339,6 +1827,7 @@ async function enterApp() {
   $('load-actions').classList.remove('show');
   connectSSE();
   if (!ticking) { ticking = true; requestAnimationFrame(tick); }   // 只跑一个 rAF 循环
+  if (!rollPollStarted) { rollPollStarted = true; rollLogPoll(); }  // 时间线数据轮询
   // 确认进入才开音频流（加载阶段只 open 不 start）：
   // 钢琴页只发声，不采集输入（capture=false 只创建输出缓冲）
   if (engineState !== 'running') {
@@ -1372,6 +1861,17 @@ async function reconnect() {
   latest = null;        // 旧电平帧：tick 在新帧到来前别拿旧值画条
   lastState = null;     // 旧快照：别再喂给看门狗/updateCards
   outHold = [0, 0]; outVel = [0, 0];   // 峰值标记归零，别冻结在断线前的位置
+  // MIDI 时间线归零：新会话从零开始（引擎侧的按键日志仍在，重连后会再取到近况）
+  rollRects.length = 0;
+  rollOpen.clear();
+  rollLocalHeld.clear();
+  rollActive = false;
+  rollNow = 0;
+  rollSince = 0;
+  rollLastEchoT = 0;
+  rollResetRange();
+  rollTip.classList.remove('show');
+  $('roll-state').textContent = '弹一个音开始';
   resetCards();         // 卡片灯与错误文本复位（renderSteps 只重置了步骤）
   $('netmask').classList.remove('show');
   showLoader();
@@ -1489,6 +1989,7 @@ async function echoSet(on) {
   const j = await post('/api/echo/config', body);
   echoOn = !!(j && j.ok && j.state && j.state.enabled);
   paintEchoCard(j && j.state);
+  rollPrediction(j && j.state);   // 万一这一帧带着没见过的预测批（幂等去重）
   if (!echoOn) $('i-echo').textContent = '未启动';
   return j;
 }
@@ -1500,6 +2001,7 @@ async function echoTriggerOnce() {
     const r = await post('/api/echo/trigger', {});
     if (r && r.ok) {
       echoLastT = r.t;
+      rollPrediction({ last: r });   // 手动复述：响应里直接带预测批，立即画到右侧
       $('i-echo').textContent = '自动';
       $('i-echo-sub').textContent = echoGapText(r.gap);
       refreshCard('echo', 'ok', '已复述：' + (r.n_events || 0) + ' 个事件，推理 ' +
@@ -1513,7 +2015,10 @@ async function echoTriggerOnce() {
   }
 }
 
-$('echo-sec').onchange = () => { if (echoOn) echoSet(true); };
+$('echo-sec').onchange = () => {
+  rollUpdateRight();     // 时间线右侧窗口 = 复述窗 + 0.5s 余量（整段预测一屏可见）
+  if (echoOn) echoSet(true);
+};
 $('echo-go').onclick = () => echoTriggerOnce();
 
 // ---------------- 模型选择 overlay ----------------
@@ -1677,15 +2182,18 @@ $('echo-stop').onclick = async () => {
 // 一直轮询：加载阶段模型是后台加载的，卡片要能跟着变；服务端在进程内，开销可忽略
 async function echoTick() {
   try {
-    const j = await get('/api/echo/state');
+    // 复述开着时轮询提到 150ms：模型预测（last.events）要尽快画到时间线右侧，
+    // 晚了预测就已经在播了。since_t 让服务端不重复传已经看过的那一批。
+    const j = await get('/api/echo/state' + (echoOn ? '?since_t=' + rollLastEchoT : ''));
     if (j && j.ok && j.state) {
       const st = j.state;
       echoOn = !!st.enabled;
       paintEchoCard(st);
+      rollPrediction(st);
       if (st.last && st.last.t !== echoLastT) echoLastT = st.last.t;
     }
   } catch (e) { /* 断线时忽略 */ }
-  setTimeout(echoTick, 700);
+  setTimeout(echoTick, echoOn ? 150 : 700);
 }
 echoTick();
 
