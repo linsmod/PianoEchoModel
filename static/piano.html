@@ -23,7 +23,7 @@
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button:disabled { opacity: .45; cursor: not-allowed; }
   button.mini { padding: 2px 9px; }
-  label.chk { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font-size: 13px; }
+  label.chk, span.chk { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font-size: 13px; }
   .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
   .info { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 12px; font-size: 13px; }
   .info .k { color: var(--dim); font-size: 11px; }
@@ -53,11 +53,14 @@
                      background: linear-gradient(90deg, #2f9e6e 0%, #b8d94a 70%, #ff5f6b 92%);
                      clip-path: inset(0 100% 0 0); }
   .mini-meter .peak { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; left: 0; }
-  .mini-meter .db { width: 66px; text-align: right; color: var(--dim); font-size: 11px;
-                    font-variant-numeric: tabular-nums; }
+  /* dB 读数叠在轨道内部右缘：不占水平空间；白字加黑影保证绿/红填充上都可读 */
+  .mini-meter .db { position: absolute; right: 3px; top: 50%; transform: translateY(-50%);
+                    color: rgba(255,255,255,.72); font-size: 9px; line-height: 1;
+                    font-variant-numeric: tabular-nums; pointer-events: none; z-index: 1;
+                    text-shadow: 0 0 3px rgba(0,0,0,.9); }
   /* 电平表挂在“驱动”那一行（跟驱动卡片同一行，L/R 两条细条） */
   .info .meters { display: flex; flex-direction: column; justify-content: center;
-                  gap: 2px; width: 220px; }
+                  gap: 2px; width: 110px; }
   .info .meters .mini-meter { margin: 0; }
   .info .meters .lbl { width: 10px; }
 
@@ -86,6 +89,10 @@
   /* 非本机按下的音（MIDI 输入 / 其他客户端）用另一种颜色，便于区分 */
   .wkey.active.remote, .bkey.active.remote {
     background: linear-gradient(180deg, #a993ff 0%, #7a5cff 55%, #4629b0 100%);
+    color: #fff; }
+  /* 模型回弹的音：紫色，与卷轴上模型整批输出同色（rgb 197,146,255） */
+  .wkey.active.model, .bkey.active.model {
+    background: linear-gradient(180deg, #c992ff 0%, #a15cff 55%, #6b2fb8 100%);
     color: #fff; }
   /* 76/88 键：白键很窄，隐藏音名，只保留电脑键盘字母 */
   #keyboard.dense .wkey .nn, #keyboard.dense .bkey .nn { display: none; }
@@ -279,11 +286,11 @@
     </div>
     <div class="meters" title="输出电平（写进驱动缓冲的数据）">
       <div class="mini-meter"><span class="lbl">L</span>
-        <div class="track"><div class="fill" id="of0"></div><div class="peak" id="op0"></div></div>
-        <span class="db" id="od0">-inf dB</span></div>
+        <div class="track"><div class="fill" id="of0"></div><div class="peak" id="op0"></div>
+          <span class="db" id="od0">-inf dB</span></div></div>
       <div class="mini-meter"><span class="lbl">R</span>
-        <div class="track"><div class="fill" id="of1"></div><div class="peak" id="op1"></div></div>
-        <span class="db" id="od1">-inf dB</span></div>
+        <div class="track"><div class="fill" id="of1"></div><div class="peak" id="op1"></div>
+          <span class="db" id="od1">-inf dB</span></div></div>
     </div>
     <div class="cell" id="c-vst" data-state="idle" data-act="editor"
          data-hint="USER 槽音源（页面 + MIDI 键盘弹奏）。点击打开插件界面（Kontakt 需要在这里加载音色库）">
@@ -324,24 +331,24 @@
     </label>
     <label class="chk">力度 <input type="range" id="velocity" min="1" max="127" value="100"
       style="width:90px;vertical-align:middle"> <span id="velocity-val">100</span></label>
-    <label class="chk" title="混音台：USER/MODEL 两槽的音量与静音（管“听到什么”）；
+    <span class="chk" title="混音台：USER/MODEL 两槽的音量与静音（管“听到什么”）；
 复述取音 = 复述/训练采集吃哪路信号（管“模型听到什么”，取增益前的干净信号）：
 user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听 MODEL 槽；mix=两槽相加">混音台
       <span title="USER 槽音量">U</span><input type="range" id="mix-u" min="0" max="150" value="100"
         style="width:64px;vertical-align:middle">
       <span id="mix-u-v" style="min-width:26px;display:inline-block">100</span>
-      <button class="mini" id="mix-u-m" title="USER 槽静音（挂着的音不清，只是听不见）">静</button>
+      <button type="button" class="mini" id="mix-u-m" title="USER 槽静音（挂着的音不清，只是听不见）">静</button>
       <span title="MODEL 槽音量">M</span><input type="range" id="mix-m" min="0" max="150" value="100"
         style="width:64px;vertical-align:middle">
       <span id="mix-m-v" style="min-width:26px;display:inline-block">100</span>
-      <button class="mini" id="mix-m-m" title="MODEL 槽静音">静</button>
+      <button type="button" class="mini" id="mix-m-m" title="MODEL 槽静音">静</button>
       <select id="mix-src" style="min-width:70px" title="复述/训练采集吃哪路信号（增益前）">
         <option value="user" selected>取user</option>
         <option value="model">取model</option>
         <option value="mix">取mix</option>
       </select>
-      <button class="mini" id="mix-duck" title="闪避（ducking）：模型回弹播放期间压制取音总线，防止模型把自己的声音又转写进去（回声反馈）。默认放开——取音=user 时模型声音本来就不进总线；取音=mix/model 时建议打开">闪</button>
-    </label>
+      <button type="button" class="mini" id="mix-duck" title="闪避（ducking）：模型回弹播放期间压制取音总线，防止模型把自己的声音又转写进去（回声反馈）。默认放开——取音=user 时模型声音本来就不进总线；取音=mix/model 时建议打开">闪</button>
+    </span>
     <label class="chk" title="复述取最近多少秒的音频">复述窗
       <select id="echo-sec" style="min-width:74px">
         <option value="3">3 秒</option>
@@ -454,6 +461,9 @@ let outVel = [0, 0];    // 峰值标记的下落速度（刻度/秒）
 let pointerNote = null;
 const heldKeys = new Map();   // e.code -> note
 const activeNotes = new Set();
+// 模型回弹（port 3）正在发声的音：键盘上画紫色（applyActive 用）。
+// 由按键日志驱动增删；panic 后服务端补发的 off 事件会逐个清掉
+const modelNotes = new Set();
 
 // 计算机键盘映射（e.code -> 相对基准 C 的半音数），与常见虚拟钢琴一致
 const KEYMAP = {
@@ -611,6 +621,8 @@ function applyActive() {
     el.classList.toggle('active', on);
     // remote = 不是本机鼠标/电脑键盘按下的（即 MIDI 输入或别的页面弹的）
     el.classList.toggle('remote', on && !held.has(n));
+    // model = 模型回弹正在发的音：紫色（卷轴模型输出同款）
+    el.classList.toggle('model', on && modelNotes.has(n));
   });
 }
 
@@ -812,6 +824,7 @@ function rollLogEvent(e) {
   if (!rollActive && t < Date.now() - (ROLL_IDLE_MS + 500)) return;
   if (e.on) {
     if (e.port === 3) {
+      if (!modelNotes.has(note)) { modelNotes.add(note); applyActive(); }
       rollEchoOn(note, t, e.velocity);
       return;
     }
@@ -823,6 +836,7 @@ function rollLogEvent(e) {
     rollOpenNote({ note, t0: t, t1: null, vel: e.velocity,
                    src: e.port === 2 ? 'local' : 'midi', state: 'live' });
   } else {
+    if (e.port === 3 && modelNotes.delete(note)) applyActive();
     rollOff(note, e.port, t);
   }
 }
@@ -1227,6 +1241,7 @@ async function release(note) {
 function panic() {
   activeNotes.clear();
   noteAt.clear();
+  modelNotes.clear();
   heldKeys.clear();
   pointerNote = null;
   applyActive();
@@ -2578,6 +2593,8 @@ $('echo-auto').onclick = () => echoSet(!echoOn);
 // 状态在服务端引擎里（SSE 每帧回显），前端只是控制面：拖 fader/点静音/换取音
 // 口径都 POST /api/mixer，改完由状态帧把真实值刷回来。
 // 回显时不动正被拖着的控件（activeElement 判断），否则会跟手指打架。
+// 本地权威副本：点击时读它发请求，不等服务端状态帧回来（旧值回帧竞态）
+const mixUI = { duck: false };
 function paintMixer(m) {
   const put = (input, label, val) => {
     if (document.activeElement !== input) input.value = Math.round(val * 100);
@@ -2596,6 +2613,7 @@ function paintMixer(m) {
     $('mix-src').value = m.echo_src;
   }
   const duck = !!m.echo_duck;
+  mixUI.duck = duck;          // 本地权威副本：按钮点击读它，不等状态帧回来
   $('mix-duck').classList.toggle('on', duck);
   $('mix-duck').textContent = duck ? '闪开' : '闪';
   // 服务端权威状态 -> 本地存档（值变化才写，别每帧都写 localStorage）
@@ -2630,8 +2648,7 @@ $('mix-m-m').onclick = () =>
   sendMixer({ mutes: [$('mix-u-m').classList.contains('on'), !$('mix-m-m').classList.contains('on')] });
 $('mix-src').onchange = () => sendMixer({ echo_src: $('mix-src').value });
 // 闪避：开 = 模型播放期间压制取音总线（取音=mix/model 时防自激）；默认放开
-$('mix-duck').onclick = () =>
-  sendMixer({ echo_duck: !$('mix-duck').classList.contains('on') });
+$('mix-duck').onclick = () => sendMixer({ echo_duck: !mixUI.duck });
 
 bootstrap();
 </script>
