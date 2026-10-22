@@ -895,7 +895,9 @@ function rollPredBuildPreview(last) {
   }
   const T = arr.reduce((m, r) => Math.max(m, r.t1 === null ? r.t0 : r.t1), 0);
   const pad = 250;                      // 显示偏移：离渲染位置一点点，别贴线
-  const scale = Math.min(1, (rollRightMs - pad) / Math.max(T, 0.001));
+  // T 是秒，窗宽是毫秒——必须先 ×1000 再比，否则 ratio 是个无量纲大数，
+  // 被 Math.min(1,…) 一压永远是 1，超长批只会裁剪不会等比压缩
+  const scale = Math.min(1, (rollRightMs - pad) / Math.max(T * 1000, 0.001));
   const origin = Date.now() + pad;      // 锚定到达时刻 + 偏移
   rollPred.origin = origin;
   rollPred.scale = scale;
@@ -958,8 +960,12 @@ function rollGeom(now) {
 }
 function rollEnd(r, now) {
   if (r.t1 !== null) return r.t1;
-  if (r.pred && r.state !== 'live') return r.predEnd !== null ? r.predEnd : r.t0 + 400;
-  return now;                                   // 在响：右端抵着渲染位置
+  // 模型预测音：用预测终点（predEnd）定长，不随“在响”把右端钉在 now 上左移生长——
+  // 这样跟“完整输出预览”层一致（都展示模型给出的长度；没预测 off 的即短桩）。
+  // 真在响只靠绘制处的高亮帽表现。用户手弹的音（非 pred）才保留“按住生长”。
+  if (r.pred) return r.predEnd !== null ? r.predEnd : r.t0 + 400;
+  if (r.state !== 'live') return r.t0 + 400;
+  return now;                                   // 用户正在按的音：右端抵着渲染位置
 }
 function rollBox(r, g, now) {
   const end = rollEnd(r, now);
@@ -1124,9 +1130,12 @@ function drawRoll() {
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    if (r.state === 'live' && r.t1 === null) {    // 在响：右端亮帽
-      ctx.fillStyle = 'rgba(255,255,255,.85)';
-      ctx.fillRect(Math.min(cx1, rollW) - 1.5, b.y, 1.5, b.h);
+    if (r.state === 'live' && r.t1 === null) {    // 在响：在“已发声到 now”处画亮帽（不靠生长表现）
+      const cxn = Math.min(rollW, g.xR(now));
+      if (cxn >= cx0 - 0.5) {
+        ctx.fillStyle = 'rgba(255,255,255,.85)';
+        ctx.fillRect(cxn - 1.5, b.y, 1.5, b.h);
+      }
     }
   }
   // 渲染位置（now）：居中亮线 + 两侧渐隐
