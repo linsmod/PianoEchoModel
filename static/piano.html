@@ -92,11 +92,15 @@
   #keyboard.dense .wkey .kk { font-size: 10px; }
 
   /* ---- MIDI 时间线（键盘上方）：渲染位置居中，右侧为模型预测 ---- */
-  .roll-wrap { position: relative; height: 148px; margin-top: 8px;
+  /* 头部条（22px）放图例/位置指示器/状态，画布在其下——音符不再被文字压着 */
+  .roll-wrap { position: relative; height: 170px; margin-top: 8px;
                background: #0a0c10; border: 1px solid var(--line);
                border-radius: 8px; overflow: hidden; }
-  #roll { display: block; width: 100%; height: 100%; }
-  .roll-legend, .roll-now, .roll-state { position: absolute; top: 5px;
+  .roll-wrap::before { content: ''; position: absolute; top: 22px; left: 0;
+               right: 0; height: 1px; background: var(--line); z-index: 2; }
+  #roll { position: absolute; top: 23px; left: 0; width: 100%;
+               height: calc(100% - 23px); display: block; }
+  .roll-legend, .roll-now, .roll-state { position: absolute; top: 4px;
                font-size: 11px; color: var(--dim); pointer-events: none;
                white-space: nowrap; }
   .roll-legend { left: 8px; display: flex; gap: 10px; }
