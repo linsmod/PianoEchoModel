@@ -131,6 +131,8 @@
   .kb-opts { margin-bottom: 2px; }
   /* 自动复述开关（开=橙色描边）与状态位（推理中/已复述/出错，贴右） */
   #echo-auto.on { border-color: #ffaa3c; color: #ffaa3c; }
+  /* 混音台静音钮（开=红描边，同款 mini 按钮） */
+  .mini.on { border-color: #ff5d5d; color: #ff5d5d; }
   #echo-status { font-size: 11px; color: var(--dim); margin-left: auto;
                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
                  max-width: 34%; }
@@ -262,10 +264,11 @@
 <div class="panel">
   <div class="toolbar">
     <select id="devices" style="min-width:200px" title="输出设备：选择即连接"></select>
-    <select id="vstlist" style="min-width:200px" title="音源：选择即加载"></select>
+    <select id="vstlist" style="min-width:180px" title="音源（USER 槽：页面 + MIDI 键盘弹奏）"></select>
+    <select id="vstlist2" style="min-width:180px" title="音源（MODEL 槽：只接复述回弹，可不加载）"></select>
     <select id="midilist" style="min-width:160px" title="MIDI 输入 1：选择即接入"></select>
     <select id="midilist2" style="min-width:160px" title="MIDI 输入 2：第二路，可与第一路不同设备（同一设备不能两路同开）"></select>
-    <select id="programs" style="min-width:130px" title="音色"><option value="">（音色）</option></select>
+    <select id="programs" style="min-width:130px" title="音色（USER 槽）"><option value="">（音色）</option></select>
   </div>
   <div class="info">
     <div class="cell" id="c-driver" data-state="idle" data-act="panel"
@@ -283,9 +286,13 @@
         <span class="db" id="od1">-inf dB</span></div>
     </div>
     <div class="cell" id="c-vst" data-state="idle" data-act="editor"
-         data-hint="点击打开插件界面（Kontakt 需要在这里加载音色库）">
-      <div class="k"><i class="dot"></i>VST</div><div class="v" id="i-vst">-</div>
+         data-hint="USER 槽音源（页面 + MIDI 键盘弹奏）。点击打开插件界面（Kontakt 需要在这里加载音色库）">
+      <div class="k"><i class="dot"></i>VST·USER</div><div class="v" id="i-vst">-</div>
       <div class="v sub" id="i-program"></div></div>
+    <div class="cell" id="c-vst2" data-state="idle" data-act="editor2"
+         data-hint="MODEL 槽音源（只接复述回弹，两路互不打架）。点击打开插件界面；不加载时复述走 USER 槽">
+      <div class="k"><i class="dot"></i>VST·MODEL</div><div class="v" id="i-vst2">未加载</div>
+      <div class="v sub" id="i-vst2-sub">下拉框选择即加载</div></div>
     <div class="cell" id="c-midi" data-state="idle" data-act="midi"
          data-hint="点击重新扫描 MIDI 输入设备">
       <div class="k"><i class="dot"></i>MIDI 输入</div><div class="v" id="i-midi">-</div></div>
@@ -317,6 +324,24 @@
     </label>
     <label class="chk">力度 <input type="range" id="velocity" min="1" max="127" value="100"
       style="width:90px;vertical-align:middle"> <span id="velocity-val">100</span></label>
+    <label class="chk" title="混音台：USER/MODEL 两槽的音量与静音（管“听到什么”）；
+复述取音 = 复述/训练采集吃哪路信号（管“模型听到什么”，取增益前的干净信号）：
+user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听 MODEL 槽；mix=两槽相加">混音台
+      <span title="USER 槽音量">U</span><input type="range" id="mix-u" min="0" max="150" value="100"
+        style="width:64px;vertical-align:middle">
+      <span id="mix-u-v" style="min-width:26px;display:inline-block">100</span>
+      <button class="mini" id="mix-u-m" title="USER 槽静音（挂着的音不清，只是听不见）">静</button>
+      <span title="MODEL 槽音量">M</span><input type="range" id="mix-m" min="0" max="150" value="100"
+        style="width:64px;vertical-align:middle">
+      <span id="mix-m-v" style="min-width:26px;display:inline-block">100</span>
+      <button class="mini" id="mix-m-m" title="MODEL 槽静音">静</button>
+      <select id="mix-src" style="min-width:70px" title="复述/训练采集吃哪路信号（增益前）">
+        <option value="user" selected>取user</option>
+        <option value="model">取model</option>
+        <option value="mix">取mix</option>
+      </select>
+      <button class="mini" id="mix-duck" title="闪避（ducking）：模型回弹播放期间压制取音总线，防止模型把自己的声音又转写进去（回声反馈）。默认放开——取音=user 时模型声音本来就不进总线；取音=mix/model 时建议打开">闪</button>
+    </label>
     <label class="chk" title="复述取最近多少秒的音频">复述窗
       <select id="echo-sec" style="min-width:74px">
         <option value="3">3 秒</option>
@@ -392,12 +417,13 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const LS = { dev: 'piano_dev', vst: 'piano_vst', oct: 'piano_octave',
+const LS = { dev: 'piano_dev', vst: 'piano_vst', vst2: 'piano_vst2', oct: 'piano_octave',
              vel: 'piano_velocity', prog: 'piano_prog_', midi: 'piano_midi',
              midiname: 'piano_midi_name', size: 'piano_keysize',
              midi2: 'piano_midi2', midi2name: 'piano_midi2_name',
-             model: 'piano_model',
-             ecsec: 'piano_echo_sec', gap: 'piano_echo_gap' };
+             model: 'piano_model', auto: 'piano_echo_auto',
+             ecsec: 'piano_echo_sec', gap: 'piano_echo_gap',
+             mixer: 'piano_mixer' };
 // 两路 MIDI 输入的槽位配置：slot 是服务端引擎槽位（0/1），各自记住偏好
 const MIDI_SLOTS = [
   { slot: 0, sel: 'midilist',  lsIdx: LS.midi,  lsName: LS.midiname,   card: 'midi'  },
@@ -413,8 +439,10 @@ const KEY_SIZES = {
 let keySize = 61;
 let keyRange = KEY_SIZES[keySize];
 let engineState = 'closed';
-let vstLoaded = false;          // 服务端当前是否已加载 VST
+let vstLoaded = false;          // 服务端当前是否已加载 VST（USER 槽）
+let vst2Loaded = false;         // MODEL 槽音源是否已加载
 let wantVst = '';               // 用户期望的音源路径（'' = 不要音源）
+let wantVst2 = '';              // MODEL 槽音源路径（'' = 不加载，复述走 USER 槽）
 let midiBusy = false;           // MIDI 切换进行中（此时不要把下拉框重置掉）
 let midiLostNotified = false;   // “MIDI 被接管/释放”只记一次
 // 本页成功接入过 MIDI 的槽位（0/1）：快照据此判断“该槽位是不是被释放/被接管”，
@@ -489,7 +517,7 @@ function cardErr(name, detail) {
 // 保留、不被通用描述冲掉）已不代表当前状态，必须连同文本与灯一起清掉，
 // 否则这一轮哪怕正常，悬停提示里仍是上轮的旧错误，直到变绿才被覆盖
 function resetCards() {
-  for (const name of ['driver', 'vst', 'midi', 'midi2', 'echo']) {
+  for (const name of ['driver', 'vst', 'vst2', 'midi', 'midi2', 'echo']) {
     CARD_TEXT.delete(name);
     CARD_ERR.delete(name);
     const el = $('c-' + name);
@@ -1369,6 +1397,14 @@ function applySnapshot(j) {
     }
   }
   vstLoaded = !!(j.vst && j.vst.name);   // 切换设备时用于决定是否恢复音源
+  // MODEL 槽卡片：名称 + 换模型失败/双实例提醒等附属信息
+  const v2 = j.vst2 || {};
+  vst2Loaded = !!v2.name;
+  $('i-vst2').textContent = v2.name ? (v2.name + (v2.is_synth ? ' (VSTi)' : '')) : '未加载';
+  $('i-vst2-sub').textContent = v2.name
+    ? [v2.error ? ('出错: ' + v2.error) : '', v2.warn || ''].filter(Boolean).join(' · ')
+    : '下拉框选择即加载';
+  if (j.mixer) paintMixer(j.mixer);
   // MIDI 绑定在会话+槽位上：服务端已无某路 MIDI（会话过期）或已换成别的设备
   // （被其他页面抢占）时，那一路的下拉框归位，避免界面显示与实际持有者不符
   if (!midiBusy) {
@@ -1406,6 +1442,12 @@ function updateCards() {
   const vname = (j.vst && j.vst.name) || '';
   refreshCard('vst', vname ? (j.vst.error ? 'err' : 'ok') : (wantVst ? 'err' : 'idle'),
               vname ? vname : (wantVst ? '音源未加载' : '未选择音源'));
+  // MODEL 槽：没选（wantVst2 空）算正常空槽，选了没加载才算问题
+  // （warn 只是提醒如双实例 CPU 开销，不算错，副标题里已显示）
+  const v2name = (j.vst2 && j.vst2.name) || '';
+  refreshCard('vst2', v2name ? (j.vst2.error ? 'err' : 'ok')
+                             : (wantVst2 ? 'err' : 'idle'),
+              v2name ? v2name : (wantVst2 ? '音源未加载' : '未加载'));
   // 两路 MIDI 各自对账、各刷各的卡片：选中且服务端持有 = 就绪；服务端持有
   // 但与本页选择不符 = 被接管；本页选了却没持有 = 未接入（加载阶段正常，遮罩盖着）
   for (const { slot, sel, card } of MIDI_SLOTS) {
@@ -1447,13 +1489,21 @@ async function doConnect() {
   // 这里只在确实缺失时补加载（vst_load 在 running 时会自动 start）
   if (restorePath && !vstLoaded) {
     setCard('vst', 'busy', '正在加载音源');
-    const v = await post('/api/vst/load', { path: restorePath });
+    const v = await post('/api/vst/load', { path: restorePath, slot: 0 });
     if (v.ok) {
       setCard('vst', 'ok', '已加载音源: ' + v.vst.name);
       buildPrograms(v.vst);
     } else {
       cardErr('vst', '音源加载失败: ' + v.error);
     }
+    await refreshState();
+  }
+  // MODEL 槽同样补加载（两路互不影响，谁缺补谁）
+  if (wantVst2 && !vst2Loaded) {
+    setCard('vst2', 'busy', '正在加载 MODEL 槽音源');
+    const v = await post('/api/vst/load', { path: wantVst2, slot: 1 });
+    if (v.ok) setCard('vst2', 'ok', '已加载音源: ' + v.vst.name);
+    else cardErr('vst2', 'MODEL 槽加载失败: ' + v.error);
     await refreshState();
   }
   return true;
@@ -1467,9 +1517,10 @@ async function runCardAction(act) {
   if (act === 'panel') {
     const j = await post('/api/panel');
     if (!j.ok) console.warn('打开 ASIO 面板失败:', j.error);
-  } else if (act === 'editor') {
-    const j = await post('/api/vst/editor');
-    if (!j.ok) cardErr('vst', '插件界面: ' + j.error);
+  } else if (act === 'editor' || act === 'editor2') {
+    const slot = act === 'editor2' ? 1 : 0;
+    const j = await post('/api/vst/editor', { slot });
+    if (!j.ok) cardErr(slot ? 'vst2' : 'vst', '插件界面: ' + j.error);
   } else if (act === 'midi' || act === 'midi2') {
     // 点哪张卡就重新接入哪一路（列表本身两路共用，一起重扫）
     const slot = act === 'midi2' ? 1 : 0;
@@ -1498,43 +1549,68 @@ document.querySelectorAll('.info .cell[data-act]').forEach(el => {
   el.addEventListener('click', () => { runCardAction(el.dataset.act); });
 });
 
-// ---------------- VST ----------------
+// ---------------- VST（双槽：0=USER 用户弹奏，1=MODEL 复述回弹） ----------------
 async function refreshVstList() {
   const j = await get('/api/vst');
-  const sel = $('vstlist');
-  sel.innerHTML = '';
-  (j.plugins || []).forEach(p => {
+  const plugins = j.plugins || [];
+  // USER 槽：无空选项——不接音源就没法弹
+  const sel0 = $('vstlist');
+  sel0.innerHTML = '';
+  plugins.forEach(p => {
     const o = document.createElement('option');
     o.value = p.path;
     o.textContent = p.name;
-    sel.appendChild(o);
+    sel0.appendChild(o);
   });
-  if (!(j.plugins || []).length) {
+  if (!plugins.length) {
     const o = document.createElement('option');
     o.value = '';
     o.textContent = '（未找到 VST 目录/插件）';
-    sel.appendChild(o);
+    sel0.appendChild(o);
   }
-  // 首次使用（没记住任何选择）默认选中第一个插件并真正加载，
+  // USER 槽首次使用（没记住任何选择）默认选中第一个插件并真正加载，
   // 而不是“跳过加载还显示绿勾”
-  const choice = pickVst(lsGet(LS.vst, ''), j.plugins || []);
-  if (choice && sel.querySelector(`option[value="${CSS.escape(choice)}"]`)) {
-    sel.value = choice;
+  const choice = pickVst(lsGet(LS.vst, ''), plugins);
+  if (choice && sel0.querySelector(`option[value="${CSS.escape(choice)}"]`)) {
+    sel0.value = choice;
+  }
+  // MODEL 槽：首项空 = 不加载（复述走 USER 槽）；只在记住过时才预选——
+  // MODEL 槽不自动加载（省 CPU，且大多数时候复述跟着 USER 槽音色走就行）
+  const sel1 = $('vstlist2');
+  sel1.innerHTML = '<option value="">（MODEL 槽：不加载）</option>';
+  plugins.forEach(p => {
+    const o = document.createElement('option');
+    o.value = p.path;
+    o.textContent = p.name;
+    sel1.appendChild(o);
+  });
+  if (!plugins.length) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = '（未找到 VST 目录/插件）';
+    sel1.appendChild(o);
+  }
+  const pref1 = lsGet(LS.vst2, '');
+  if (pref1 && sel1.querySelector(`option[value="${CSS.escape(pref1)}"]`)) {
+    sel1.value = pref1;
   }
 }
 
-async function doVstLoad() {
-  const path = $('vstlist').value;
-  if (!path) { cardErr('vst', '未选择 VST 插件'); return false; }
-  setCard('vst', 'busy', '正在加载 VST');
-  const j = await post('/api/vst/load', { path });
-  if (!j.ok) { cardErr('vst', 'VST 加载失败: ' + j.error); return false; }
-  localStorage.setItem(LS.vst, path);
-  wantVst = path;                 // 记住音源选择（切设备后按它补加载）
+async function doVstLoad(slot = 0) {
+  const sel = slot ? $('vstlist2') : $('vstlist');
+  const card = slot ? 'vst2' : 'vst';
+  const path = sel.value;
+  if (!path) { cardErr(card, '未选择 VST 插件'); return false; }
+  setCard(card, 'busy', '正在加载 VST');
+  const j = await post('/api/vst/load', { path, slot });
+  if (!j.ok) { cardErr(card, 'VST 加载失败: ' + j.error); return false; }
+  localStorage.setItem(slot ? LS.vst2 : LS.vst, path);
+  if (slot) wantVst2 = path; else wantVst = path;   // 切设备后按它补加载
   const v = j.vst;
-  setCard('vst', v.error ? 'err' : 'ok',
+  setCard(card, v.error ? 'err' : 'ok',
           'VST: ' + v.name + (v.error ? '（' + v.error + '）' : ''));
-  buildPrograms(v);
+  if (slot) $('i-vst2-sub').textContent = v.warn || '';
+  else buildPrograms(v);
   await refreshState();
   return true;
 }
@@ -1597,7 +1673,25 @@ $('vstlist').onchange = async () => {
   if (!path) return;              // （未找到插件）占位：没有可加载的
   localStorage.setItem(LS.vst, path);
   panic();
-  await doVstLoad();
+  await doVstLoad(0);
+};
+
+// MODEL 槽音源：选空项 = 卸载（复述回落到 USER 槽）
+$('vstlist2').onchange = async () => {
+  const path = $('vstlist2').value;
+  if (!path) {
+    localStorage.removeItem(LS.vst2);
+    wantVst2 = '';
+    panic();
+    setCard('vst2', 'busy', '正在卸载 MODEL 槽音源');
+    const j = await post('/api/vst/unload', { slot: 1 });
+    if (!j.ok) cardErr('vst2', 'MODEL 槽卸载失败: ' + j.error);
+    await refreshState();
+    return;
+  }
+  localStorage.setItem(LS.vst2, path);
+  panic();
+  await doVstLoad(1);
 };
 
 // MIDI：先断开该路旧设备，再接入新选的设备（只动这一路，另一路不受影响）
@@ -1869,6 +1963,23 @@ async function bootstrap() {
 
   // 用户期望的音源先就位：doConnect 切驱动后要靠它恢复音源
   wantVst = vstPref();
+  wantVst2 = lsGet(LS.vst2, '');   // MODEL 槽：记住过才恢复，没记过就空着
+
+  // 混音台：引擎内存里没有跨重启的状态，刷新/server 重启后按本地存档恢复
+  // （发给服务端 + 状态帧回显到 UI；没存过就走引擎默认，用户全 100%/不静音）
+  try {
+    const savedMixer = lsGet(LS.mixer, '');
+    if (savedMixer) {
+      const m = JSON.parse(savedMixer);
+      if (m && (Array.isArray(m.gains) || Array.isArray(m.mutes) || m.echo_src)) {
+        post('/api/mixer', m);
+      }
+    }
+  } catch (e) { /* 存档坏了就走默认 */ }
+
+  // 自动复述开关：记住开着就恢复。模型没就绪也安全——/api/echo/config 只置
+  // 服务端 flag，自动触发等模型 ready 后才真正跑；卡片上会显示未加载可点加载
+  if (lsGet(LS.auto, '') === '1') echoSet(true).catch(() => {});
 
   // 初始状态：供后续判断是否已加载（避免重复装载）
   let st0 = null;
@@ -1982,6 +2093,7 @@ async function bootstrap() {
 
   // 下拉框里的选择已校验过「插件是否还存在」
   wantVst = $('vstlist').value;
+  wantVst2 = $('vstlist2').value;   // 空串 = 不加载 MODEL 槽
 
   // 阶段 3：设备已就绪，这时加载音源 / 接入 MIDI 才不会被 open 踢掉
   const trackD = (async () => {
@@ -1992,12 +2104,15 @@ async function bootstrap() {
       if (st.vst && st.vst.name) {
         setStep('vst', 'done', st.vst.name);          // 已随设备连接一起加载
       } else if ($('vstlist').value) {
-        const ok = await doVstLoad();
+        const ok = await doVstLoad(0);
         setStep('vst', ok ? 'done' : 'warn', ok ? '' : '加载失败');
       } else {
         // 没选到音源就不该显示绿勾：那会让用户以为已加载
         setStep('vst', 'warn', '未选择音源');
       }
+      // MODEL 槽：记住过偏好且服务端还没有 -> 静默补载（失败不挡进入，
+      // 卡片上会亮红/提示，可随时在下拉框换或卸掉）
+      if (wantVst2 && !(st.vst2 && st.vst2.name)) await doVstLoad(1);
     } catch (e) {
       setStep('vst', 'warn', String(e));
     }
@@ -2249,6 +2364,7 @@ async function echoSet(on) {
   // mark 冻结判定永远是同一个值（判定方式不变，只是可调）
   const body = { enabled: on, auto: on, seconds: +$('echo-sec').value,
                  auto_gap: +$('echo-gap').value };
+  localStorage.setItem(LS.auto, on ? '1' : '0');   // 开关本身也记住，刷新后恢复
   const j = await post('/api/echo/config', body);
   echoOn = !!(j && j.ok && j.state && j.state.enabled);
   paintEchoCard(j && j.state);
@@ -2457,6 +2573,65 @@ $('echo-stop').onclick = async () => {
 // 自动复述开关：开=监听提交都交给服务端（模型没加载会顺手加载）；
 // 关=停掉自动复述（模型保持加载，卡片/模型…仍可管模型）
 $('echo-auto').onclick = () => echoSet(!echoOn);
+
+// ---------------- 混音台 ----------------
+// 状态在服务端引擎里（SSE 每帧回显），前端只是控制面：拖 fader/点静音/换取音
+// 口径都 POST /api/mixer，改完由状态帧把真实值刷回来。
+// 回显时不动正被拖着的控件（activeElement 判断），否则会跟手指打架。
+function paintMixer(m) {
+  const put = (input, label, val) => {
+    if (document.activeElement !== input) input.value = Math.round(val * 100);
+    label.textContent = Math.round(val * 100);
+  };
+  if (!Array.isArray(m.gains) || m.gains.length < 2) return;
+  put($('mix-u'), $('mix-u-v'), m.gains[0]);
+  put($('mix-m'), $('mix-m-v'), m.gains[1]);
+  const mu = Array.isArray(m.mutes) && m.mutes[0];
+  const mm = Array.isArray(m.mutes) && m.mutes[1];
+  $('mix-u-m').classList.toggle('on', !!mu);
+  $('mix-m-m').classList.toggle('on', !!mm);
+  $('mix-u-m').textContent = mu ? '哑' : '静';
+  $('mix-m-m').textContent = mm ? '哑' : '静';
+  if (m.echo_src && document.activeElement !== $('mix-src')) {
+    $('mix-src').value = m.echo_src;
+  }
+  const duck = !!m.echo_duck;
+  $('mix-duck').classList.toggle('on', duck);
+  $('mix-duck').textContent = duck ? '闪开' : '闪';
+  // 服务端权威状态 -> 本地存档（值变化才写，别每帧都写 localStorage）
+  try {
+    const snap = JSON.stringify({ gains: [m.gains[0], m.gains[1]],
+                                  mutes: [!!mu, !!mm], echo_src: m.echo_src,
+                                  echo_duck: duck });
+    if (snap !== lsGet(LS.mixer, '')) localStorage.setItem(LS.mixer, snap);
+  } catch (e) { /* ignore */ }
+}
+let mixSending = null;   // 防抖：拖动 fader 每 80ms 发一次，松手再发终值
+async function sendMixer(patch) {
+  try { await post('/api/mixer', patch); } catch (e) { console.warn('[mixer]', e); }
+}
+function mixerFader(slot) {
+  const input = slot ? $('mix-m') : $('mix-u');
+  const label = slot ? $('mix-m-v') : $('mix-u-v');
+  input.addEventListener('input', () => {
+    label.textContent = input.value;
+    clearTimeout(mixSending);
+    mixSending = setTimeout(() =>
+      sendMixer({ gains: [+$('mix-u').value / 100, +$('mix-m').value / 100] }), 80);
+  });
+  input.addEventListener('change', () =>
+    sendMixer({ gains: [+$('mix-u').value / 100, +$('mix-m').value / 100] }));
+}
+mixerFader(0);
+mixerFader(1);
+$('mix-u-m').onclick = () =>
+  sendMixer({ mutes: [!$('mix-u-m').classList.contains('on'), $('mix-m-m').classList.contains('on')] });
+$('mix-m-m').onclick = () =>
+  sendMixer({ mutes: [$('mix-u-m').classList.contains('on'), !$('mix-m-m').classList.contains('on')] });
+$('mix-src').onchange = () => sendMixer({ echo_src: $('mix-src').value });
+// 闪避：开 = 模型播放期间压制取音总线（取音=mix/model 时防自激）；默认放开
+$('mix-duck').onclick = () =>
+  sendMixer({ echo_duck: !$('mix-duck').classList.contains('on') });
 
 bootstrap();
 </script>

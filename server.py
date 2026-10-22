@@ -325,20 +325,28 @@ class Handler(BaseHTTPRequestHandler):
             # 现场取证：播放时录 2 秒，插件输出与驱动写出各存一份 WAV
             self._json(engine.probe(float(body.get("seconds", 2.0))))
         elif path == "/api/vst/load":
-            self._json(engine.vst_load(body.get("path", "")))
+            self._json(engine.vst_load(body.get("path", ""),
+                                       slot=int(body.get("slot", 0))))
         elif path == "/api/vst/unload":
-            self._json(engine.vst_unload())
+            self._json(engine.vst_unload(slot=int(body.get("slot", 0))))
         elif path == "/api/vst/program":
-            self._json(engine.vst_set_program(int(body.get("index", 0))))
+            self._json(engine.vst_set_program(int(body.get("index", 0)),
+                                              slot=int(body.get("slot", 0))))
         elif path == "/api/vst/param":
             self._json(engine.vst_set_param(int(body.get("index", 0)),
-                                            float(body.get("value", 0.0))))
+                                            float(body.get("value", 0.0)),
+                                            slot=int(body.get("slot", 0))))
         elif path == "/api/vst/editor":
             # 打开/关闭插件界面：Kontakt 这类空宿主必须在这里加载音色库
-            self._json(engine.vst_editor())
+            self._json(engine.vst_editor(slot=int(body.get("slot", 0))))
         elif path == "/api/vst/save":
             # 手动保存音源配置（chunk）；平时在卸载/切换/退出时也会自动保存
-            self._json(engine.vst_save_state())
+            self._json(engine.vst_save_state(slot=int(body.get("slot", 0))))
+        elif path == "/api/mixer":
+            # 混音台：每槽增益/静音 + 复述取音口径（user/model/mix）
+            self._json(engine.set_mixer(gains=body.get("gains"),
+                                        mutes=body.get("mutes"),
+                                        echo_src=body.get("echo_src")))
         elif path == "/api/note":
             # 弹奏：低延迟路径，不走 engine 命令队列；但按会话记账，
             # 会话结束时由 SessionStore 补发 note_off，避免残音

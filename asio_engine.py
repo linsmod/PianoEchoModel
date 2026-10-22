@@ -296,7 +296,7 @@ def _editor_wndproc(hwnd, msg, wparam, lparam):
     eng = _EDITOR_OWNERS.get(key)
     if msg == WM_CLOSE:
         if eng is not None:
-            eng._editor_on_close()      # 先保存配置，再 effEditClose + 销毁窗口
+            eng._editor_on_close(hwnd)  # 先保存配置，再 effEditClose + 销毁窗口
         else:
             _user32.DestroyWindow(hwnd)
         return 0
@@ -304,7 +304,7 @@ def _editor_wndproc(hwnd, msg, wparam, lparam):
         _EDITOR_OWNERS.pop(key, None)
         return 0
     if msg == WM_SIZE and eng is not None:
-        eng._editor_resize()            # 让插件子窗口跟着父窗口缩放
+        eng._editor_resize(hwnd)        # 让插件子窗口跟着父窗口缩放
         return 0
     return _user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
@@ -711,7 +711,7 @@ def audio_stats(x):
 # （vstparam / vstprogram 这类高频且不改变 presentation 的命令不推，避免刷屏）
 _STATUS_CMDS = frozenset((
     "open", "close", "start", "stop",
-    "vstload", "vstunload", "midiopen", "midiclose",
+    "vstload", "vstunload", "midiopen", "midiclose", "mixer",
     "panel", "tone", "recstart", "recstop",
 ))
 
@@ -818,6 +818,11 @@ class UIThread(object):
 PORT_USER, PORT_WEB, PORT_ECHO = 1, 2, 3
 PORT_NAMES = {PORT_USER: "MIDI1", PORT_WEB: "MIDI2", PORT_ECHO: "MIDI3"}
 
+# VST 槽位：0=USER（用户弹奏：页面 + MIDI 键盘），1=MODEL（复述回弹专用）。
+# 两槽各自持一个插件实例，回调里混音后写驱动；port→槽映射见 _slot_for_port。
+SLOT_USER, SLOT_MODEL = 0, 1
+SLOT_NAMES = {SLOT_USER: "USER", SLOT_MODEL: "MODEL"}
+
 
 class AsioEngine(object):
     # 活动音记账的兜底上限：真弹不到这个数，超了说明 note off 丢了
@@ -891,10 +896,19 @@ class AsioEngine(object):
         # 自己上轮回弹的声音当输入再转写，auto 模式下形成回声反馈
         self._echo_mute = False
 
-        # VST 插件：在音频回调（bufferSwitch）内处理，替代测试音/静音
-        self.vst = None
-        self.vst_info = {}
+        # VST 插件（双槽位）：在音频回调（bufferSwitch）内各自处理再混音。
+        #   槽 0 = USER：用户弹奏（WebUI + MIDI 键盘，port USER/WEB）
+        #   槽 1 = MODEL：复述回弹（port ECHO）专用，两路声音互不打架
+        self.vsts = {SLOT_USER: None, SLOT_MODEL: None}
+        self.vst_infos = {SLOT_USER: {}, SLOT_MODEL: {}}
         self._active_notes = set()   # (port, channel, note) 尚未收到 note off 的音
+        # 混音台：每槽增益/静音 + 复述取音口径（转写/采集吃哪路，pre-gain）。
+        # echo_duck = 闪避（ducking）：模型回弹播放期间压制取音总线（防回声反馈）。
+        # 默认关（放开）——echo_src=user 时模型声音本来就不进取音，压制反而会把
+        # 用户跟着弹的音一起吃掉；取音=mix/model 时才有反馈风险，建议开。
+        # 走命令队列改（"mixer" 命令），回调里逐块只读
+        self._mixer = {"gains": [1.0, 1.0], "mutes": [False, False],
+                       "echo_src": "user", "echo_duck": False}
         # MIDI 输入设备（winmm，见 midi_input.py）：两个独立槽位，可同时各接一路
         self.midis = {}       # slot -> MidiInput
         self.midi_info = {}   # slot -> {"index": int, "name": str}
@@ -921,13 +935,15 @@ class AsioEngine(object):
         self._panel_thread = None
         self._panel_tid = None
 
-        # 插件界面窗口：建在 UI 线程上（见 UIThread），_editor_tick 在那边维护
-        self._editor_hwnd = None
+        # 插件界面窗口：建在 UI 线程上（见 UIThread），_editor_tick 在那边维护。
+        # 每槽一个窗口；_editor_slots 反查 hwnd->slot（窗口过程按它分派）
+        self._editor_hwnds = {SLOT_USER: None, SLOT_MODEL: None}
+        self._editor_slots = {}       # hwnd -> slot
         self._editor_last_idle = 0.0
         # 音源配置（chunk）自动保存：插件通过 audioMasterAutomate 报“脏”，
-        # 安静 2 秒后落盘；关窗口/卸载/退出时再补一次
-        self._vst_saved_at = 0.0
-        self._vst_autosave_try = 0.0
+        # 安静 2 秒后落盘；关窗口/卸载/退出时再补一次（按槽各记各的）
+        self._vst_saved_at = {SLOT_USER: 0.0, SLOT_MODEL: 0.0}
+        self._vst_autosave_try = {SLOT_USER: 0.0, SLOT_MODEL: 0.0}
         # 插件通过 audioMasterSizeWindow 请求的编辑器尺寸（由 UI 线程应用）
         self._editor_req_size = (0, 0)
         # 插件生命周期（load/effOpen/effEdit*/effClose）全部在 UI 线程执行
@@ -958,59 +974,65 @@ class AsioEngine(object):
         return ui.call(fn, timeout=timeout)
 
     def _editor_tick(self):
-        """UI 线程每轮调用：用户关窗口 -> 存配置 + effEditClose；否则定时 effEditIdle。"""
-        hwnd = getattr(self, "_editor_hwnd", None)
-        if not hwnd:
-            return
-        v = self.vst
-        if not _user32.IsWindow(hwnd):
-            # 用户点了标题栏的 X：窗口已销毁，先落盘再通知插件收尾
-            self._editor_hwnd = None
-            if v is not None and getattr(v, "dirty_at", 0.0) > self._vst_saved_at:
-                try:
-                    self.save_vst_state()
-                except Exception:  # noqa: BLE001
-                    pass
-            if v is not None and getattr(v, "editor_opened", False):
-                try:
-                    v.editor_close()
-                except Exception:  # noqa: BLE001
-                    pass
-            return
+        """UI 线程每轮调用：用户关窗口 -> 存配置 + effEditClose；否则定时 effEditIdle。
 
-        # 插件请求过新尺寸：把窗口调到刚好装下编辑器（不留空白）
-        req = getattr(self, "_editor_req_size", (0, 0))
-        if req[0] > 0 and req[1] > 0:
-            self._editor_req_size = (0, 0)
-            self._apply_editor_size(req[0], req[1])
-
-        # 自动保存：插件报过“我变了”，且已安静 2 秒 -> 落盘（相当于 DAW 的自动保存）
-        if v is not None:
-            dirty_at = getattr(v, "dirty_at", 0.0)
-            if (dirty_at > self._vst_saved_at
-                    and time.time() - dirty_at > 2.0
-                    and time.time() - self._vst_autosave_try > 5.0):
-                self._vst_autosave_try = time.time()
-                try:
-                    self.save_vst_state()
-                except Exception:  # noqa: BLE001
-                    pass
+        两个槽各查各的窗口/实例；同一线程上开两个插件界面没有问题
+        （窗口必须归创建它的线程管，UIThread 正是为此存在）。
+        """
         now = time.time()
-        if now - getattr(self, "_editor_last_idle", 0.0) >= 0.05:
-            self._editor_last_idle = now
+        idle_due = now - getattr(self, "_editor_last_idle", 0.0) >= 0.05
+        for slot in (SLOT_USER, SLOT_MODEL):
+            hwnd = self._editor_hwnds.get(slot)
+            v = self.vsts.get(slot)
+            if hwnd and not _user32.IsWindow(hwnd):
+                # 用户点了标题栏的 X：窗口已销毁，先落盘再通知插件收尾
+                self._editor_hwnds[slot] = None
+                self._editor_slots.pop(int(hwnd), None)
+                if v is not None and getattr(v, "dirty_at", 0.0) > self._vst_saved_at[slot]:
+                    try:
+                        self.save_vst_state(slot)
+                    except Exception:  # noqa: BLE001
+                        pass
+                if v is not None and getattr(v, "editor_opened", False):
+                    try:
+                        v.editor_close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                continue
+            if not hwnd:
+                continue
+            v = self.vsts.get(slot)
+            # 插件请求过新尺寸：把窗口调到刚好装下编辑器（不留空白）
+            req = getattr(self, "_editor_req_size", (0, 0))
+            if req[0] > 0 and req[1] > 0:
+                self._editor_req_size = (0, 0)
+                self._apply_editor_size(hwnd, req[0], req[1])
+            # 自动保存：插件报过“我变了”，且已安静 2 秒 -> 落盘（相当于 DAW 的自动保存）
             if v is not None:
+                dirty_at = getattr(v, "dirty_at", 0.0)
+                if (dirty_at > self._vst_saved_at[slot]
+                        and time.time() - dirty_at > 2.0
+                        and time.time() - self._vst_autosave_try[slot] > 5.0):
+                    self._vst_autosave_try[slot] = time.time()
+                    try:
+                        self.save_vst_state(slot)
+                    except Exception:  # noqa: BLE001
+                        pass
+            if idle_due and v is not None:
                 try:
                     v.editor_idle()   # Kontakt 靠它刷新画面
                 except Exception:  # noqa: BLE001
                     pass
+        if idle_due:
+            self._editor_last_idle = now
 
-    def _editor_on_close(self):
+    def _editor_on_close(self, hwnd):
         """WM_CLOSE（用户点 X）：落盘配置 -> effEditClose -> 销毁窗口。"""
-        hwnd = getattr(self, "_editor_hwnd", None)
-        v = self.vst
-        if v is not None and getattr(v, "dirty_at", 0.0) > getattr(self, "_vst_saved_at", 0.0):
+        slot = self._editor_slots.get(int(hwnd or 0), SLOT_USER)
+        v = self.vsts.get(slot)
+        if v is not None and getattr(v, "dirty_at", 0.0) > self._vst_saved_at[slot]:
             try:
-                self.save_vst_state()
+                self.save_vst_state(slot)
             except Exception:  # noqa: BLE001
                 pass
         if v is not None and getattr(v, "editor_opened", False):
@@ -1018,16 +1040,16 @@ class AsioEngine(object):
                 v.editor_close()
             except Exception:  # noqa: BLE001
                 pass
-        self._editor_hwnd = None
+        self._editor_hwnds[slot] = None
+        self._editor_slots.pop(int(hwnd or 0), None)
         if hwnd and _user32.IsWindow(hwnd):
             try:
                 _user32.DestroyWindow(hwnd)
             except Exception:  # noqa: BLE001
                 pass
 
-    def _editor_resize(self):
+    def _editor_resize(self, hwnd):
         """WM_SIZE：把插件子窗口拉伸到父窗口 client 区域。"""
-        hwnd = getattr(self, "_editor_hwnd", None)
         if not hwnd:
             return
         rc = wintypes.RECT()
@@ -1045,9 +1067,8 @@ class AsioEngine(object):
         """插件要求改尺寸（audioMasterSizeWindow）——可能来自任意线程，只记录。"""
         self._editor_req_size = (int(w), int(h))
 
-    def _apply_editor_size(self, w, h):
+    def _apply_editor_size(self, hwnd, w, h):
         """把窗口客户区精确调到插件要的尺寸（不多渲染空白）。"""
-        hwnd = getattr(self, "_editor_hwnd", None)
         if not hwnd or w <= 0 or h <= 0:
             return
         ww, wh = window_size_for_client(w, h)
@@ -1149,44 +1170,60 @@ class AsioEngine(object):
     # 曾改为“在 HTTP 线程直接加载”以与 ASIO 连接并行，实测会与时序竞争导致
     # CoCreateInstance 返回 0x800401F0（CO_E_NOTINITIALIZED）——Windows 层的
     # COM/DLL 初始化竞态，依赖反转治不了，只能串行或重试。故改回串行。
-    def vst_load(self, path):
-        return self._post("vstload", {"path": path})
+    def vst_load(self, path, slot=SLOT_USER):
+        return self._post("vstload", {"path": path, "slot": int(slot)})
 
-    def vst_unload(self):
-        return self._post("vstunload")
+    def vst_unload(self, slot=SLOT_USER):
+        return self._post("vstunload", {"slot": int(slot)})
 
-    def vst_set_program(self, index):
-        return self._post("vstprogram", {"index": index})
+    def vst_set_program(self, index, slot=SLOT_USER):
+        return self._post("vstprogram", {"index": index, "slot": int(slot)})
 
-    def vst_set_param(self, index, value):
-        return self._post("vstparam", {"index": index, "value": value})
+    def vst_set_param(self, index, value, slot=SLOT_USER):
+        return self._post("vstparam", {"index": index, "value": value,
+                                       "slot": int(slot)})
 
-    def vst_editor(self):
+    def vst_editor(self, slot=SLOT_USER):
         """打开/关闭插件界面（Kontakt 必须先在里面加载音色库）。"""
-        return self._post("vstpanel")
+        return self._post("vstpanel", {"slot": int(slot)})
 
-    def vst_save_state(self):
+    def vst_save_state(self, slot=SLOT_USER):
         """手动保存音源配置（等价于 DAW 的“保存工程”）。"""
-        return self._post("vstsave")
+        return self._post("vstsave", {"slot": int(slot)})
+
+    def set_mixer(self, gains=None, mutes=None, echo_src=None):
+        """混音台：每槽增益/静音 + 复述取音口径。走命令队列，改完推状态帧。"""
+        args = {}
+        if gains is not None:
+            args["gains"] = list(gains)
+        if mutes is not None:
+            args["mutes"] = list(mutes)
+        if echo_src is not None:
+            args["echo_src"] = echo_src
+        return self._post("mixer", args)
 
     # ---------------- 音源配置（chunk）落盘 ----------------
-    def _vst_state_file(self, path=None):
-        """每个插件一个状态文件：vst_state/<插件名>-<路径哈希>.bin。"""
-        path = path or (self.vst_info or {}).get("path") or ""
+    def _vst_state_file(self, path=None, slot=SLOT_USER):
+        """每个（槽位, 插件）一个状态文件：vst_state/s<槽>-<插件名>-<路径哈希>.bin。
+
+        槽位进文件名：两个槽加载同一个插件（如都开 Pianoteq）时各存各的
+        音色配置，不会互相覆盖。
+        """
+        path = path or (self.vst_infos.get(slot) or {}).get("path") or ""
         if not path:
             return None
         base = "".join(c if (c.isalnum() or c in "._-") else "_"
                        for c in os.path.basename(path))[:40]
         digest = hashlib.sha1(path.lower().encode("utf-8", "replace")).hexdigest()[:12]
-        return os.path.join(VST_STATE_DIR, "%s-%s.bin" % (base, digest))
+        return os.path.join(VST_STATE_DIR, "s%d-%s-%s.bin" % (slot, base, digest))
 
-    def _store_chunk(self, v, target=None, lock=True):
+    def _store_chunk(self, v, target=None, lock=True, slot=SLOT_USER):
         """把插件状态块写盘（Kontakt 的库/乐器/输出映射都在里面）。
 
-        lock=False 用于“实例已经从 self.vst 摘掉/尚未发布”的场景：此时音频回调和
+        lock=False 用于“实例已经从槽位摘掉/尚未发布”的场景：此时音频回调和
         按键都碰不到它，没必要再抢音频锁（抢了只会让加载/卸载期间的输入卡住）。
         """
-        target = target or self._vst_state_file()
+        target = target or self._vst_state_file(slot=slot)
         if v is None or not target:
             return {"ok": False, "error": "没有插件路径"}
         try:
@@ -1207,18 +1244,18 @@ class AsioEngine(object):
             os.replace(tmp, target)   # 原子替换：写一半崩了也不会毁掉旧状态
         except OSError as e:
             return {"ok": False, "error": "写状态文件失败: %s" % e}
-        self._vst_saved_at = time.time()
+        self._vst_saved_at[slot] = time.time()
         return {"ok": True, "file": target, "bytes": len(data)}
 
-    def save_vst_state(self):
-        return self._store_chunk(self.vst, lock=True)
+    def save_vst_state(self, slot=SLOT_USER):
+        return self._store_chunk(self.vsts.get(slot), lock=True, slot=slot)
 
-    def _restore_vst_state(self, v):
+    def _restore_vst_state(self, v, slot=SLOT_USER):
         """加载插件后把上次保存的状态块塞回去（等价于 DAW 打开工程时的 effSetChunk）。
 
         在实例发布之前调用，所以不需要持音频锁。
         """
-        target = self._vst_state_file()
+        target = self._vst_state_file(slot=slot)
         if not target or not os.path.exists(target):
             return {"ok": False, "reason": "无保存的状态"}
         try:
@@ -1232,30 +1269,34 @@ class AsioEngine(object):
             return {"ok": False, "error": "恢复失败: %s: %s" % (type(e).__name__, e)}
         return {"ok": bool(ok), "bytes": len(data)}
 
-    def _destroy_vst(self):
-        """销毁当前插件：存状态块 -> 关编辑器 -> 放音 -> mains off -> effClose。
+    def _destroy_vst(self, slot=SLOT_USER):
+        """销毁指定槽的插件：存状态块 -> 关编辑器 -> 放音 -> mains off -> effClose。
 
+        只清本槽的挂音（按 port 反查槽位），另一槽的声音不受影响。
         实测结论（probe_reinstantiate.py，Kontakt 8 Portable x64）：
           * 每个创建过的实例都必须 effClose，漏一个进程退出时就 0xC0000005 访问冲突；
           * "启动过 -> 卸载 -> 再实例化" 完全正常（3/3 成功），无需驻留缓存；
           * 曾经猜测的"再实例化必崩"是并发竞态造成的误判，已由串行化修复。
         """
         # 编辑器窗口和它引用的实例都必须先收尾（顺序：effEditClose -> effClose）
-        self._close_vst_editor()
+        self._close_vst_editor(slot)
         with self._vst_lock:   # 等音频回调里正在进行的 process() 退出
-            v, self.vst = self.vst, None
+            v = self.vsts.get(slot)
+            self.vsts[slot] = None
             # 实例即将 effClose：挂着的声音随之中断。先按各音自己的 port 补
-            # off 记账再清活动音集合——静默清账的话页面拿不到 off，卷轴上会
+            # off 记账再清掉本槽的活动音——静默清账的话页面拿不到 off，卷轴上会
             # 留下无结尾的音（刷新后新页面重载音源、引擎关闭都走这里）
             for port, ch, note in list(self._active_notes):
-                self._log_note(self._echo_samples, note, False, 0, port, ch)
-            self._active_notes = set()
-        target = self._vst_state_file()   # vst_info 清空之前先把路径算好
+                if self._slot_for_port(port) == slot:
+                    self._log_note(self._echo_samples, note, False, 0, port, ch)
+            self._active_notes = {k for k in self._active_notes
+                                  if self._slot_for_port(k[0]) != slot}
+        target = self._vst_state_file(slot=slot)   # vst_info 清空之前先把路径算好
         if v is not None:
             # 相当于 DAW 保存工程：把当前音源配置存下来，下次加载自动恢复。
             # 实例已摘除（谁都碰不到），所以不用持锁，effClose/写盘慢也不影响音频与按键。
             try:
-                self._store_chunk(v, target, lock=False)
+                self._store_chunk(v, target, lock=False, slot=slot)
             except Exception:  # noqa: BLE001
                 pass
             try:
@@ -1266,8 +1307,18 @@ class AsioEngine(object):
                 v.unload()
             except Exception:  # noqa: BLE001
                 pass
-        self.vst_info = {}
-        self._active_notes = set()
+        self.vst_infos[slot] = {}
+
+    @staticmethod
+    def _slot_for_port(port):
+        """音符去哪个 VST 槽：模型回弹（PORT_ECHO）走 MODEL 槽，
+        用户弹奏（WebUI/MIDI 键盘）走 USER 槽——两路互不打架。"""
+        return SLOT_MODEL if port == PORT_ECHO else SLOT_USER
+
+    def _destroy_all_vst(self):
+        """两个槽的插件全部卸载（引擎关闭/驱动丢弃时）。"""
+        self._destroy_vst(SLOT_USER)
+        self._destroy_vst(SLOT_MODEL)
 
     def _log_note(self, sp, note, on, vel, port, ch):
         """按键日志记账（调用方必须持有 self._vst_lock）。
@@ -1299,11 +1350,14 @@ class AsioEngine(object):
 
         port 标定事件归属（见类常量）：默认 PORT_WEB = WebUI 页面弹奏；
         复述回弹传 PORT_ECHO（不计入 gap 的 ground truth）。
+        音符同时按 port 路由到对应 VST 槽（用户→USER，模型→MODEL）。
         """
         with self._vst_lock:   # 与 _destroy_vst 的 effClose 互斥
-            v = self.vst
+            slot = self._slot_for_port(port)
+            v = self.vsts.get(slot)
             if v is None:
-                return {"ok": False, "error": "尚未加载 VST 插件"}
+                return {"ok": False,
+                        "error": "尚未加载 VST 插件（%s 槽）" % SLOT_NAMES[slot]}
             # 音频链路没就绪（正在连接/切换/启动）时不入队：
             # 这些事件会在恢复后的第一块里一次性弹出，听感就是一串爆音
             if self.state != "running" or not v.running:
@@ -1321,6 +1375,7 @@ class AsioEngine(object):
         这时直接 all notes off 并清空，别让高亮和插件里一直挂着几十个音。
         键含 port：不同来路的同一个 (channel, note) 是各自独立的音——
         WebUI 按着 C4 时 MIDI 设备再弹 C4，不该互相抵消。
+        兜底只清本槽（port 反查）的音，另一槽的声音不动。
         """
         self._active_notes.add((int(port), channel & 0x0F, note & 0x7F))
         if len(self._active_notes) <= self.MAX_TRACKED_NOTES:
@@ -1330,13 +1385,16 @@ class AsioEngine(object):
                 v.all_notes_off(0)
             except Exception:  # noqa: BLE001
                 pass
-        self._active_notes = set()
+        slot = self._slot_for_port(port)
+        self._active_notes = {k for k in self._active_notes
+                              if self._slot_for_port(k[0]) != slot}
 
     def note_off(self, note, channel=0, port=PORT_WEB):
         with self._vst_lock:
-            if self.vst is None:
+            v = self.vsts.get(self._slot_for_port(port))
+            if v is None:
                 return {"ok": False, "error": "尚未加载 VST 插件"}
-            self.vst.note_off(note, channel)
+            v.note_off(note, channel)
             self._active_notes.discard((int(port), channel & 0x0F, note & 0x7F))
             self._log_note(self._echo_samples, note, False, 0, port, channel)
         return {"ok": True}
@@ -1351,8 +1409,10 @@ class AsioEngine(object):
         if k > self._echo_cap:
             x = x[-self._echo_cap:]
             k = x.size
-        if self._echo_mute:
-            # 复述播放中：写静音但保持 _echo_samples 时间基连续
+        if self._echo_mute and self._mixer.get("echo_duck"):
+            # 复述播放中且混音台开了闪避：写静音但保持 _echo_samples 时间基连续。
+            # 闪避关（默认放开）时模型播放照常进取音总线——echo_src=user 下没有
+            # 反馈问题；mix/model 口径下用户得自己权衡（开了就压，防止自激）
             x = np.zeros(k, dtype=np.float32)
         p = self._echo_pos
         end = p + k
@@ -1366,7 +1426,11 @@ class AsioEngine(object):
         self._echo_samples += k
 
     def set_echo_mute(self, on):
-        """复述播放期间把回写音频静音（见 _echo_push）。播放线程成对调用。"""
+        """复述播放期间的闪避标记（播放线程成对调用）。
+
+        只是个标记：真正压不压制取音总线由混音台的 echo_duck 决定
+        （见 _echo_push），默认放开。
+        """
         self._echo_mute = bool(on)
 
     def echo_audio(self, seconds=6.0):
@@ -1427,9 +1491,15 @@ class AsioEngine(object):
 
     def all_notes_off(self, channel=0):
         with self._vst_lock:
-            if self.vst is None:
+            if not any(self.vsts.values()):
                 return {"ok": False, "error": "尚未加载 VST 插件"}
-            self.vst.all_notes_off(channel)
+            for v in self.vsts.values():
+                if v is None:
+                    continue
+                try:
+                    v.all_notes_off(channel)
+                except Exception:  # noqa: BLE001
+                    pass
             # 这些音确实被止了：按各音自己的 port 补 off 记账。静默清账的话
             # 页面（/api/notes/off、复述 panic、会话回收都走这里）拿不到 off，
             # 卷轴上会留下无结尾的音（前端正是按“off 会记账”设计的，见
@@ -1483,7 +1553,9 @@ class AsioEngine(object):
             "driver": self.driver_info,
             "input_names": self.input_names,
             "output_names": self.output_names,
-            "vst": self.vst_info,
+            "vst": self.vst_infos.get(SLOT_USER, {}),
+            "vst2": self.vst_infos.get(SLOT_MODEL, {}),
+            "mixer": dict(self._mixer),
             "midi": self.midi_info.get(0, {}),
             "midi2": self.midi_info.get(1, {}),
             "capture_inputs": self.capture_inputs,
@@ -1502,7 +1574,7 @@ class AsioEngine(object):
           * vst_channels 比 driver 输出多，说明多输出没接上（脏数据只看第 1/2 路）；
           * sample_types 决定 float<->驱动格式的转换分支，值不对会全盘失真。
         """
-        v = getattr(self, "vst", None)
+        v = self.vsts.get(SLOT_USER) or self.vsts.get(SLOT_MODEL)
         bs = int(getattr(self, "buffer_size", 0) or 0)
         sr = float(getattr(self, "sample_rate", 0) or 0)
         exp = (sr / bs) if bs else 0.0
@@ -1534,15 +1606,19 @@ class AsioEngine(object):
         }
 
     def midi_queue_info(self):
-        """待送出 MIDI 事件队列的诊断快照（有无堆积一眼可见）。"""
-        v = self.vst
-        if v is None:
-            return {"pending": 0, "dropped": 0}
-        try:
-            return {"pending": v.pending_count(), "dropped": v.midi_dropped,
-                    "ttl": v.midi_event_ttl}
-        except Exception:  # noqa: BLE001
-            return {}
+        """待送出 MIDI 事件队列的诊断快照（有无堆积一眼可见）。两槽求和。"""
+        pend = drop = 0
+        ttl = None
+        for v in self.vsts.values():
+            if v is None:
+                continue
+            try:
+                pend += int(v.pending_count())
+                drop += int(v.midi_dropped)
+                ttl = v.midi_event_ttl
+            except Exception:  # noqa: BLE001
+                pass
+        return {"pending": pend, "dropped": drop, "ttl": ttl}
 
     def status(self):
         """轻量状态快照（供 SSE 推送）：只带 UI 要显示的字段。
@@ -1550,17 +1626,24 @@ class AsioEngine(object):
         不含 vst 的 programs/params（几千条），否则每条状态都要搬运大对象。
         完整快照仍走 /api/state（页面首次加载、以及需要参数列表时）。
         """
-        vst = self.vst_info or {}
+        def _vst_brief(slot):
+            vst = self.vst_infos.get(slot) or {}
+            if not vst.get("name"):
+                return {}
+            return {"name": vst.get("name", ""), "path": vst.get("path", ""),
+                    "is_synth": bool(vst.get("is_synth")),
+                    "num_programs": vst.get("num_programs", 0),
+                    "error": vst.get("error", ""),
+                    "warn": vst.get("warn", "")}
         return {
             "kind": "state",
             "state": self.state,
             "last_error": self.last_error,
             "test_tone": self._test_tone,
             "driver": dict(self.driver_info or {}),
-            "vst": ({"name": vst.get("name", ""), "path": vst.get("path", ""),
-                     "is_synth": bool(vst.get("is_synth")),
-                     "num_programs": vst.get("num_programs", 0),
-                     "error": vst.get("error", "")} if vst.get("name") else {}),
+            "vst": _vst_brief(SLOT_USER),
+            "vst2": _vst_brief(SLOT_MODEL),
+            "mixer": dict(self._mixer),
             "midi": dict(self.midi_info.get(0, {})),
             "midi2": dict(self.midi_info.get(1, {})),
             "capture_inputs": self.capture_inputs,
@@ -1741,14 +1824,14 @@ class AsioEngine(object):
         if keep_vst:
             # 已经没有 ASIO 回调再喂它：让插件回到 mains off（实例与音色都保留），
             # 等新驱动 start 时由 _do_start 按新的采样率/块大小重新 vst.start()
-            v = self.vst
-            if v is not None and v.running:
-                try:
-                    self._ui_call(v.stop)   # dispatch 必须回 UI 线程
-                except Exception:  # noqa: BLE001
-                    pass
+            for v in self.vsts.values():
+                if v is not None and v.running:
+                    try:
+                        self._ui_call(v.stop)   # dispatch 必须回 UI 线程
+                    except Exception:  # noqa: BLE001
+                        pass
         else:
-            self._ui_call(self._destroy_vst)
+            self._ui_call(self._destroy_all_vst)
 
         # MIDI 输入与音频流无关：只在全量释放时才关
         if not keep_midi:
@@ -1939,13 +2022,15 @@ class AsioEngine(object):
         self._refresh_driver_params()
 
         # 3) 插件按新参数重新激活（参数没变则 start() 内部直接跳过）
-        v = self.vst
-        if v is not None:
+        for slot in (SLOT_USER, SLOT_MODEL):
+            v = self.vsts.get(slot)
+            if v is None:
+                continue
             try:
                 self._ui_call(lambda: v.start(self.sample_rate, self.buffer_size),
                               timeout=120.0)
             except Exception as e:  # noqa: BLE001
-                self.vst_info["error"] = "VST 重配失败: %s" % e
+                self.vst_infos[slot]["error"] = "VST 重配失败: %s" % e
 
         # 4) 以新缓冲大小重建并重新启动 ASIO
         self._create_buffers()
@@ -1981,12 +2066,14 @@ class AsioEngine(object):
         # 再让驱动开始回调。反过来的话回调会先用“没 running 的插件”空跑一段，
         # 等 mains on 那一刻出现不连续（喀哒/爆音）。
         # 参数没变且插件已在跑时，start() 自己会跳过，不会无谓地打断声音。
-        v = self.vst
-        if v is not None:
+        for slot in (SLOT_USER, SLOT_MODEL):
+            v = self.vsts.get(slot)
+            if v is None:
+                continue
             try:
                 self._ui_call(lambda: v.start(self.sample_rate, self.buffer_size))
             except Exception as e:  # noqa: BLE001
-                self.vst_info["error"] = "VST 启动失败: %s" % e
+                self.vst_infos[slot]["error"] = "VST 启动失败: %s" % e
 
         # 按键日志的时间基：_echo_samples 跨启停累计，每次 start 用当前计数
         # 重新锚定墙钟时刻（供"样本 <-> 墙钟"粗换算，复述取音频用）。卷轴的
@@ -2030,12 +2117,13 @@ class AsioEngine(object):
         self.buf_list = []
         self.state = "open"          # 先置状态
         self.capture_inputs = True   # 复位，下次 start 按调用方默认值
-        v = self.vst
-        if v is not None:
-            try:
-                self._ui_call(v.stop)
-            except Exception:  # noqa: BLE001
-                pass
+        for slot in (SLOT_USER, SLOT_MODEL):
+            v = self.vsts.get(slot)
+            if v is not None:
+                try:
+                    self._ui_call(v.stop)
+                except Exception:  # noqa: BLE001
+                    pass
         return {"ok": True, "state": self.state}
 
     def _do_panel(self, args):
@@ -2131,43 +2219,48 @@ class AsioEngine(object):
             _user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
 
     # ---------------- VST 编辑器窗口（全部在 UI 线程上） ----------------
-    def _close_vst_editor(self):
+    def _close_vst_editor(self, slot=None):
         """关界面。**必须在 UI 线程执行**（effEditClose 与窗口同线程）。
 
+        slot=None 关两槽（退出时用）；指定槽只关那一槽（卸载/切换音源）。
         直接 DestroyWindow 而不是 PostMessage(WM_CLOSE)：这里不需要等消息循环，
         销毁窗口后立刻 effEditClose 才是确定性的顺序。
         """
-        hwnd = getattr(self, "_editor_hwnd", None)
-        self._editor_hwnd = None
-        v = getattr(self, "vst", None)
-        # 关界面时先把插件配置落盘（用户可能刚在界面里换了音色/库）
-        if v is not None and getattr(v, "dirty_at", 0.0) > getattr(self, "_vst_saved_at", 0.0):
-            try:
-                self.save_vst_state()
-            except Exception:  # noqa: BLE001
-                pass
-        if hwnd and _user32.IsWindow(hwnd):
-            try:
-                _user32.DestroyWindow(hwnd)
-            except Exception:  # noqa: BLE001
-                pass
-        if v is not None and getattr(v, "editor_opened", False):
-            try:
-                v.editor_close()
-            except Exception:  # noqa: BLE001
-                pass
+        for s in ((slot,) if slot is not None else (SLOT_USER, SLOT_MODEL)):
+            hwnd = self._editor_hwnds.get(s)
+            self._editor_hwnds[s] = None
+            v = self.vsts.get(s)
+            if hwnd:
+                self._editor_slots.pop(int(hwnd), None)
+            # 关界面时先把插件配置落盘（用户可能刚在界面里换了音色/库）
+            if v is not None and getattr(v, "dirty_at", 0.0) > self._vst_saved_at[s]:
+                try:
+                    self.save_vst_state(s)
+                except Exception:  # noqa: BLE001
+                    pass
+            if hwnd and _user32.IsWindow(hwnd):
+                try:
+                    _user32.DestroyWindow(hwnd)
+                except Exception:  # noqa: BLE001
+                    pass
+            if v is not None and getattr(v, "editor_opened", False):
+                try:
+                    v.editor_close()
+                except Exception:  # noqa: BLE001
+                    pass
 
-    def _toggle_editor(self):
+    def _toggle_editor(self, slot=SLOT_USER):
         """打开插件界面；已开着就把它提到最前（UI 线程执行）。
 
         不再做“再点一下就关”：窗口的关闭交给插件自己的 X（会先存 chunk 再收尾）
         或卸载/切换音源时的统一收尾（_close_vst_editor），误触卡片不会把界面收走。
         """
-        v = self.vst
+        v = self.vsts.get(slot)
         if v is None:
-            return {"ok": False, "error": "尚未加载 VST 插件"}
-        if getattr(self, "_editor_hwnd", None):
-            bring_window_front(self._editor_hwnd)
+            return {"ok": False, "error": "尚未加载 VST 插件（%s 槽）" % SLOT_NAMES[slot]}
+        hwnd = self._editor_hwnds.get(slot)
+        if hwnd:
+            bring_window_front(hwnd)
             return {"ok": True, "open": True, "front": True}
         w, h = v.editor_rect()
         if w <= 0 or h <= 0:
@@ -2180,11 +2273,12 @@ class AsioEngine(object):
         # 先建成不可见：等拿到插件真实尺寸、调好窗口大小之后再显示，
         # 否则会先闪一下默认/旧尺寸的空框然后再跳变。
         hwnd = _user32.CreateWindowExW(
-            0, _EDITOR_CLASS, "VST 插件界面", WS_OVERLAPPEDWINDOW,
-            120, 80, ww, wh, None, None, hinst, None)
+            0, _EDITOR_CLASS, "VST 插件界面（%s）" % SLOT_NAMES[slot],
+            WS_OVERLAPPEDWINDOW, 120, 80, ww, wh, None, None, hinst, None)
         if not hwnd:
             return {"ok": False, "error": "创建窗口失败"}
-        self._editor_hwnd = hwnd
+        self._editor_hwnds[slot] = hwnd
+        self._editor_slots[int(hwnd)] = slot
         _EDITOR_OWNERS[int(hwnd)] = self
         try:
             ok = v.editor_open(hwnd)
@@ -2192,7 +2286,8 @@ class AsioEngine(object):
             ok = False
             self.last_error = "打开插件界面失败: %s" % e
         if not ok:
-            self._editor_hwnd = None
+            self._editor_hwnds[slot] = None
+            self._editor_slots.pop(int(hwnd), None)
             _EDITOR_OWNERS.pop(int(hwnd), None)
             try:
                 _user32.DestroyWindow(hwnd)
@@ -2207,7 +2302,7 @@ class AsioEngine(object):
             rw, rh = v.editor_rect()
         self._editor_req_size = (0, 0)
         if rw > 0 and rh > 0 and (rw != w or rh != h):
-            self._apply_editor_size(rw, rh)
+            self._apply_editor_size(hwnd, rw, rh)
             w, h = rw, rh
 
         _user32.ShowWindow(hwnd, SW_SHOW)
@@ -2217,10 +2312,12 @@ class AsioEngine(object):
         return {"ok": True, "open": True, "size": [w, h]}
 
     def _do_vstpanel(self, args):
-        return self._ui_call(self._toggle_editor)
+        slot = int(args.get("slot", SLOT_USER))
+        return self._ui_call(lambda: self._toggle_editor(slot))
 
     def _do_vstsave(self, args):
-        return self._ui_call(self.save_vst_state)
+        slot = int(args.get("slot", SLOT_USER))
+        return self._ui_call(lambda: self.save_vst_state(slot))
 
     def _do_tone(self, args):
         self._test_tone = bool(args.get("enable"))
@@ -2262,20 +2359,21 @@ class AsioEngine(object):
         # 每一路输出的 RMS：Kontakt 若把主输出放到别的通道上，这里会立刻暴露
         ch_rms = {int(k): round(float(np.sqrt(v[0] / max(1, v[1]))), 4)
                   for k, v in (p.get("ch") or {}).items()}
+        _v = next((x for x in self.vsts.values() if x is not None), None)
         return {"ok": True, "blocks": len(p["vst_l"]), "sample_rate": sr,
                 "buffer_size": self.buffer_size,
-                "vst_channels": ([int(self.vst.num_in), int(self.vst.num_out)]
-                                 if self.vst is not None else []),
+                "vst_channels": ([int(_v.num_in), int(_v.num_out)]
+                                 if _v is not None else []),
                 "output_rms": dict(sorted(ch_rms.items())),
                 "vst": audio_stats(vst_l), "driver": audio_stats(drv_l),
                 "files": {"vst": f_vst, "driver": f_drv}}
 
     # ---------------- VST 命令（实际执行都在 UI 线程） ----------------
-    def _load_vst(self, path):
-        """加载插件（UI 线程执行）：effOpen / start / 恢复 chunk 都在同线程。"""
-        # 先彻底销毁旧插件（effClose）：实测每个实例都必须卸载，
+    def _load_vst(self, path, slot=SLOT_USER):
+        """加载插件到指定槽（UI 线程执行）：effOpen / start / 恢复 chunk 都在同线程。"""
+        # 先彻底销毁本槽旧插件（effClose）：实测每个实例都必须卸载，
         # 否则进程退出时访问冲突；再实例化已验证安全，无需驻留缓存
-        self._destroy_vst()
+        self._destroy_vst(slot)
         try:
             vst = VSTPlugin(path).load()
         except Exception as e:  # noqa: BLE001
@@ -2287,9 +2385,12 @@ class AsioEngine(object):
             info["programs"] = vst.programs()
         except Exception:  # noqa: BLE001
             info["programs"] = []
+        # 另一槽已有实例在跑：提醒双实例的 CPU 开销（Kontakt ×2 在小 buffer 下可能 xrun）
+        if self.vsts.get(SLOT_USER if slot == SLOT_MODEL else SLOT_MODEL) is not None:
+            info["warn"] = "另一槽位已有音源在跑，双实例会增加 CPU 负担"
         with self._vst_lock:   # 发布实例；音频回调从此刻起才会取到它
-            self.vst = vst
-            self.vst_info = info
+            self.vsts[slot] = vst
+            self.vst_infos[slot] = info
         # 启动/恢复不持锁：vst.running 在 start() 末尾才置位，音频回调在那之前会跳过
         # process()，所以这里持有音频锁只会白白拖住回调（Kontakt 建档要几十~几百 ms）
         #
@@ -2303,7 +2404,7 @@ class AsioEngine(object):
                 info["error"] = "VST 启动失败: %s" % e
         # 恢复上次保存的音源配置（Kontakt 加载的库/乐器/输出映射都在 chunk 里）
         try:
-            r = self._restore_vst_state(vst)
+            r = self._restore_vst_state(vst, slot)
             if r.get("ok"):
                 info["state_restored"] = r.get("bytes", 0)
             elif r.get("error"):
@@ -2321,31 +2422,34 @@ class AsioEngine(object):
                 except Exception as e:  # noqa: BLE001
                     info["error"] = "VST 重配失败: %s" % e
         # 刚加载/恢复完不算脏，避免立刻又存一遍
-        self._vst_saved_at = time.time()
-        self._vst_autosave_try = self._vst_saved_at
+        self._vst_saved_at[slot] = time.time()
+        self._vst_autosave_try[slot] = self._vst_saved_at[slot]
         return {"ok": True, "vst": info}
 
     def _do_vstload(self, args):
         path = args.get("path", "")
         if not path:
             return {"ok": False, "error": "未指定插件路径"}
+        slot = int(args.get("slot", SLOT_USER))
         try:
-            return self._ui_call(lambda: self._load_vst(path), timeout=120.0)
+            return self._ui_call(lambda: self._load_vst(path, slot), timeout=120.0)
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": "UI 线程: %s" % e}
 
     def _do_vstunload(self, args):
+        slot = int(args.get("slot", SLOT_USER))
         try:
-            self._ui_call(self._destroy_vst)
+            self._ui_call(lambda: self._destroy_vst(slot))
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": "UI 线程: %s" % e}
         return {"ok": True}
 
     def _do_vstprogram(self, args):
         index = int(args.get("index", 0))
+        slot = int(args.get("slot", SLOT_USER))
 
         def run():
-            v = self.vst
+            v = self.vsts.get(slot)
             if v is None:
                 return {"ok": False, "error": "尚未加载 VST 插件"}
             try:
@@ -2360,9 +2464,10 @@ class AsioEngine(object):
     def _do_vstparam(self, args):
         index = int(args.get("index", 0))
         value = float(args.get("value", 0.0))
+        slot = int(args.get("slot", SLOT_USER))
 
         def run():
-            v = self.vst
+            v = self.vsts.get(slot)
             if v is None:
                 return {"ok": False, "error": "尚未加载 VST 插件"}
             try:
@@ -2373,6 +2478,31 @@ class AsioEngine(object):
                 return {"ok": False, "error": str(e)}
 
         return self._ui_call(run)
+
+    def _do_mixer(self, args):
+        """混音台设置：增益 0~1.5、静音开关、复述取音口径。改完推一帧状态。"""
+        if "gains" in args:
+            gs = args["gains"]
+            self._mixer["gains"] = [max(0.0, min(1.5, float(g)))
+                                    for g in (gs if isinstance(gs, (list, tuple))
+                                              else [gs, gs])][:2]
+            while len(self._mixer["gains"]) < 2:
+                self._mixer["gains"].append(1.0)
+        if "mutes" in args:
+            ms = args["mutes"]
+            self._mixer["mutes"] = [bool(m)
+                                    for m in (ms if isinstance(ms, (list, tuple))
+                                              else [ms, ms])][:2]
+            while len(self._mixer["mutes"]) < 2:
+                self._mixer["mutes"].append(False)
+        if "echo_src" in args:
+            src = str(args["echo_src"])
+            if src not in ("user", "model", "mix"):
+                return {"ok": False, "error": "echo_src 只能是 user/model/mix"}
+            self._mixer["echo_src"] = src
+        if "echo_duck" in args:
+            self._mixer["echo_duck"] = bool(args["echo_duck"])
+        return {"ok": True, "mixer": dict(self._mixer)}
 
     # ---------------- 训练数据采集命令 ----------------
     def _do_recstart(self, args):
@@ -2457,9 +2587,11 @@ class AsioEngine(object):
         的音，也正好回答“没 off 的音也要被清理”。
         """
         with self._vst_lock:
-            if self.vst is not None:
+            for v in self.vsts.values():
+                if v is None:
+                    continue
                 try:
-                    self.vst.all_notes_off(0)
+                    v.all_notes_off(0)
                 except Exception:  # noqa: BLE001
                     pass
             pend = set(self._active_notes)
@@ -2485,7 +2617,7 @@ class AsioEngine(object):
         status = b0 & 0xF0
         ch = b0 & 0x0F
         with self._vst_lock:
-            v = self.vst
+            v = self.vsts.get(SLOT_USER)   # MIDI 设备属于用户：只进 USER 槽
             # 就绪 = 有插件实例 且 音频链路在跑。未就绪时只更新视觉记账，
             # 绝不往插件队列里塞事件 —— 否则切换完成后第一块会一次性弹出（爆音）。
             ready = v is not None and self.state == "running" and v.running
@@ -2594,39 +2726,80 @@ class AsioEngine(object):
         # VST 在音频线程内处理（与 freepiano 的 vsti_process 同一位置）。
         # 与 _destroy_vst 的 effClose 互斥：先取局部引用，进锁后二次校验，
         # 避免卸载完成（或进行中）时仍调用 process -> use-after-free。
-        vst_outs = None
-        v = None if primed else self.vst
-        if v is not None and v.running:
-            with self._vst_lock:
-                if self.vst is v and v.running:
-                    try:
-                        vst_outs = v.process(in_floats, n)
-                    except Exception:  # noqa: BLE001
-                        vst_outs = None
-        if vst_outs:
-            # 插件偶发 NaN/Inf（刚加载音色、内部缓冲未初始化、切 preset 时）：
-            # 就地清零，否则会写进驱动变爆音，也会污染复述缓存/训练采集
-            clean = []
-            bad = 0
-            for ch in vst_outs:
-                a, was_bad = _clean_channel(ch, n)
-                bad += was_bad
-                clean.append(a)
-            if bad:
-                self._nonfinite += bad * n
-                if self._nonfinite == bad * n:     # 只提示第一次，之后静默计数
-                    print("[asio] 插件输出含 NaN/Inf（%d 通道），已按静音处理；"
-                          "次数见 /api/state 的 nonfinite_samples" % bad,
-                          flush=True)
-            vst_outs = clean
+        vst_outs = None      # 混音结果（驱动输出/probe 用，已过混音台）
+        slot_outs = {}       # 各槽干净输出（清 NaN 后、过增益前）
+        for slot in (SLOT_USER, SLOT_MODEL):
+            v = None if primed else self.vsts.get(slot)
+            outs = None
+            if v is not None and v.running:
+                with self._vst_lock:
+                    if self.vsts.get(slot) is v and v.running:
+                        try:
+                            outs = v.process(in_floats, n)
+                        except Exception:  # noqa: BLE001
+                            outs = None
+            if outs:
+                # 插件偶发 NaN/Inf（刚加载音色、内部缓冲未初始化、切 preset 时）：
+                # 就地清零，否则会写进驱动变爆音，也会污染复述缓存/训练采集
+                clean = []
+                bad = 0
+                for ch in outs:
+                    a, was_bad = _clean_channel(ch, n)
+                    bad += was_bad
+                    clean.append(a)
+                if bad:
+                    self._nonfinite += bad * n
+                    if self._nonfinite == bad * n:     # 只提示第一次，之后静默计数
+                        print("[asio] 插件输出含 NaN/Inf（%d 通道），已按静音处理；"
+                              "次数见 /api/state 的 nonfinite_samples" % bad,
+                              flush=True)
+                slot_outs[slot] = clean
 
-        # 复述用的滚动缓存：始终按块推进（没有插件时写静音），
+        # 复述取音总线（转写/采集吃哪路）：按混音台 echo_src 选，取**过增益前**
+        # 的干净信号——混音台管"听到什么"，复述管"模型听到什么"，互不干扰
+        src = self._mixer.get("echo_src", "user")
+        if src == "model":
+            bus = slot_outs.get(SLOT_MODEL)
+        elif src == "mix":
+            bus = slot_outs.get(SLOT_USER) or slot_outs.get(SLOT_MODEL)
+            if slot_outs.get(SLOT_USER) and slot_outs.get(SLOT_MODEL):
+                nch = max(len(slot_outs[SLOT_USER]), len(slot_outs[SLOT_MODEL]))
+                bus = []
+                for ci in range(nch):
+                    acc = None
+                    for outs in slot_outs.values():
+                        if ci < len(outs):
+                            a = outs[ci][:n]
+                            acc = a if acc is None else acc + a
+                    bus.append(np.clip(acc, -1.0, 1.0).astype(np.float32))
+        else:
+            bus = slot_outs.get(SLOT_USER)
+
+        # 混音：逐槽乘增益/静音再相加（通道数取最大，缺的当静音），写驱动前削波
+        if slot_outs:
+            nch = max(len(o) for o in slot_outs.values())
+            mix = []
+            for ci in range(nch):
+                acc = None
+                for slot, outs in slot_outs.items():
+                    if ci >= len(outs):
+                        continue
+                    g = 0.0 if self._mixer["mutes"][slot] else self._mixer["gains"][slot]
+                    if g == 0.0:
+                        continue
+                    a = outs[ci][:n]
+                    acc = a * g if acc is None else acc + a * g
+                mix.append(np.zeros(n, dtype=np.float32) if acc is None
+                           else np.clip(acc, -1.0, 1.0).astype(np.float32))
+            vst_outs = mix
+
+        # 复述用的滚动缓存：始终按块推进（没有信号时写静音），
         # 这样环形缓冲的时间基准与 ASIO 时钟一致，note 日志的样本号才对得上
         try:
-            if vst_outs is not None and len(vst_outs) >= 1:
-                l = np.asarray(vst_outs[0][:n], dtype=np.float32)
-                if len(vst_outs) >= 2:
-                    r = np.asarray(vst_outs[1][:n], dtype=np.float32)
+            if bus is not None and len(bus) >= 1:
+                l = np.asarray(bus[0][:n], dtype=np.float32)
+                if len(bus) >= 2:
+                    r = np.asarray(bus[1][:n], dtype=np.float32)
                     self._echo_push((l + r) * 0.5)
                 else:
                     self._echo_push(l)
@@ -2637,11 +2810,12 @@ class AsioEngine(object):
 
         # 输出：VST 优先，其次测试音，最后静音
         probe = self._probe
-        # 训练数据采集：监听输入 RMS 触发、整块收录（VST 输出 + 麦克风输入）
+        # 训练数据采集：监听输入 RMS 触发、整块收录。
+        # 与复述取音同一条总线（echo_src）：默认 user 槽，模型回弹不混进训练目标
         rec = self.recorder
         if rec is not None:
             try:
-                rec.on_block(in_floats, vst_outs, rms, sr, n, time.monotonic())
+                rec.on_block(in_floats, bus, rms, sr, n, time.monotonic())
             except Exception:  # noqa: BLE001  回调里绝不能抛
                 pass
         if probe is not None and vst_outs is not None and len(vst_outs) >= 2:
