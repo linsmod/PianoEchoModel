@@ -57,6 +57,10 @@ def main():
     ap.add_argument("--tail", type=int, default=1,
                     help="1=取排序末尾的片段（更接近 test）")
     ap.add_argument("--rounds", type=int, default=6)
+    ap.add_argument("--hop-ms", type=float, default=0.0,
+                    help="特征/事件换算的 hop（0=按 ckpt 契约自适应）")
+    ap.add_argument("--init", default="",
+                    help="去噪初始化：aux（默认，音频辅助头粗预测）| zero（纯零起步）")
     args = ap.parse_args()
 
     wavs = sorted(glob.glob(os.path.join(args.root, "**", "out.wav"), recursive=True))
@@ -67,7 +71,9 @@ def main():
     else:
         wavs = wavs[:args.limit]
 
-    eng = PianoInference(args.ckpt, args.stats, rounds=args.rounds)
+    eng = PianoInference(args.ckpt, args.stats, rounds=args.rounds,
+                         hop_ms=(args.hop_ms or None),
+                         init=(args.init or "aux"))
     eng.load()
     print("ckpt=%s  epoch=%s  ready=%s" % (os.path.basename(os.path.dirname(args.ckpt)),
                                            getattr(eng, "epoch", "?"), eng.ready),

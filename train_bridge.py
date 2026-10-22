@@ -67,10 +67,14 @@ class BridgeDataset(torch.utils.data.Dataset):
             rel = os.path.relpath(os.path.dirname(p), root)
             feats[rel.replace(os.sep, "__")] = p
         pairs = []
+        self.pack = packio.PackReader(pack) if pack else None
         npz_list = sorted(glob.glob(os.path.join(cache_dir, "*.npz")))
         if not npz_list:   # npz 已删（npy 化后）：按 .db.npy 枚举，stem 口径不变
             npz_list = [p[:-len(".db.npy")] + ".npz"
                         for p in sorted(glob.glob(os.path.join(cache_dir, "*.db.npy")))]
+        if self.pack is not None and not npz_list:
+            # pack 直出模式（audio_grid --pack）：cache 目录无中间文件，段名取自 pack 索引
+            npz_list = [s + ".npz" for s in sorted(self.pack.segs)]
         for p in npz_list:
             fp = feats.get(os.path.splitext(os.path.basename(p))[0])
             if fp:
@@ -84,7 +88,6 @@ class BridgeDataset(torch.utils.data.Dataset):
                       "val": pairs[n_tr:n_tr + n_va]}[split]
         self.window, self.stride, self.split = window, stride, split
         # 数据源优先级：pack 单文件（packio）> .npy（mmap 直读）> .npz
-        self.pack = packio.PackReader(pack) if pack else None
         self.src = []
         n_pack = n_npy = 0
         for cp, _fp in self.pairs:
@@ -286,18 +289,25 @@ def main():
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     pck = args.proxy if os.path.isabs(args.proxy) else os.path.join(HERE, args.proxy)
     _normp = os.path.join(cache, "norm.json")
-    if os.path.exists(_normp):           # hop 以 norm.json 为准（npy 化后不依赖 npz）
+    if os.path.exists(_normp):           # hop 以 norm.json 为准（pack/npy 化后不依赖 npz）
         with open(_normp, encoding="utf-8") as f:
-            _hop = float(json.load(f).get("hop_ms", 5.0))
+            _hop = float(json.load(f).get("hop_ms", 6.0))
     else:
         _one = sorted(glob.glob(os.path.join(cache, "*.npz")))[0]
         _hop = float(np.load(_one, mmap_mode="r")["hop_ms"])
-    if abs(_hop - 5.0) > 1e-6:     # 与 features.npz 的 5ms 网格绑定
-        print("!! 缓存 hop=%.1fms 与 features 的 5ms 不一致（帧会错位一倍），"
-              "请用 --hop_ms 5 重建缓存" % _hop, flush=True)
+    if abs(_hop - 6.0) > 1e-6:     # 与 features.npz 的 6ms 网格绑定（seoul_aug 管线）
+        print("!! 缓存 hop=%.1fms 与 features 的 6ms 不一致（帧会错位），"
+              "请用同口径 hop 重建缓存与特征" % _hop, flush=True)
         return 2
     out_dir = os.path.join(HERE, args.out, args.tag)
     os.makedirs(out_dir, exist_ok=True)
+    # 训练用的归一化统计拷进 run 目录：推理/页面切换模型时按「ckpt 旁边的
+    # dataset_stats.json」校验（inference._stats_for），多数据根共存才不会
+    # 误报不兼容。契约里的 stats_md5 就是对这个副本算的。
+    _src_stats = os.path.join(root, "dataset_stats.json")
+    if os.path.exists(_src_stats):
+        import shutil
+        shutil.copyfile(_src_stats, os.path.join(out_dir, "dataset_stats.json"))
     log_path = trainlog.setup(out_dir)
     print("=" * 70, flush=True)
     print("run=%s  日志=%s" % (args.tag, log_path), flush=True)
@@ -454,7 +464,7 @@ def main():
               "contract": make_contract(
                   "B", model, args=vars(args),
                   stats_path=os.path.join(root, "dataset_stats.json"),
-                  preset=args.preset, model_cfg=mcfg, hop_ms=5.0),
+                  preset=args.preset, model_cfg=mcfg, hop_ms=_hop),
               "epoch": ep, "best_val": min(best_val, vparts["total"]),
               "val": rec, "history": history + [rec],
               "opt": opt.state_dict()}

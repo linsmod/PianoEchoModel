@@ -28,9 +28,11 @@
 2. **每份训练 ckpt 必须写契约**：`preset` / `model_cfg` / `contract`
    （`ckpt_meta.make_contract`）。缺这三样，`model_index` 会标"架构不一致"、
    页面选不了、`inference.py` 拒绝加载——这是反复踩过的坑。
-3. **hop 必须统一 5ms**：`features.npz`、CQT 缓存（`cache/grid_*`）、推理
-   （`inference.py HOP_MS`）都是 5ms。生成缓存/特征前先确认这个值，发现不一致
-   **直接报错退出**，不许静默错位。
+3. **hop 必须同管线统一**：features.npz、CQT 缓存（cache/grid_* 或
+   F:\packs\*.pack）、训练、推理用同一口径——ardour8/旧数据 5ms；
+   seoul_aug 管线 6ms（2026-10 起，seoul_src 派生的 features 与
+   `F:\packs\seoul_aug.pack` 均为 6ms）。发现不一致**直接报错退出**，
+   不许静默错位。
 4. **临时/调试脚本用 `_` 前缀**（如 `_dbg_*.py`、`_list.py`），任务结束前删掉；
    不要用它们写正式产物。
 5. 评估结果（`baseline_test.json`、`echo_gap.json`、`grid_meta.json`）放在**对应
@@ -105,6 +107,10 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `vst_host.py` | VST3 宿主：AEffect 虚表分发、processReplacing、程序/参数 |
 | `vst_render.py` | 离线批量渲染 MIDI→WAV（数据集在用，写盘前清 NaN） |
 | `gen_chord_dataset.py` | 一对一数据生成：`--preset ardour8` 两套源目录，深度照搬命名 |
+| `aug_mids.py` | seg mid 派生「节奏不变」的随机变体曲（音高八度×五度 / 力度 / 抖动），内存拼装只落盘成品 |
+| `split_midi_silence.py` | 按静音间隙把长 MIDI 切成小段（seoul 数据源的来源） |
+| `eval_acoustic_png.py` | 声学代理可视化：GT/pred/误差三联图 + 加权 MAE（与 loss 同口径） |
+| `test_acoustic_loss.py` | `masked_db_loss` 算子单测（dbfs 门控 / db_floor / 相对阈值） |
 | `make_dataset.py` | 一键：渲染两套 → 重建 manifest/stats → 汇总（断点续跑、fail-fast） |
 | `build_dataset.py` | 递归扫录制目录 → `features.npz` + `manifest.json` + `dataset_stats.json` |
 | `serialize.py` | 单录制序列化（note/onset/velocity/pedal + mel/cqt） |

@@ -30,7 +30,7 @@ HOP_MS = 5.0
 
 class PianoInference(object):
     def __init__(self, ckpt=None, stats=None, device=None, rounds=6, init="aux",
-                 thr=0.5, min_on=6, min_off=3):
+                 thr=0.5, min_on=6, min_off=3, hop_ms=None):
         self.ckpt = ckpt or os.path.join(
             "runs", "stageB", "prog_audio2", "best.pt")
         self.stats = stats or os.path.join(
@@ -41,6 +41,9 @@ class PianoInference(object):
         self.thr = float(thr)
         self.min_on = int(min_on)
         self.min_off = int(min_off)
+        # 特征/事件换算的 hop：显式传入 > ckpt 契约 > 模块常量（5ms 旧管线）
+        self._hop_override = float(hop_ms) if hop_ms else None
+        self.hop_ms = self._hop_override or HOP_MS
 
         self.model = None
         self._torch = None
@@ -80,12 +83,21 @@ class PianoInference(object):
                 "load_sec": round(self.load_sec, 1),
                 "ckpt_time": self.ckpt_time,
                 "epoch": self.epoch,
+                "hop_ms": self.hop_ms,
                 "compat": self.compat,
                 "watch": self.watch_status()}
 
     @staticmethod
     def _abs(p):
         return p if os.path.isabs(p) else os.path.join(HERE, p)
+
+    def _stats_for(self, ckpt_path=None):
+        """该 ckpt 用哪份归一化统计：ckpt 旁边的 dataset_stats.json 优先
+        （训练时拷贝进去，归一化口径与 ckpt 绑定），没有才退回全局默认。
+        多数据根（不同 stats）的模型要在页面上共存切换，就必须按 ckpt 取。"""
+        ckpt_path = ckpt_path or self._abs(self.ckpt)
+        adj = os.path.join(os.path.dirname(ckpt_path), "dataset_stats.json")
+        return adj if os.path.exists(adj) else self._abs(self.stats)
 
     # ---------------- 加载 ----------------
     def ensure_loaded_async(self):
@@ -121,7 +133,7 @@ class PianoInference(object):
                           "python.exe 启动）: %s" % e)
             raise
         ckpt_path = self._abs(self.ckpt)
-        stats_path = self._abs(self.stats)
+        stats_path = self._stats_for(ckpt_path)
         if not os.path.exists(ckpt_path):
             self.error = "ckpt 不存在: %s" % ckpt_path
             raise FileNotFoundError(self.error)
@@ -148,10 +160,12 @@ class PianoInference(object):
         model.load_state_dict(ck_cpu["model"])
         model.eval()
         ep = ck_cpu.get("epoch")
+        hop = float((ck_cpu.get("contract") or {}).get("hop_ms") or 0) or None
         del ck_cpu
         return {"torch": torch, "model": model, "device": dev,
                 "denoise": denoise, "frames_to_events": frames_to_events,
-                "stats": stats, "sec": time.time() - t0, "epoch": ep}
+                "stats": stats, "sec": time.time() - t0, "epoch": ep,
+                "hop_ms": hop}
 
     def _swap(self, new):
         """把新模型换上去（锁内）：正在跑的推理用旧模型跑完，之后的请求用新的。"""
@@ -168,6 +182,8 @@ class PianoInference(object):
             self.error = ""
             self._loaded_sig = self._file_sig()
             self.epoch = new["epoch"]
+            if self._hop_override is None:      # hop 跟随 ckpt 契约自适应
+                self.hop_ms = float(new.get("hop_ms") or HOP_MS)
             try:
                 mt = self._loaded_sig[0]
                 self.ckpt_time = (mt[0] / 1e9) if mt else None
@@ -212,7 +228,7 @@ class PianoInference(object):
             import torch
             from ckpt_meta import verify
             ck = torch.load(p, map_location="cpu", weights_only=False)
-            v = verify(ck, stats_path=self._abs(self.stats), expect_stage="B")
+            v = verify(ck, stats_path=self._stats_for(p), expect_stage="B")
             del ck
         except Exception as e:      # noqa: BLE001
             return {"ok": False, "error": "读取失败: %s: %s" % (type(e).__name__, e)}
@@ -341,7 +357,7 @@ class PianoInference(object):
     # ---------------- 推理 ----------------
     def _features(self, pcm, sr):
         from audio_feats import audio_features
-        mel, cqt = audio_features(pcm, sr, hop_ms=HOP_MS)
+        mel, cqt = audio_features(pcm, sr, hop_ms=self.hop_ms)
         st = self._stats
         mel = (mel - st["mel_mean"]) / (st["mel_std"] + 1e-6)
         cqt = (cqt - st["cqt_mean"]) / (st["cqt_std"] + 1e-6)
@@ -369,7 +385,7 @@ class PianoInference(object):
                 nb = note[0].cpu().numpy() > 0.5
                 evs = self._frames_to_events(
                     nb, onset[0].cpu().numpy() > 0.5, vel[0].cpu().numpy(),
-                    pedal[0].cpu().numpy(), hop_ms=HOP_MS, smooth=3,
+                    pedal[0].cpu().numpy(), hop_ms=self.hop_ms, smooth=3,
                     min_on=int(self.min_on if min_on is None else min_on),
                     min_off=int(self.min_off if min_off is None else min_off))
         out = []

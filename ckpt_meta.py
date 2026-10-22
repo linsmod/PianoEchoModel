@@ -156,9 +156,12 @@ def verify(ck, stats_path=None, expect_stage=ECHO_STAGE, need_torch=True):
         if got is not None and int(got) != int(want):
             errors.append("%s=%s，推理要求 %s" % (name, got, want))
     hop = con.get("hop_ms")
-    if hop is not None and abs(float(hop) - ECHO_HOP_MS) > 1e-6:
-        errors.append("hop_ms=%s，推理按 %.1fms 网格（事件时间会整体缩放）"
-                      % (hop, ECHO_HOP_MS))
+    if hop is not None:
+        # hop 是 ckpt 自带配置：推理自适应读取，不再当硬错误
+        info["hop_ms"] = float(hop)
+        if abs(float(hop) - ECHO_HOP_MS) > 1e-6:
+            warnings.append("hop_ms=%.1f（非默认 %.1fms）：推理按 ckpt 自适应，"
+                            "与旧 5ms 数据集混用时注意口径" % (hop, ECHO_HOP_MS))
 
     # 4) 归一化统计（最隐蔽的"过期"来源：stats 重建后 mean/std 变了）
     stats_md5 = con.get("stats_md5")

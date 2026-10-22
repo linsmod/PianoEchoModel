@@ -69,6 +69,9 @@ class GridDataset(torch.utils.data.Dataset):
         if not files:      # npz 已删（npy 化后）：按 .db.npy 枚举，stem 口径不变
             files = [p[:-len(".db.npy")] + ".npz"
                      for p in sorted(glob.glob(os.path.join(cache_dir, "*.db.npy")))]
+        if self.pack is not None and not files:
+            # pack 直出模式（audio_grid --pack）：cache 目录无中间文件，段名取自 pack 索引
+            files = [s + ".npz" for s in sorted(self.pack.segs)]
         pairs = []
         for p in files:
             stem = os.path.splitext(os.path.basename(p))[0]
@@ -269,13 +272,28 @@ class AcousticProxy(nn.Module):
 
 
 # ---------------------------------------------------------------- 训练
-def masked_db_loss(pred_norm, db, mask, mean, std, w_active=1.0, w_quiet=0.2):
-    """在 dB 域算 L1（pred_norm 反归一化），按帧 dBFS 与 bin 活跃度加权。"""
+def masked_db_loss(pred_norm, db, mask, mean, std, w_active=1.0, w_quiet=0.2,
+                   dbfs=None, dbfs_min=-50.0, db_floor=-120.0):
+    """在 dB 域算 L1（pred_norm 反归一化），按帧 dBFS 与 bin 活跃度加权。
+
+    三层门控：
+      * 帧级：dbfs（逐帧 RMS dBFS）低于 dbfs_min 的整帧剔除——真静音帧的
+        bin 会低到 -150dB 以下（log(0) 类），0.2 的静音权重也压不住
+        150dB 的误差，不剔会把 loss 变成「比谁更会预测底噪」；
+      * bin 级：有声帧内，比本帧 max 低 50dB 以内的 bin 权重 1.0，
+        更低的 bin 权重 w_quiet；
+      * 可听下限：db < db_floor（-120dB，人耳无感）的 bin 权重 0——
+        谷底 bin 的误差（几十上百 dB）哪怕乘 0.2 也会淹没 audible 区域，
+        而且它们是训练后期才被慢慢拟合的（best.pt 按普通 MAE 选会落在
+        拟合完成前，loss 看起来虚高）。
+    """
     pred = pred_norm * std + mean                     # [B,T,B_bins]
     m = mask.unsqueeze(-1).float()
+    if dbfs is not None:
+        m = m * (dbfs.unsqueeze(-1) > dbfs_min).float()
     active = (db > (db.amax(dim=-1, keepdim=True) - 50.0)).float()
     w = (w_quiet + (w_active - w_quiet) * active) * m
-    # 静音帧（整帧都低于 -60dB）不参与
+    w = w * (db > db_floor).float()
     return (torch.abs(pred - db) * w).sum() / w.sum().clamp(min=1.0)
 
 
@@ -297,8 +315,9 @@ def evaluate(model, loader, mean, std, device, oct_idx):
         x = b["x"].to(device)
         db = b["db"].to(device)
         mask = b["mask"].to(device)
+        # 与 masked_db_loss 同口径：静音帧（dbfs <= -50）整帧不进指标
+        m = (mask & (b["dbfs"].to(device) > -50.0)).unsqueeze(-1).float()
         pred = model(x) * std + mean
-        m = mask.unsqueeze(-1).float()
         tot_abs += float((((pred - db).abs() * m).sum()))
         tot_n += float(m.sum() * db.shape[-1])
         p = pred.cpu().numpy()
@@ -375,12 +394,11 @@ def main():
     with open(os.path.join(cache, "norm.json"), encoding="utf-8") as f:
         norm = json.load(f)
     if not args.hop_ms:
-        args.hop_ms = float(norm.get("hop_ms", 5.0))
-    if abs(args.hop_ms - 5.0) > 1e-6:
-        print("!! 缓存 hop=%.1fms，与 features.npz 的 5ms 网格不一致："
-              "帧 t 会和 MIDI 帧 2t 配对（监督整体错位一倍）。\n"
-              "   请用 --hop_ms 5 重建缓存：audio_grid.py --build-cache --hop_ms 5"
-              % args.hop_ms, flush=True)
+        args.hop_ms = float(norm.get("hop_ms", 6.0))
+    if abs(args.hop_ms - 6.0) > 1e-6:
+        print("!! 缓存 hop=%.1fms，与 features.npz 的 6ms 网格不一致："
+              "帧 t 会和 MIDI 帧错位（监督整体错位）。\n"
+              "   请用同口径 hop 重建特征与缓存" % args.hop_ms, flush=True)
         return 2
     mean_np = np.array(norm["mean"], dtype=np.float32)
     std_np = np.array(norm["std"], dtype=np.float32).clip(min=0.5)
@@ -475,7 +493,8 @@ def main():
             db = b["db"].to(device)
             mask = b["mask"].to(device)
             pred = model(x)
-            loss = masked_db_loss(pred, db, mask, mean_t, std_t)
+            loss = masked_db_loss(pred, db, mask, mean_t, std_t,
+                                  dbfs=b["dbfs"].to(device))
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
