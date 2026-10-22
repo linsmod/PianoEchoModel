@@ -53,7 +53,8 @@ COOKIE_NAME = "asio_sid"
 SESSION_TTL = float(os.environ.get("ASIO_SESSION_TTL", "10"))
 
 # ---------------- MIDI 时间线落盘（传输停止时一句一档） ----------------
-# 通道区分归属（与页面图例同色）：0=本页弹奏 1=MIDI 键盘 2=模型复述。
+# 通道区分归属（与页面图例同色）：
+#   0 = WebUI（MIDI2）  1 = 用户设备（MIDI1）  2 = PianoModel（MIDI3）
 # format 0 单轨、PPQ 480、120BPM（1s = 960 tick），时间相对本句第一个音。
 _ROLL_CH = {"local": 0, "midi": 1, "echo": 2}
 _ROLL_PPQ = 480
@@ -246,13 +247,15 @@ class Handler(BaseHTTPRequestHandler):
                 since_t = None
             self._json({"ok": True, "state": echo.state(since_t=since_t)})
         elif path == "/api/notes/log":
-            # MIDI 时间线用：按键日志增量（墙钟 + 力度 + 来源），游标续传
+            # MIDI 时间线用：按键日志增量（墙钟 + 力度 + port/channel）。
+            # 游标是记账序号 seq（同一音频块内多个事件样本位相同，按样本位会漏）
             try:
-                since = int(float(self.path.split("since=", 1)[1].split("&", 1)[0]))
+                since = int(float(
+                    self.path.split("since_seq=", 1)[1].split("&", 1)[0]))
             except (IndexError, ValueError):
                 since = 0
             events, mx = engine.note_log_events(since)
-            self._json({"ok": True, "events": events, "max_sp": mx})
+            self._json({"ok": True, "events": events, "max_seq": mx})
         elif path == "/api/models":
             # 选模型用：runs/**/*.pt + 训练信息（epoch/val/参数量），按时间倒序
             refresh = "refresh=1" in self.path

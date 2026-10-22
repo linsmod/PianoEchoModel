@@ -13,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from echo_bridge import EchoBridge
+from asio_engine import PORT_USER, PORT_WEB, PORT_ECHO
 
 
 class FakeEngine(object):
@@ -34,22 +35,23 @@ class FakeEngine(object):
         n = min(int(seconds * self.sample_rate), len(self._pcm))
         return self._pcm[-n:].copy(), int(self._echo_samples - n), int(self.sample_rate)
 
-    def echo_notes(self, s0, s1, src="user"):
+    def echo_notes(self, s0, s1, ports=(PORT_USER, PORT_WEB)):
         out = []
-        for e in self._notes:                 # (sample_abs, note, on, vel, src)
-            sp, note, on, vel, s = e
-            if s == src and s0 <= sp < s1:
+        for e in self._notes:                 # (sample_abs, note, on, vel, port)
+            sp, note, on, vel, p = e
+            if p in ports and s0 <= sp < s1:
                 out.append({"sample": int(sp - s0), "note": int(note),
-                            "on": bool(on), "velocity": int(vel)})
+                            "on": bool(on), "velocity": int(vel),
+                            "port": int(p), "channel": 0})
         out.sort(key=lambda x: x["sample"])
         return out
 
-    def note_on(self, note, velocity=100, channel=0, src="user"):
-        self.played.append(("on", note, velocity, src))
+    def note_on(self, note, velocity=100, channel=0, port=PORT_WEB):
+        self.played.append(("on", note, velocity, port))
         return {"ok": True}
 
-    def note_off(self, note, channel=0, src="user"):
-        self.played.append(("off", note, src))
+    def note_off(self, note, channel=0, port=PORT_WEB):
+        self.played.append(("off", note, port))
         return {"ok": True}
 
     def all_notes_off(self, channel=0):
@@ -69,7 +71,7 @@ def test_gap_perfect():
     pcm = np.zeros(sr, dtype=np.float32)
     pcm[sr // 4: sr // 2] = 0.1
     eng = FakeEngine(pcm, sr, [(e["sample"] + 0, e["note"], e["on"],
-                                e["velocity"], "user") for e in user])
+                                e["velocity"], PORT_WEB) for e in user])
     # FakeEngine.echo_notes 的过滤基于 e["sample"]+s0，这里 s0=0 所以直接用
     br = EchoBridge(eng)
     pred = [{"t_sec": 0.10, "status": "note_on", "note": 60, "velocity": 100},
@@ -150,7 +152,7 @@ def test_trigger_plays(monkeypatch_ret=None):
     user = [{"sample": int(0.2 * sr), "note": 60, "on": True, "velocity": 90},
             {"sample": int(0.6 * sr), "note": 60, "on": False, "velocity": 0}]
     eng = FakeEngine(pcm, sr, [(e["sample"], e["note"], e["on"], e["velocity"],
-                                "user") for e in user])
+                                PORT_WEB) for e in user])
     br = EchoBridge(eng)
     br.infer = FakeInfer()
     br.cfg["lead_ms"] = 30
@@ -161,7 +163,7 @@ def test_trigger_plays(monkeypatch_ret=None):
     got_on = [p for p in eng.played if p[0] == "on"]
     got_off = [p for p in eng.played if p[0] == "off"]
     assert len(got_on) == 1 and len(got_off) == 1, eng.played
-    assert got_on[0][3] == "echo", eng.played   # 播放要以 src="echo" 记账
+    assert got_on[0][3] == PORT_ECHO, eng.played   # 播放要以 PORT_ECHO（MIDI3）记账
     print("test_trigger_plays OK events=%d played=%s"
           % (r["n_events"], eng.played), flush=True)
 
@@ -183,7 +185,7 @@ def test_trigger_cursor_no_replay():
     user = [{"sample": int(0.2 * sr), "note": 60, "on": True, "velocity": 90},
             {"sample": int(0.6 * sr), "note": 60, "on": False, "velocity": 0}]
     eng = FakeEngine(pcm, sr, [(e["sample"], e["note"], e["on"], e["velocity"],
-                                "user") for e in user])
+                                PORT_WEB) for e in user])
     br = EchoBridge(eng)
     br.infer = FakeInfer()
     br.cfg["lead_ms"] = 30
@@ -208,7 +210,7 @@ def test_auto_only_note_off_no_crash():
     n0 = 10 * sr
     win = int(5.0 * sr)
     eng = FakeEngine(np.zeros(sr, np.float32), sr,
-                     [(n0 - int(0.5 * sr), 60, False, 0, "user")])
+                     [(n0 - int(0.5 * sr), 60, False, 0, PORT_WEB)])
     br = EchoBridge(eng)
     assert br._auto_should_fire(n0, sr, win) is False   # noqa: SLF001
     print("test_auto_only_note_off_no_crash OK", flush=True)
@@ -220,7 +222,7 @@ def test_auto_fires_on_new_note_after_cursor():
     n0 = 10 * sr
     win = int(5.0 * sr)
     eng = FakeEngine(np.zeros(sr, np.float32), sr,
-                     [(n0 - int(2.0 * sr), 60, True, 90, "user")])
+                     [(n0 - int(2.0 * sr), 60, True, 90, PORT_WEB)])
     br = EchoBridge(eng)
     br._echoed_to = n0 - win          # 游标在窗口起点：窗内的 on 是新的
     assert br._auto_should_fire(n0, sr, win) is True    # noqa: SLF001
@@ -284,7 +286,7 @@ def test_trigger_off_passthrough_for_held():
     assert r2["ok"], r2
     time.sleep(0.4)
     offs = [p for p in eng.played if p[0] == "off"]
-    assert offs and offs[0][2] == "echo", eng.played
+    assert offs and offs[0][2] == PORT_ECHO, eng.played
     assert 60 not in br._echo_held, br._echo_held      # noqa: SLF001
     print("test_trigger_off_passthrough_for_held OK played=%s"
           % (eng.played,), flush=True)
@@ -318,12 +320,12 @@ def test_midi_notes_logged_for_echo():
     eng._on_midi_event(0x90, 60, 100)          # MIDI 键盘按下 C4
     eng._on_midi_event(0x90, 64, 90)           # 再按 E4
     eng._on_midi_event(0x80, 60, 0)            # 松开 C4
-    got = eng.echo_notes(0, 96000, src="user")
+    got = eng.echo_notes(0, 96000)
     assert [(e["note"], e["on"], e["velocity"]) for e in got] == \
         [(60, True, 100), (64, True, 90), (60, False, 0)], got
     # All-Notes-Off：剩余活动音补 off 记账，否则变成"起了音没有 off"的假缺陷
     eng._on_midi_event(0xB0, 123, 0)
-    got = eng.echo_notes(0, 96000, src="user")
+    got = eng.echo_notes(0, 96000)
     assert (64, False) in [(e["note"], e["on"]) for e in got if not e["on"]], got
     print("test_midi_notes_logged_for_echo OK n=%d" % len(got), flush=True)
 

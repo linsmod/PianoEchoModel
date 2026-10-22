@@ -798,6 +798,16 @@ class UIThread(object):
         self._thread = None
 
 
+# 事件归属：每个按键事件必须落在某个 port 上（MIDI 通道另外单记）。
+#   PORT_USER = 1  MIDI1 用户设备（两个输入槽都归它，页面上让用户选）
+#   PORT_WEB  = 2  MIDI2 WebUI（HTML 页面弹奏）
+#   PORT_ECHO = 3  MIDI3 PianoModel（复述模型回弹）
+# 归属在事件入账时就定死，页面/评估都直接用，不靠上游猜。
+# 放在模块级：方法体里是裸名引用，类属性在方法里解析不到。
+PORT_USER, PORT_WEB, PORT_ECHO = 1, 2, 3
+PORT_NAMES = {PORT_USER: "MIDI1", PORT_WEB: "MIDI2", PORT_ECHO: "MIDI3"}
+
+
 class AsioEngine(object):
     # 活动音记账的兜底上限：真弹不到这个数，超了说明 note off 丢了
     MAX_TRACKED_NOTES = 64
@@ -857,7 +867,8 @@ class AsioEngine(object):
         # 计数不动、映射冻结；重启后按新锚点续上）。None = 还没启动过。
         self._echo_t0 = None
         self._echo_sr = None
-        self._note_log = deque(maxlen=4096)   # (sample_pos, note, on, velocity, src)
+        self._note_log = deque(maxlen=4096)   # (sample_pos, note, on, velocity, port, channel, seq)
+        self._log_seq = 0                     # 记账序号（严格单调，增量游标用它）
         # 复述播放期间置 True：回写音频写静音（时间基照常推进），防止模型把
         # 自己上轮回弹的声音当输入再转写，auto 模式下形成回声反馈
         self._echo_mute = False
@@ -865,7 +876,7 @@ class AsioEngine(object):
         # VST 插件：在音频回调（bufferSwitch）内处理，替代测试音/静音
         self.vst = None
         self.vst_info = {}
-        self._active_notes = set()   # (channel, note) 尚未收到 note off 的音
+        self._active_notes = set()   # (port, channel, note) 尚未收到 note off 的音
         # MIDI 输入设备（winmm，见 midi_input.py）：两个独立槽位，可同时各接一路
         self.midis = {}       # slot -> MidiInput
         self.midi_info = {}   # slot -> {"index": int, "name": str}
@@ -1234,10 +1245,22 @@ class AsioEngine(object):
         self.vst_info = {}
         self._active_notes = set()
 
-    def note_on(self, note, velocity=100, channel=0, src="user"):
+    def _log_note(self, sp, note, on, vel, port, ch):
+        """按键日志记账（调用方必须持有 self._vst_lock）。
+
+        seq 严格单调：页面的增量游标用它。不能用样本位游标——同一音频块里的
+        多个事件样本位相同（和弦齐奏、快速反复时 on/off 会落进同一个块），
+        按样本位取 "> since" 会把同块的后几个事件永久漏掉（note_off 成片丢）。
+        """
+        self._log_seq += 1
+        self._note_log.append((int(sp), int(note), bool(on), int(vel),
+                               int(port), int(ch) & 0x0F, int(self._log_seq)))
+
+    def note_on(self, note, velocity=100, channel=0, port=PORT_WEB):
         """线程安全：MIDI 直接入队，由音频回调统一发给插件（弹奏延迟最低）。
 
-        src="echo" 表示是模型复述时自己弹的（不计入 gap 的 ground truth）。
+        port 标定事件归属（见类常量）：默认 PORT_WEB = WebUI 页面弹奏；
+        复述回弹传 PORT_ECHO（不计入 gap 的 ground truth）。
         """
         with self._vst_lock:   # 与 _destroy_vst 的 effClose 互斥
             v = self.vst
@@ -1248,19 +1271,20 @@ class AsioEngine(object):
             if self.state != "running" or not v.running:
                 return {"ok": False, "error": "音频未就绪"}
             v.note_on(note, velocity, channel)
-            self._track_note_on(v, channel, note)
-            self._note_log.append((int(self._echo_samples), int(note), True,
-                                   int(velocity), src))
+            self._track_note_on(v, channel, note, port)
+            self._log_note(self._echo_samples, note, True, velocity, port, channel)
         return {"ok": True}
 
-    def _track_note_on(self, v, channel, note):
+    def _track_note_on(self, v, channel, note, port=PORT_WEB):
         """记录活动音（页面高亮用），并对“off 丢失”造成的堆积兜底。
 
         正常情况下集合里只有正按着的几个音；一旦超过 MAX_TRACKED_NOTES，
         说明 note off 丢了（键盘半路拔掉 / 驱动停顿 / 上游没发 off）。
         这时直接 all notes off 并清空，别让高亮和插件里一直挂着几十个音。
+        键含 port：不同来路的同一个 (channel, note) 是各自独立的音——
+        WebUI 按着 C4 时 MIDI 设备再弹 C4，不该互相抵消。
         """
-        self._active_notes.add((channel & 0x0F, note & 0x7F))
+        self._active_notes.add((int(port), channel & 0x0F, note & 0x7F))
         if len(self._active_notes) <= self.MAX_TRACKED_NOTES:
             return
         if v is not None:
@@ -1270,14 +1294,13 @@ class AsioEngine(object):
                 pass
         self._active_notes = set()
 
-    def note_off(self, note, channel=0, src="user"):
+    def note_off(self, note, channel=0, port=PORT_WEB):
         with self._vst_lock:
             if self.vst is None:
                 return {"ok": False, "error": "尚未加载 VST 插件"}
             self.vst.note_off(note, channel)
-            self._active_notes.discard((channel & 0x0F, note & 0x7F))
-            self._note_log.append((int(self._echo_samples), int(note), False,
-                                   0, src))
+            self._active_notes.discard((int(port), channel & 0x0F, note & 0x7F))
+            self._log_note(self._echo_samples, note, False, 0, port, channel)
         return {"ok": True}
 
     # ---------------- 复述（echo）：滚动音频 + 按键日志 ----------------
@@ -1323,50 +1346,59 @@ class AsioEngine(object):
         s0 = int(self._echo_samples) - int(data.size)
         return data, s0, sr
 
-    def echo_notes(self, s0, s1, src="user"):
-        """取 [s0, s1) 区间内的按键事件（默认只要用户弹的）。"""
+    def echo_notes(self, s0, s1, ports=(PORT_USER, PORT_WEB)):
+        """取 [s0, s1) 区间内的按键事件（默认只要用户弹的：MIDI1 + WebUI，
+        不含 MIDI3 模型回弹——复述的 ground truth 不能把模型自己弹的算进去）。"""
         out = []
-        for sp, note, on, vel, s in list(self._note_log):
-            if s != src or sp < s0 or sp >= s1:
+        for sp, note, on, vel, port, ch, _seq in list(self._note_log):
+            if port not in ports or sp < s0 or sp >= s1:
                 continue
             out.append({"sample": int(sp - s0), "note": int(note),
-                        "on": bool(on), "velocity": int(vel)})
+                        "on": bool(on), "velocity": int(vel),
+                        "port": int(port), "channel": int(ch)})
         out.sort(key=lambda e: e["sample"])
         return out
 
-    def note_log_events(self, since_sample=0, seconds=10.0):
-        """按键日志增量（页面的 MIDI 时间线用）：样本位 > since_sample 且落在
-        最近 seconds 秒内的事件，换算成墙钟时间 + 力度 + 来源。
+    def note_log_events(self, since_seq=0, seconds=10.0):
+        """按键日志增量（页面的 MIDI 时间线用）。
 
-        返回 (events, max_sample)：max_sample 是本批游标上限，页面下次带它
-        来就不会重复收到。src: "user" = 页面/MIDI 输入，"echo" = 复述播放。
-        没启动过（_echo_t0 未锚定）返回空。
+        游标是 seq（记账序号，严格单调）而不是样本位：同一音频块内的多个事件
+        样本位相同（和弦齐奏、快速反复时 on/off 落进同一个块），按样本位取
+        "> since" 会把同块的后几个事件永久漏掉——note_off 成片丢就是这么来的。
+        时间窗仍按样本位裁（最近 seconds 秒）。
+        返回 (events, max_seq)：max_seq 是本次快照的最大序号，下次带它来。
         """
         sr = float(self._echo_sr or self.sample_rate or 48000)
         t0 = self._echo_t0
-        hi = int(self._echo_samples)
+        # 与记账同一把锁：快照与 max_seq 严格一致（不会漏也不会重）
+        with self._vst_lock:
+            snap = list(self._note_log)
+            mx = int(self._log_seq)
         if t0 is None:
-            return [], hi
-        lo = max(int(since_sample), int((time.time() - float(seconds) - t0) * sr))
+            return [], mx
+        lo_sp = int((time.time() - float(seconds) - t0) * sr)
         out = []
-        for sp, note, on, vel, src in list(self._note_log):
-            if sp <= lo or sp > hi:
+        for sp, note, on, vel, port, ch, seq in snap:
+            if seq <= int(since_seq) or sp < lo_sp:
                 continue
             out.append({"t": round(t0 + sp / sr, 4), "note": int(note),
-                        "on": bool(on), "velocity": int(vel), "src": src})
-        return out, hi
+                        "on": bool(on), "velocity": int(vel),
+                        "port": int(port), "channel": int(ch),
+                        "seq": int(seq)})
+        return out, mx
 
     def all_notes_off(self, channel=0):
         with self._vst_lock:
             if self.vst is None:
                 return {"ok": False, "error": "尚未加载 VST 插件"}
             self.vst.all_notes_off(channel)
-            self._active_notes = {k for k in self._active_notes if k[0] != (channel & 0x0F)}
+            # 活动音键是 (port, channel, note)：按 channel 清
+            self._active_notes = {k for k in self._active_notes if k[1] != (channel & 0x0F)}
         return {"ok": True}
 
     def active_notes(self):
         with self._vst_lock:
-            return sorted(note for _, note in self._active_notes)
+            return sorted({n for _p, _c, n in self._active_notes})
 
     # ---------------- MIDI 输入 ----------------
     def midi_devices(self):
@@ -2354,6 +2386,10 @@ class AsioEngine(object):
                     self.vst.all_notes_off(0)
                 except Exception:  # noqa: BLE001
                     pass
+            # 这些音确实被止了：按各自的 port 补 off 记账，否则卷轴上留下
+            # 张着嘴的音（关 MIDI 设备时用户还按着的音，同 All-Notes-Off 口径）
+            for port, ch, note in list(self._active_notes):
+                self._log_note(self._echo_samples, note, False, 0, port, ch)
             self._active_notes = set()
 
     def _on_midi_event(self, b0, b1, b2):
@@ -2368,33 +2404,32 @@ class AsioEngine(object):
             # 就绪 = 有插件实例 且 音频链路在跑。未就绪时只更新视觉记账，
             # 绝不往插件队列里塞事件 —— 否则切换完成后第一块会一次性弹出（爆音）。
             ready = v is not None and self.state == "running" and v.running
-            # 记账与“是否发声”解耦：即使没加载 VST 也记录按键，
-            # 这样页面上的 MIDI 键盘视觉始终可用
+            # 记账与“是否发声”解耦：即使没加载 VST / 音频没就绪也记录按键，
+            # 这样页面上的 MIDI 键盘视觉与时间线始终可用；更关键的是不会出现
+            # “on 记了、off 因掉出就绪态而丢”的张嘴音——卷轴上会一直挂在渲染
+            # 位置直到 60s 强制收尾。是否送插件只由 ready 决定。
+            # 复述/gap 的按键日志：MIDI 设备和鼠标点击同一口径入账（port=PORT_USER，
+            # MIDI1 用户设备，两个输入槽都归它）
             if status == 0x90 and b2 > 0:
                 if ready:
                     v.note_on(b1, b2, ch)
-                    # 复述/gap 的按键日志：MIDI 设备和鼠标点击同一口径入账。
-                    # 以前只有走 engine.note_on 的 HTTP 路径会记账，MIDI 弹的
-                    # 音不进日志 -> gap 真值为空、auto 模式永不触发。
-                    self._note_log.append((int(self._echo_samples), int(b1),
-                                           True, int(b2), "user"))
-                self._track_note_on(v if ready else None, ch, b1)
+                self._log_note(self._echo_samples, b1, True, b2, PORT_USER, ch)
+                self._track_note_on(v if ready else None, ch, b1, PORT_USER)
             elif status == 0x80 or (status == 0x90 and b2 == 0):
                 if ready:
                     v.note_off(b1, ch)
-                    self._note_log.append((int(self._echo_samples), int(b1),
-                                           False, 0, "user"))
-                self._active_notes.discard((ch, b1))
+                self._log_note(self._echo_samples, b1, False, 0, PORT_USER, ch)
+                self._active_notes.discard((PORT_USER, ch, b1))
             elif status == 0xB0 and b1 in (120, 123):  # All Sound Off / All Notes Off
                 if ready:
                     v.all_notes_off(ch)
-                    # 这些音确实被止了：补 off 记账，否则复述 gap 里它们会变成
-                    # "起了音整窗没有 off"的假缺陷（强释告警也会误报）
-                    for k in [k for k in self._active_notes if k[0] == ch]:
-                        self._note_log.append(
-                            (int(self._echo_samples), int(k[1]), False, 0,
-                             "user"))
-                self._active_notes = {k for k in self._active_notes if k[0] != ch}
+                # 这些音确实被止了：补 off 记账，否则复述 gap 里它们会变成
+                # "起了音整窗没有 off"的假缺陷（强释告警也会误报）。
+                # 按各音自己的 port 记账（归属不能含糊）
+                for k in [k for k in self._active_notes if k[1] == ch]:
+                    self._log_note(self._echo_samples, k[2], False, 0,
+                                   k[0], ch)
+                self._active_notes = {k for k in self._active_notes if k[1] != ch}
             else:
                 # CC / 弯音 / 程序变更等原样转发（延音踏板、音色选择都能用）
                 if ready:
@@ -2590,7 +2625,7 @@ class AsioEngine(object):
 
         # 当前活动音（含 MIDI 输入触发的音）：随每帧下发，前端可即时高亮琴键
         # （list(set) 是单次 C 调用，音频线程里安全；不要直接迭代被并发修改的 set）
-        notes = sorted(n for _, n in list(self._active_notes))
+        notes = sorted({n for _p, _c, n in list(self._active_notes)})
         self._broadcast({
             "t": round(time.time(), 3),
             "rms": rms,

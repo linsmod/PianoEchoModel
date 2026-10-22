@@ -13,6 +13,7 @@ test_midi_backlog.py -- MIDI 事件队列的 TTL / 堆积行为（不需要声�
 
 import threading
 import time
+from collections import deque
 
 from asio_engine import AsioEngine
 from vst_host import (VSTPlugin, MIDI_NOTE_OFF, MIDI_NOTE_ON, MIDI_CC,
@@ -93,13 +94,16 @@ class FakeVST(object):
 
 eng = object.__new__(AsioEngine)
 eng._active_notes = set()
+eng._note_log = deque(maxlen=4096)   # note_on/off 记账（7 元组含 port/channel/seq）
+eng._log_seq = 0                     # 记账序号（增量游标用）
+eng._echo_samples = 0                # 日志的样本时间基
 eng._vst_lock = threading.RLock()
 
 v = FakeVST()
 for i in range(3):
     eng._track_note_on(v, 0, 60 + i)
 check("正常几个音不触发兜底", v.calls, [])
-check("记账内容", sorted(n for _, n in eng._active_notes), [60, 61, 62])
+check("记账内容", sorted({n for _p, _c, n in eng._active_notes}), [60, 61, 62])
 
 v = FakeVST()
 eng._active_notes = set()
@@ -133,6 +137,9 @@ class FakeVST2(object):
 eng2 = object.__new__(AsioEngine)
 eng2._vst_lock = threading.RLock()
 eng2._active_notes = set()
+eng2._note_log = deque(maxlen=4096)
+eng2._log_seq = 0
+eng2._echo_samples = 0
 eng2.vst = FakeVST2(running=False)
 eng2.state = 'open'
 r = eng2.note_on(60, 100, 0)

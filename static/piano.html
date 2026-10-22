@@ -109,6 +109,9 @@
   /* 虚线框选：模型这次吃进去（复述推理输入）的音频区间 */
   .roll-legend .sw.eat { width: 12px; height: 9px; border: 1px dashed rgba(255,170,60,.75);
                          border-radius: 2px; }
+  /* 淡虚线框：预料中的听取区（触发条件达成前就画着，达成即转实） */
+  .roll-legend .sw.eat-pending { width: 12px; height: 9px;
+                         border: 1px dashed rgba(255,170,60,.35); border-radius: 2px; }
   .roll-now { left: 50%; transform: translateX(-50%); color: #cfd6e4; }
   .roll-state { right: 8px; max-width: 46%; overflow: hidden;
                text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -317,14 +320,15 @@
     <button class="mini" id="echo-models" title="按路径选一个已有模型（按训练时间排序）">模型…</button>
   </div>
   <div class="roll-wrap" id="roll-wrap"
-       title="MIDI 时间线：渲染位置居中，左边是已渲染的音，右边是模型预测（空心=待播，虚线=预测了没播）；虚线框 = 模型这次复述吃进去的音频区间；所有音播完 1.5 秒自动停止并存档到 recordings/。悬停某个音可看归属信息。">
+       title="MIDI 时间线：渲染位置居中，左边是已渲染的音，右边是模型预测（空心=待播，虚线=预测了没播）；虚线框 = 模型这次复述吃进去的音频区间，淡虚线框 = 预料中待听取（触发条件达成即转实）；所有音播完 1.5 秒自动停止并存档到 recordings/。悬停某个音可看归属信息。">
     <canvas id="roll"></canvas>
     <div class="roll-legend">
-      <span class="rl"><i class="sw local"></i>本页</span>
-      <span class="rl"><i class="sw midi"></i>MIDI 键盘</span>
+      <span class="rl"><i class="sw local"></i>WebUI</span>
+      <span class="rl"><i class="sw midi"></i>MIDI 设备</span>
       <span class="rl"><i class="sw echo"></i>模型</span>
       <span class="rl"><i class="sw echo-hollow"></i>模型预测</span>
       <span class="rl"><i class="sw eat"></i>模型听取</span>
+      <span class="rl"><i class="sw eat-pending"></i>待听取</span>
     </div>
     <div class="roll-now">▼ 渲染位置</div>
     <div class="roll-state" id="roll-state">弹一个音开始</div>
@@ -564,19 +568,22 @@ function applyActive() {
 
 // ---------------- MIDI 时间线（键盘上方的卷轴窗） ----------------
 // 布局：渲染位置（now）居中；左半 = 已渲染，右半 = 模型预测（空心=待播）。
-// 传输：窗口里出现音符才开始走；所有音播完再等 ROLL_IDLE_MS 没有新音 -> 停止，
-// 并把这一句写成 recordings/roll_*.mid（通道区分归属，见 server.write_roll_mid）。
-// 数据源：
-//   /api/notes/log（引擎按键日志增量：墙钟 + 力度 + src）—— 实际发声的音
-//   /api/echo/state 的 last.events（模型这次实际回弹的批，t_sec 相对回弹起点
-//     play_t0）—— 右侧的预测；被实际发声确认后空心转实心，预测了没播的一直
-//     空心（模型缺陷直接可见）
+// 走带：出现音符才开始走，之后一直走（实时）。一句的边界 = 所有音播完 +
+// 停手 ROLL_IDLE_MS，边界只把这一句写成 recordings/roll_*.mid（通道区分归属，
+// 见 server.write_roll_mid）——**归档不停走带、不清屏**，音符继续左移出窗。
+// 绘制入口只有一个——/api/notes/log（引擎按键日志增量：墙钟 + 力度 + port）。
+// WebUI（port 2）和用户 MIDI 设备（port 1）走同一条路、同一个时间基准（引擎
+// 样本级时钟），不在 press()/release() 里本地补画：补画会多出一条浏览器时钟
+// 的路，两边起点/精度不一致，还得靠去重兜底，正是“同音出现多个随流副本”的根。
+// 模型预测走 /api/echo/state 的 last.events（t_sec 相对回弹起点 play_t0）：
+// 被实际发声确认后空心转实心，预测了没播的一直空心（模型缺陷直接可见）。
 const ROLL_IDLE_MS = 1500;       // 全部播完到停止的宽限
 const ROLL_LEFT_MS = 4000;       // 渲染位置左侧窗口（已渲染）
 const ROLL_DUE_MS = 300;         // 预测到点未发声算“预测未播”的容差
 const ROLL_MISS_MAX_MS = 60000;  // 挂音强制收尾（防 off 丢失永远挂在渲染线上）
 const ROLL_MATCH_MS = 1500;      // 预测与实际发声配对的最大时间差
-const ROLL_SRC_NAME = { local: '本页', midi: 'MIDI 键盘', echo: '模型复述' };
+const ROLL_SRC_NAME = { local: 'MIDI2 · WebUI（本页）', midi: 'MIDI1 · 用户设备',
+                        echo: 'MIDI3 · PianoModel' };
 const ROLL_PRED_STATE = { pending: '预测待播', missed: '预测未播',
                           live: '回弹中', done: '已回弹' };
 const rollCv = $('roll');
@@ -588,13 +595,19 @@ let rollRightMs = 5500;                  // 右侧窗口：复述窗 + 0.5s 余�
 const rollRects = [];                    // 本句所有音 {note,t0,t1,vel,src,pred,state}
 const rollEats = [];                     // 本句“模型听取”区间 {t0,t1}（虚线框选）
 const rollOpen = new Map();              // "note|src" -> 在响的那条
-const rollLocalHeld = new Set();         // 本页正按着的音（区分 本页 / MIDI 键盘）
 let rollActive = false;                  // 传输是否在走
 let rollNow = 0;                         // 渲染位置（墙钟 ms；停止时冻结）
 let rollIdleSince = 0;                   // 最后一次“还有音在播/待播”的时刻
-let rollRunStart = 0;                    // 本句起点
-let rollSince = 0;                       // /api/notes/log 游标（样本位）
+let rollPhraseStart = 0;                 // 本句起点（存档 meta 用）
+const rollPhrase = [];                   // 本句的音符（归档缓冲；显示用 rollRects）
+let rollSinceSeq = 0;                    // /api/notes/log 游标（记账序号 seq）
 let rollLastEchoT = 0;                   // 已见过的 last.t（预测只取新的一批）
+let rollLastUserT = 0;                   // 最后一次用户弹奏（MIDI1/MIDI2）的墙钟
+let rollEchoAuto = false;                // 复述是否 auto 模式（决定画不画预料框）
+let rollAutoGapMs = 700;                 // 停手多久算一句（cfg.auto_gap）
+let rollCooldownMs = 1000;               // 两次复述最小间隔（cfg.cooldown）
+let rollLastCommitT = 0;                 // 最近一次复述触发时刻（预料框避开冷却）
+const rollSaveQ = [];                    // 保存中的句子排队（payload 在入队时抓好）
 let rollSaving = false;
 let rollPollStarted = false;
 
@@ -607,20 +620,32 @@ function rollEnsureRange(n) {
   else if (n > rollHi) rollHi = Math.min(127, n);
 }
 
-// ---- 传输状态机：出现音符才走，播完 1.5s 没有新音就停止并存档 ----
-function rollStartRun(now) {
-  rollRects.length = 0;
-  rollEats.length = 0;
-  rollOpen.clear();
+// ---- 传输状态机：出现音符才走，之后一直走 ----
+// 一句的边界 = 所有音播完 + 停手 ROLL_IDLE_MS。边界只做“归档”（这一句写盘），
+// **不停走带、不清屏、不改任何播放状态**——保存不应该影响走带。音符继续随
+// 时间左移，滑出左窗即被 rollSweep 收掉，卷轴是一条连续时间线。
+function rollStartTransport(now) {
   rollActive = true;
-  rollNow = now;
-  rollIdleSince = now;
-  rollRunStart = now;
-  $('roll-state').textContent = '播放中…';
+  // 迟到的旧事件（轮询卡顿后带回过去的 t）不开“远古句”：时间锚点至少
+  // 拉到 ROLL_IDLE_MS 以内
+  rollNow = Math.max(now, Date.now() - ROLL_IDLE_MS);
 }
-function rollTouch(now) {           // 有新活动：停了就新开一句
-  if (!rollActive) rollStartRun(now);
-  rollIdleSince = now;
+function rollNewPhrase(now) {       // 新起一句（仅换归档缓冲，不动显示）
+  rollPhrase.length = 0;
+  rollPhraseStart = now;
+  $('roll-state').textContent = '演奏中…';
+}
+function rollTouch(now) {           // 有新活动
+  if (!rollActive) {
+    rollStartTransport(now);
+    rollNewPhrase(now);
+  } else if (rollIdleSince && now - rollIdleSince > ROLL_IDLE_MS) {
+    // 距上句最后一个音已超过一个边界：上句归档（兜底——正常由 rollUpdate
+    // 在边界那一刻做；这里覆盖 rAF 被节流/轮询卡顿的情况），再开新句
+    rollFlush();
+    rollNewPhrase(now);
+  }
+  rollIdleSince = Math.max(rollIdleSince, now);   // 陈旧事件不倒抽空闲计时
 }
 function rollUpdate(now) {
   if (!rollActive) return;
@@ -630,56 +655,70 @@ function rollUpdate(now) {
       if (r.pred && r.state === 'pending' && r.t0 > now + ROLL_DUE_MS) { alive = true; break; }
     }
   }
-  if (alive) rollIdleSince = now;
-  else if (now - rollIdleSince > ROLL_IDLE_MS) rollStop();
+  if (alive) rollIdleSince = Math.max(rollIdleSince, now);
+  else if (rollIdleSince && now - rollIdleSince > ROLL_IDLE_MS) rollFlush();
 }
-function rollStop() {
-  rollActive = false;
-  const now = rollNow;
-  for (const r of rollRects) {
-    if (r.state === 'pending') {           // 理论上不会残留（待播会吊着传输）
+// 一句的边界：归档这一句。不停走带、不清屏、不碰 rollActive/rollNow
+function rollFlush() {
+  if (!rollPhrase.length) return;              // 没有音符的一句（只有预料/听取框）
+  const now = rollActive ? Date.now() : rollNow;
+  for (const r of rollPhrase) {
+    if (r.state === 'pending') {               // 理论上不会残留（待播会吊着传输）
       r.state = 'missed';
       r.t1 = r.predEnd !== null ? r.predEnd : r.t0 + 150;
-    } else if (r.t1 === null) {
-      r.t1 = now;
+    } else if (r.t1 === null) {                // 防御：边界上还开着的音（节流时）
+      r.t1 = Math.min(now, r.t0 + ROLL_MISS_MAX_MS);
       r.state = 'done';
+      rollOpen.delete(r.note + '|' + r.src);
     }
   }
-  rollOpen.clear();
-  if (!rollRects.some(r => r.t1 !== null)) {
-    // 只有听取区间/没有音符的一句（比如停手很久后手动复述且模型没出音）：
-    // 不写空文件，状态说清楚就行
-    $('roll-state').textContent = '已停止（本句无音符，未存档）';
+  const closed = rollPhrase.filter(r => r.t1 !== null);
+  if (!closed.length) {
+    rollPhrase.length = 0;
+    $('roll-state').textContent = '（本句无音符，未存档）';
     return;
   }
+  // payload 在这里抓好（下一刻可能就开新句）
+  rollSaveQ.push({
+    notes: closed.map(r => ({ note: r.note, t0: r.t0, t1: r.t1,
+                              velocity: r.vel, src: r.src })),
+    runStart: rollPhraseStart,
+  });
+  rollPhrase.length = 0;
   rollSave();
 }
+// 保存排队：上一句还没POST完时又来一句，不能丢（旧实现直接 return，
+// 快速连弹时整句 silently 不落盘）
 async function rollSave() {
   if (rollSaving) return;
   rollSaving = true;
-  const notes = rollRects.filter(r => r.t1 !== null)
-    .map(r => ({ note: r.note, t0: r.t0, t1: r.t1, velocity: r.vel, src: r.src }));
-  const cnt = { local: 0, midi: 0, echo: 0 };
-  notes.forEach(n => { cnt[n.src] = (cnt[n.src] || 0) + 1; });
   const st = $('roll-state');
   try {
-    const j = await post('/api/roll/save', {
-      notes,
-      meta: 'web piano roll · ' + new Date(rollRunStart).toLocaleString() +
-            ' · local ' + cnt.local + ' / midi ' + cnt.midi + ' / echo ' + cnt.echo +
-            ' · ch0 本页 ch1 MIDI 键盘 ch2 模型复述',
-    });
-    if (j && j.ok) {
-      st.textContent = '已存 ' + j.path + ' · ' + notes.length + ' 音（本页 ' +
-        cnt.local + ' / MIDI ' + cnt.midi + ' / 模型 ' + cnt.echo + '）';
-      st.title = st.textContent;
-    } else {
-      st.textContent = '保存失败: ' + ((j && j.error) || '');
+    while (rollSaveQ.length) {
+      const p = rollSaveQ.shift();
+      const cnt = { local: 0, midi: 0, echo: 0 };
+      p.notes.forEach(n => { cnt[n.src] = (cnt[n.src] || 0) + 1; });
+      try {
+        const j = await post('/api/roll/save', {
+          notes: p.notes,
+          meta: 'web piano roll · ' + new Date(p.runStart).toLocaleString() +
+                ' · ch0 WebUI(MIDI2) ' + cnt.local + ' / ch1 用户设备(MIDI1) ' +
+                cnt.midi + ' / ch2 PianoModel(MIDI3) ' + cnt.echo,
+        });
+        if (j && j.ok) {
+          st.textContent = '已存 ' + j.path + ' · ' + p.notes.length + ' 音（本页 ' +
+            cnt.local + ' / MIDI ' + cnt.midi + ' / 模型 ' + cnt.echo + '）';
+          st.title = st.textContent;
+        } else {
+          st.textContent = '保存失败: ' + ((j && j.error) || '');
+        }
+      } catch (e) {
+        st.textContent = '保存失败: ' + e;
+      }
     }
-  } catch (e) {
-    st.textContent = '保存失败: ' + e;
+  } finally {
+    rollSaving = false;
   }
-  rollSaving = false;
 }
 
 // ---- 音符进出 ----
@@ -687,35 +726,38 @@ function rollOpenNote(r) {
   const key = r.note + '|' + r.src;
   if (rollOpen.has(key)) return;      // 同源同音已开着（服务端活动音也是集合）
   rollOpen.set(key, r);
+  rollPush(r);
+}
+// 新音符同时进显示列表（rollRects，滑出左窗被收）和本句归档缓冲（rollPhrase）
+function rollPush(r) {
   rollRects.push(r);
+  rollPhrase.push(r);
 }
-function rollLocalOn(note, vel) {
-  const now = Date.now();
-  rollTouch(now);
-  rollEnsureRange(note);
-  rollOpenNote({ note, t0: now, t1: null, vel, src: 'local', pred: false, state: 'live' });
-}
-function rollLocalOff(note) {
-  const r = rollOpen.get(note + '|local');
-  if (!r) return;
-  r.t1 = Date.now();
-  r.state = 'done';
-  rollOpen.delete(note + '|local');
-}
-// 按键日志事件（实际发声）：src=user 且本页没在按 -> MIDI 键盘
+// 按键日志事件（实际发声）——卷轴唯一的绘制入口。
+// WebUI 与用户设备不再有各自的路：都由引擎的按键日志驱动，时间基准是样本级
+// 时钟（t0 统一），归属由引擎定死（port/channel），页面不猜也不补画：
+//   port 1 = MIDI1 用户设备（绿）  port 2 = MIDI2 WebUI 本页（蓝）
+//   port 3 = MIDI3 PianoModel 模型回弹（橙，单独配预测）
 function rollLogEvent(e) {
   const t = e.t * 1000, note = e.note;
   rollEnsureRange(note);
+  // 停止状态下迟到的旧事件不开新句：它所属的那一句已经存过了（页面加载时
+  // 会一次性拉回最近 10s 历史，不做“加载即存档”的意外行为）
+  if (!rollActive && t < Date.now() - (ROLL_IDLE_MS + 500)) return;
   if (e.on) {
-    if (e.src === 'echo') rollEchoOn(note, t, e.velocity);
-    else {
-      if (rollOpen.has(note + '|local')) return;    // 本页自己按的（已即时画过）
-      rollTouch(t);
-      rollOpenNote({ note, t0: t, t1: null, vel: e.velocity, src: 'midi',
-                     pred: false, state: 'live' });
+    if (e.port === 3) {
+      rollEchoOn(note, t, e.velocity);
+      return;
     }
+    if (e.port === 1 || e.port === 2) {
+      rollLastUserT = Math.max(rollLastUserT, t);   // 用户弹奏（预料听取区用）
+    }
+    rollTouch(t);
+    rollOpenNote({ note, t0: t, t1: null, vel: e.velocity,
+                   src: e.port === 2 ? 'local' : 'midi',
+                   pred: false, state: 'live' });
   } else {
-    rollOff(note, e.src, t);
+    rollOff(note, e.port, t);
   }
 }
 // 模型实际发声：配到最早的、时间接近的待确认预测（空心转实心），配不到就新开一条
@@ -736,38 +778,26 @@ function rollEchoOn(note, t, vel) {
     rollOpenNote({ note, t0: t, t1: null, vel, src: 'echo', pred: false, state: 'live' });
   }
 }
-// 止音：先关同源那条；user 的 off 关不到时按“本页没在按”关 echo
-// （panic/会话回收会把挂着的 echo 音按 user 记账）
-function rollOff(note, src, t) {
-  if (src === 'echo') {
-    const r = rollOpen.get(note + '|echo');
-    if (r) { r.t1 = t; r.state = 'done'; rollOpen.delete(note + '|echo'); }
-    return;
-  }
-  for (const s of ['local', 'midi']) {
-    const r = rollOpen.get(note + '|' + s);
-    if (!r) continue;
-    if (s === 'local' && rollLocalHeld.has(note)) continue;   // 本页还按着：不是关它
-    r.t1 = t;
-    r.state = 'done';
-    rollOpen.delete(note + '|' + s);
-    return;
-  }
-  if (!rollLocalHeld.has(note)) {
-    const r = rollOpen.get(note + '|echo');
-    if (r) { r.t1 = t; r.state = 'done'; rollOpen.delete(note + '|echo'); }
-  }
-}
-function rollPanic() {
-  const now = Date.now();
-  rollOpen.forEach(r => { if (r.t1 === null) { r.t1 = now; r.state = 'done'; } });
-  rollOpen.clear();
+// 止音：按 port 直接关对应来源那条。归属引擎定死，连 All-Notes-Off/panic/
+// 会话回收的补 off 都按各音自己的 port 记账（见 asio_engine），所以这里不再
+// 需要“关不到就顺手关 echo”的兜底
+function rollOff(note, port, t) {
+  const src = port === 3 ? 'echo' : (port === 2 ? 'local' : 'midi');
+  const r = rollOpen.get(note + '|' + src);
+  if (!r) return;
+  // 迟到的 off（比对应的 on 还早）是上一轮同一个音的，别把当前这条掐短：
+  // 快速反复同音 + 轮询卡顿时会乱序到达
+  if (r.t0 > t + 50) return;
+  r.t1 = t;
+  r.state = 'done';
+  rollOpen.delete(note + '|' + src);
 }
 // 一次复述结果：把模型吃进去的音频区间记成虚线框选，再把预测排到渲染位置右侧
 function rollPrediction(st) {
   const last = st && st.last;
   if (!last || !last.t || last.t <= rollLastEchoT) return;   // 见过：不重复加
   rollLastEchoT = last.t;
+  rollLastCommitT = Math.max(rollLastCommitT, last.t * 1000);   // 预料框避开冷却
   // 模型听取区间：trigger 取最近 seconds 秒插件输出当推理输入（取样发生在推理
   // 之前，终点按 infer_ms 从结果时刻回退）。停下很久后手动复述也能靠它开一句，
   // 否则虚线框会画到冻结的渲染位置的“未来”一侧去。
@@ -796,7 +826,7 @@ function rollPrediction(st) {
       } else {
         r = { note: e.note, t0: t, t1: null, vel: e.velocity || 100, src: 'echo',
               pred: true, predT0: t, predEnd: null, state: 'pending' };
-        rollRects.push(r);
+        rollPush(r);          // 预测也进归档缓冲（flush 时按 predEnd/实际 off 收尾）
       }
       if (!pend.has(e.note)) pend.set(e.note, []);
       pend.get(e.note).push(r);
@@ -889,6 +919,25 @@ function drawRoll() {
     ctx.moveTo(x, 0); ctx.lineTo(x, rollH);
   }
   ctx.stroke();
+  // 预料中的模型听取区：触发条件是「游标之后有新用户键 + 停手 auto_gap」，
+  // 所以窗口终点能提前算出来（最后一次用户弹奏 + auto_gap，并避开复述冷却）。
+  // 先画淡虚线框，复述真正触发（结果回来）再换成下面的实体听取框。
+  if (rollEchoAuto && rollLastUserT > 0) {
+    const endT = Math.max(rollLastUserT + rollAutoGapMs,
+                          rollLastCommitT + rollCooldownMs);
+    if (endT + 600 >= now) {                 // 到点还没触发：条件没满足，预料失效
+      const t0 = endT - (rollRightMs - 500); // 复述窗 = echo-sec（右侧窗口减余量）
+      const px0 = Math.max(0, t0 <= now ? g.xL(t0) : g.xR(t0));
+      const px1 = Math.min(rollW, endT <= now ? g.xL(endT) : g.xR(endT));
+      if (px1 - px0 >= 1) {
+        ctx.strokeStyle = 'rgba(255,170,60,.35)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.strokeRect(px0 + .5, .5, px1 - px0 - 1, rollH - 1);
+        ctx.setLineDash([]);
+      }
+    }
+  }
   // 模型听取区间（这次复述的推理输入）：虚线框选 + 极淡底色，见图例
   for (const w of rollEats) {
     if (w.t1 < now - ROLL_LEFT_MS - 300 || w.t0 > now + rollRightMs + 300) continue;
@@ -1007,13 +1056,13 @@ rollCv.addEventListener('mousemove', e => {
 rollCv.addEventListener('mouseleave', () => rollTip.classList.remove('show'));
 
 // ---- 数据轮询 ----
-// 实际发声的音：100ms 增量（断线时停询，重连后游标归零重来）
+// 实际发声的音：100ms 增量（游标是 seq；断线时停询，重连后归零重来）
 async function rollLogPoll() {
   if (!netDown) {
     try {
-      const j = await get('/api/notes/log?since=' + rollSince);
+      const j = await get('/api/notes/log?since_seq=' + rollSinceSeq);
       if (j && j.ok) {
-        if (j.max_sp) rollSince = j.max_sp;
+        if (j.max_seq !== undefined) rollSinceSeq = j.max_seq;
         for (const e of (j.events || [])) rollLogEvent(e);
       }
     } catch (e) { /* 断线时忽略 */ }
@@ -1045,9 +1094,8 @@ async function press(note, source) {
   activeNotes.add(note);
   noteAt.set(note, performance.now());
   applyActive();
-  // MIDI 时间线：本页按下的音立即画（不等轮询），并记下“本页正按着”
-  rollLocalOn(note, +$('velocity').value);
-  rollLocalHeld.add(note);
+  // MIDI 时间线不在这里画：卷轴统一由 /api/notes/log 绘制（引擎样本级时钟 +
+  // port 归属），WebUI 与用户设备同一个入口、同一个时间基准，零差别
   const j = await post('/api/note', { note, velocity: +$('velocity').value, on: true });
   if (!j.ok) {
     // 切换/启动过程中按下的键会被服务端拒掉（防爆音），这属于正常情况：只记日志。
@@ -1061,8 +1109,6 @@ async function release(note) {
   if (!activeNotes.has(note)) return;
   activeNotes.delete(note);
   noteAt.delete(note);
-  rollLocalHeld.delete(note);
-  rollLocalOff(note);
   applyActive();
   await post('/api/note', { note, on: false });
 }
@@ -1072,10 +1118,9 @@ function panic() {
   noteAt.clear();
   heldKeys.clear();
   pointerNote = null;
-  rollLocalHeld.clear();
-  rollPanic();
   applyActive();
-  // 弹奏反馈就是琴键高亮，息音不再额外提示
+  // 卷轴侧不本地收尾：/api/notes/off 会让引擎按各音自己的 port 补 off
+  // （_panic_notes），日志到了自然闭上，时间戳还是引擎的
   post('/api/notes/off', {});
 }
 
@@ -1900,13 +1945,17 @@ async function reconnect() {
   outHold = [0, 0]; outVel = [0, 0];   // 峰值标记归零，别冻结在断线前的位置
   // MIDI 时间线归零：新会话从零开始（引擎侧的按键日志仍在，重连后会再取到近况）
   rollRects.length = 0;
+  rollPhrase.length = 0;
   rollEats.length = 0;
   rollOpen.clear();
-  rollLocalHeld.clear();
   rollActive = false;
   rollNow = 0;
-  rollSince = 0;
+  rollPhraseStart = 0;
+  rollSinceSeq = 0;
   rollLastEchoT = 0;
+  rollLastUserT = 0;
+  rollLastCommitT = 0;
+  rollSaveQ.length = 0;
   rollResetRange();
   rollTip.classList.remove('show');
   $('roll-state').textContent = '弹一个音开始';
@@ -2226,6 +2275,12 @@ async function echoTick() {
     if (j && j.ok && j.state) {
       const st = j.state;
       echoOn = !!st.enabled;
+      // 复述是否 auto + 触发参数：预料听取区（提前画的那半格）用
+      rollEchoAuto = !!(st.enabled && st.auto);
+      if (st.cfg) {
+        if (st.cfg.auto_gap) rollAutoGapMs = st.cfg.auto_gap * 1000;
+        if (st.cfg.cooldown) rollCooldownMs = st.cfg.cooldown * 1000;
+      }
       paintEchoCard(st);
       rollPrediction(st);
       if (st.last && st.last.t !== echoLastT) echoLastT = st.last.t;

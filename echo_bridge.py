@@ -5,8 +5,8 @@ echo_bridge.py -- 复述（echo）桥：模型直接跑在 server 进程里（�
 链路：
   1. 引擎音频回调把「插件输出」写进环形缓冲（就是用户弹出来的声音）；
   2. 复述时取最近 N 秒 -> PianoInference.infer()（inference.py，进程内，torch 延迟加载）；
-  3. 按事件时间把 MIDI 经 engine.note_on/note_off(src="echo") 弹回来；
-  4. 用引擎的按键日志（src="user"）当 ground truth，算 gap：
+  3. 按事件时间把 MIDI 经 engine.note_on/note_off(port=PORT_ECHO) 弹回来；
+  4. 用引擎的按键日志（MIDI1 用户设备 + MIDI2 WebUI）当 ground truth，算 gap：
      note F1 / 起音 F1（同一口径）/ 力度 MAE / 起音时延。
 
 触发：
@@ -20,6 +20,7 @@ import traceback
 import numpy as np
 
 from inference import PianoInference
+from asio_engine import PORT_ECHO
 
 
 def _perr(msg):
@@ -127,7 +128,7 @@ class EchoBridge(object):
                 "model": m,
                 "cfg": {k: self.cfg[k] for k in
                         ("seconds", "rounds", "init", "lead_ms", "tol_ms",
-                         "max_notes")},
+                         "max_notes", "auto_gap", "cooldown")},
                 "last": last}
 
     # ---------------- 播放 ----------------
@@ -144,7 +145,8 @@ class EchoBridge(object):
         return not self._cancel.is_set() and self._play_gen == gen
 
     def _play(self, events, sr):
-        """按事件时间重新弹一遍（src='echo'，不计进 gap 的 ground truth）。
+        """按事件时间重新弹一遍（port=PORT_ECHO 即 MIDI3，不计进 gap 的
+        ground truth）。
 
         播放期间把引擎回写音频静音（set_echo_mute），否则模型下一轮会把自己
         上轮回弹的声音当输入再转写一遍，auto 模式下形成回声反馈。
@@ -191,11 +193,11 @@ class EchoBridge(object):
                         n = int(e["note"])
                         self._echo_held[n] = time.monotonic()   # 起音时刻起算
                         self.engine.note_on(n, int(e.get("velocity", 100)),
-                                            src="echo")
+                                            port=PORT_ECHO)
                     elif st == "note_off":
                         n = int(e["note"])
                         self._echo_held.pop(n, None)
-                        self.engine.note_off(n, src="echo")
+                        self.engine.note_off(n, port=PORT_ECHO)
                 # 还挂着的音（本批没给 off）：等它真正的 off 在后续窗口出现
                 # （游标过滤会为 _echo_held 里的音放行 off），不在这里擅自编
                 # 一个 off——那会把"模型没预测止音"的缺陷盖掉。
@@ -210,7 +212,7 @@ class EchoBridge(object):
                         dt = t_start + hold_max - time.monotonic()
                     if self._alive(gen) and self._echo_held.get(n) == t_start:
                         self._echo_held.pop(n, None)
-                        self.engine.note_off(n, src="echo")
+                        self.engine.note_off(n, port=PORT_ECHO)
                         stuck.append(n)
                 if stuck:
                     _perr("复述强释 %d 个整窗没有 off 的音"
@@ -373,7 +375,7 @@ class EchoBridge(object):
 
             events = js.get("events") or []
             s1 = s0 + int(pcm.size)
-            user = self.engine.echo_notes(s0, s1, src="user")
+            user = self.engine.echo_notes(s0, s1)
             gap = self._gap(events, user, sr)   # gap 仍按整窗算，评估口径不变
             new_events = []
             if play and events:
@@ -452,7 +454,7 @@ class EchoBridge(object):
         这种窗口直接 max() 空序列抛异常（auto: max() arg is an empty
         sequence），而且每 0.2s 刷一次错误。
         """
-        user = self.engine.echo_notes(n0 - win, n0, src="user")
+        user = self.engine.echo_notes(n0 - win, n0)
         ons = [e for e in user if e.get("on")]
         if not ons:
             return False
