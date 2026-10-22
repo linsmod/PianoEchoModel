@@ -68,13 +68,15 @@ class BridgeDataset(torch.utils.data.Dataset):
             feats[rel.replace(os.sep, "__")] = p
         pairs = []
         self.pack = packio.PackReader(pack) if pack else None
-        npz_list = sorted(glob.glob(os.path.join(cache_dir, "*.npz")))
-        if not npz_list:   # npz 已删（npy 化后）：按 .db.npy 枚举，stem 口径不变
-            npz_list = [p[:-len(".db.npy")] + ".npz"
-                        for p in sorted(glob.glob(os.path.join(cache_dir, "*.db.npy")))]
-        if self.pack is not None and not npz_list:
-            # pack 直出模式（audio_grid --pack）：cache 目录无中间文件，段名取自 pack 索引
+        if self.pack is not None:
+            # pack 是显式数据源：段名一律取自 pack 索引。不要先枚举 cache 里的
+            # npz——历史遗留的残留 npz 会把数据量截成零头（踩过：65/1100 段）
             npz_list = [s + ".npz" for s in sorted(self.pack.segs)]
+        else:
+            npz_list = sorted(glob.glob(os.path.join(cache_dir, "*.npz")))
+            if not npz_list:   # npz 已删（npy 化后）：按 .db.npy 枚举，stem 口径不变
+                npz_list = [p[:-len(".db.npy")] + ".npz"
+                            for p in sorted(glob.glob(os.path.join(cache_dir, "*.db.npy")))]
         for p in npz_list:
             fp = feats.get(os.path.splitext(os.path.basename(p))[0])
             if fp:
@@ -266,8 +268,16 @@ def main():
     ap.add_argument("--lam", type=float, default=0.1)
     ap.add_argument("--aux_w", type=float, default=0.2, help="辅助头（音频->键）权重")
     ap.add_argument("--aux_pw", type=float, default=20.0)
+    ap.add_argument("--note_pw", type=float, default=60.0,
+                    help="note 头 BCE 正样本权重（正样本率 ~2%%，1.0 会塌成恒 0；"
+                         "60 使贝叶斯最优概率 ~0.57，稳过 0.5 阈值）")
+    ap.add_argument("--onset_pw", type=float, default=20.0)
     ap.add_argument("--audio_dropout", type=float, default=0.15)
-    ap.add_argument("--mask_rate", type=float, default=0.6)
+    ap.add_argument("--mask_rate", type=float, default=1.0,
+                    help="mask 上限（默认 1.0=全遮蔽）")
+    ap.add_argument("--mask_min", type=float, default=0.6,
+                    help="mask 下限：每批在 [mask_min, mask_rate] 随机采样，"
+                         "让训练覆盖推理的填空条件（旧行为 mask_min=mask_rate=0.6）")
     ap.add_argument("--tag", default="bridge1")
     ap.add_argument("--out", default="runs/bridge")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -360,10 +370,16 @@ def main():
                         audio_dropout=args.audio_dropout).to(device)
     print("主模型 params=%.2fM" % (model.num_params() / 1e6), flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
-    pos_weight = {"note": 1.0, "onset": 20.0, "pedal": 1.0}
+    # note 正样本率 ~2%：pos_weight=1 时 BCE 最优解是恒输出 ~0（贝叶斯
+    # p*=w·q/(w·q+1-q)≈0.022），模型永远不过 0.5 阈值——复述 0 事件的根因。
+    # w=60 时 p*≈0.57，正常样本才有开火的激励。onset 太稀疏（q~0.02%）靠
+    # BCE 加权救不回来，起音一律由 note 上升沿派生（frames_to_events 默认）。
+    pos_weight = {"note": args.note_pw, "onset": args.onset_pw,
+                  "pedal": 1.0}
 
     start_ep = 1
     best_val = 1e9
+    best_f1 = -1.0          # best 选择：fill 帧级 F1 优先，val_main 只在 F1 打平时兜底
     history = []
     last_path = os.path.join(out_dir, "last.pt")
     if args.resume and os.path.exists(last_path):
@@ -394,8 +410,12 @@ def main():
             audio = b["audio"].to(device)
             pad = b["pad_mask"].to(device)
             B, T = gt["note"].shape[:2]
+            # mask 课程：每批随机 [mask_min, mask_rate]，让"全遮蔽纯音频填空"
+            # （推理协议的实际条件）进入训练分布；固定 0.6 时模型永远有 40%
+            # 真值可抄，fill 模式分布外，复述时输出系统性偏低（实测 0 输出）
+            rate = float(np.random.uniform(args.mask_min, args.mask_rate))
             masks = {k: v.to(device) for k, v in
-                     sample_masks(B, T, device, args.mask_rate).items()}
+                     sample_masks(B, T, device, rate).items()}
             logits = model(gt["note"], gt["onset"], gt["velocity"], gt["pedal"],
                            masks=masks, audio=audio)
             loss, parts = compute_loss(logits, gt, masks, pad,
@@ -451,11 +471,21 @@ def main():
                                    vel_mode=args.vel_mode)
             sens = sensitivity(proxy, vlog, vb["db"].to(device), vb["dbfs"].to(device),
                                vpad, mean_t, std_t, vel_mode=args.vel_mode)
-        print(msg + "  | val=%.4f L_ac=%.2fdB  力度敏感度=%.2fdB/0.3vel"
-              % (vparts["total"], vac, sens), flush=True)
+            # fill 模式帧级 F1（note 头 @0.5，只看被 mask 的真实帧）：
+            # 加权 BCE 会偏爱"不开火"的早期模型（FP 权重 60 倍），best 选择
+            # 必须换成真正关心的量，否则选出来的 ckpt 复述永远 0 事件
+            p_n = torch.sigmoid(vlog["note"]) > 0.5
+            g_n = vgt["note"] > 0.5
+            cell = vmasks["note"] & vpad.bool().unsqueeze(-1)
+            tp = float((p_n & g_n & cell).sum())
+            fp = float((p_n & ~g_n & cell).sum())
+            fn = float((~p_n & g_n & cell).sum())
+            vf1 = 2 * tp / max(1e-9, 2 * tp + fp + fn)
+        print(msg + "  | val=%.4f L_ac=%.2fdB  valF1=%.3f  力度敏感度=%.2fdB/0.3vel"
+              % (vparts["total"], vac, vf1, sens), flush=True)
         rec = {"epoch": ep, "train_main": acc["total"] / nb,
                "train_l_ac": acc["ac"] / nb, "val_main": vparts["total"],
-               "val_l_ac": vac, "sens": sens}
+               "val_l_ac": vac, "val_f1": vf1, "sens": sens}
         history.append(rec)
         mcfg = {"dropout": 0.1, "audio_dim": 256,
                 "audio_dropout": args.audio_dropout}
@@ -468,10 +498,14 @@ def main():
               "epoch": ep, "best_val": min(best_val, vparts["total"]),
               "val": rec, "history": history + [rec],
               "opt": opt.state_dict()}
-        if vparts["total"] < best_val:
-            best_val = vparts["total"]
+        if vf1 > best_f1 + 1e-6 or (abs(vf1 - best_f1) <= 1e-6
+                                    and vparts["total"] < best_val):
+            if vf1 > best_f1 + 1e-6:
+                best_f1 = vf1
+            best_val = min(best_val, vparts["total"])
             torch.save(ck, os.path.join(out_dir, "best.pt"))
-            print("    ^ best 更新：val=%.4f" % best_val, flush=True)
+            print("    ^ best 更新：valF1=%.3f val=%.4f" % (vf1, vparts["total"]),
+                  flush=True)
         torch.save(ck, last_path)
     print("DONE %s" % out_dir, flush=True)
     return 0

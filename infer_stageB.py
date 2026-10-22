@@ -61,6 +61,7 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
     pedal = torch.zeros(B, T, P, device=device)
     m_note = torch.ones(B, T, N, dtype=torch.bool, device=device)
     m_pedal = torch.ones(B, T, P, dtype=torch.bool, device=device)
+    seeded = None                       # aux 初始填充的格子（收尾要复议）
 
     if init == "aux" and audio is not None:
         ones = torch.ones(B, T, N, dtype=torch.bool, device=device)
@@ -73,6 +74,7 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
             fill = p > thr_init
             note = fill.to(note.dtype)
             onset = fill.to(onset.dtype)      # 粗预测当作"帧内起音"
+            seeded = fill                     # 收尾复议用
             m_note = ~fill
 
     total = T * N
@@ -109,6 +111,17 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
 
     # 一致性后处理：onset 必须落在 note=1 的位置
     onset = onset * note
+
+    # aux 种子复议：把 aux 初始填充的格子重新 mask 掉再前向一次，模型有权
+    # 把它推翻（旧协议种子锁死，aux 过触发的错误一路直达输出）。条件
+    # 「这些格子遮蔽、其余可见」与训练分布一致（mask 课程覆盖）。
+    if seeded is not None and bool(seeded.any()):
+        lg = model(note, onset, vel, pedal,
+                   masks={"note": seeded, "onset": seeded, "vel": seeded,
+                          "pedal": m_pedal}, audio=audio)
+        rev = (torch.sigmoid(lg["note"]) > thr_note).to(note.dtype)
+        note = torch.where(seeded, rev, note)
+        onset = onset * note
 
     # 收尾精修：MIDI 已全部确定，再前向一次专门取力度（此时模型看到的是完整上下文，
     # 否则初始 MIDI 填进来的格子力度会停在 0）

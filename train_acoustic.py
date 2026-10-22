@@ -65,13 +65,15 @@ class GridDataset(torch.utils.data.Dataset):
         for p in glob.glob(os.path.join(root, "**", "features.npz"), recursive=True):
             rel = os.path.relpath(os.path.dirname(p), root)
             feats[_rel_to_key(rel)] = p
-        files = sorted(glob.glob(os.path.join(cache_dir, "*.npz")))
-        if not files:      # npz 已删（npy 化后）：按 .db.npy 枚举，stem 口径不变
-            files = [p[:-len(".db.npy")] + ".npz"
-                     for p in sorted(glob.glob(os.path.join(cache_dir, "*.db.npy")))]
-        if self.pack is not None and not files:
-            # pack 直出模式（audio_grid --pack）：cache 目录无中间文件，段名取自 pack 索引
+        if self.pack is not None:
+            # pack 是显式数据源：段名一律取自 pack 索引。不要先枚举 cache 里的
+            # npz——历史遗留的残留 npz 会把数据量截成零头（踩过：65/1100 段）
             files = [s + ".npz" for s in sorted(self.pack.segs)]
+        else:
+            files = sorted(glob.glob(os.path.join(cache_dir, "*.npz")))
+            if not files:  # npz 已删（npy 化后）：按 .db.npy 枚举，stem 口径不变
+                files = [p[:-len(".db.npy")] + ".npz"
+                         for p in sorted(glob.glob(os.path.join(cache_dir, "*.db.npy")))]
         pairs = []
         for p in files:
             stem = os.path.splitext(os.path.basename(p))[0]
