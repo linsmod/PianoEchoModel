@@ -26,6 +26,7 @@ class FakeEngine(object):
         self._echo_samples = int(len(pcm))
         self._notes = list(notes or [])
         self.played = []
+        self.frames = []               # _broadcast 收到的帧（SSE 推送验证用）
         self.echo_mute = False
 
     def set_echo_mute(self, on):
@@ -57,6 +58,10 @@ class FakeEngine(object):
     def all_notes_off(self, channel=0):
         self.played.append(("all_off",))
         return {"ok": True}
+
+    def _broadcast(self, frame):
+        # echo_bridge 经 SSE 推状态帧用（真引擎的 _broadcast）：假引擎记下来
+        self.frames.append(frame)
 
 
 def test_gap_perfect():
@@ -330,6 +335,50 @@ def test_midi_notes_logged_for_echo():
     print("test_midi_notes_logged_for_echo OK n=%d" % len(got), flush=True)
 
 
+def test_note_log_uses_wallclock_not_sample_clock():
+    """回归：卷轴音符时刻必须用墙钟（perf_counter 锚），不能用 t0 + sp/sr 推导。
+
+    设备实际采样率与标称值有偏差时（USB 声卡/外接时钟/面板改率），样本时钟
+    相对墙钟线性漂移，页面表现为"音符起点逐渐向左漂移"。这里把样本计数器
+    按"比标称快 0.1%"推进，旧公式会把音符时刻算到未来 10ms。
+    """
+    from asio_engine import AsioEngine
+
+    class FakeVST(object):
+        running = True
+
+        def note_on(self, note, velocity, channel=0):
+            pass
+
+        def note_off(self, note, channel=0):
+            pass
+
+        def all_notes_off(self, channel=0):
+            pass
+
+        def send_midi(self, b0, b1, b2):
+            pass
+
+    eng = AsioEngine()
+    eng.vst = FakeVST()
+    eng.state = "running"
+    eng._echo_sr = 48000.0
+    eng._pc0 = time.perf_counter() - 10.0       # 假装 10 秒前启动
+    eng._echo_t0 = time.time() - 10.0
+    eng._echo_samples = int(48000 * 10 * 1.001)  # 设备比标称快 0.1%
+    with eng._vst_lock:
+        eng._log_note(eng._echo_samples, 60, True, 100, PORT_WEB, 0)
+    evs, mx = eng.note_log_events(0, seconds=60.0)
+    assert len(evs) == 1 and evs[0]["note"] == 60, evs
+    drift = abs(evs[0]["t"] - time.time())
+    assert drift < 0.005, "音符时刻偏离墙钟 %.3fs（样本时钟漂移）" % drift
+    # sp 仍按样本记账：复述/gap 的样本对齐没被这次改动破坏
+    got = eng.echo_notes(0, 10 ** 9)
+    assert [(e["note"], e["on"]) for e in got] == [(60, True)], got
+    print("test_note_log_uses_wallclock_not_sample_clock OK drift=%.4fs" % drift,
+          flush=True)
+
+
 if __name__ == "__main__":
     test_gap_perfect()
     test_gap_miss_and_extra()
@@ -342,4 +391,5 @@ if __name__ == "__main__":
     test_play_held_force_release()
     test_trigger_off_passthrough_for_held()
     test_midi_notes_logged_for_echo()
+    test_note_log_uses_wallclock_not_sample_clock()
     print("\n全部通过")

@@ -70,6 +70,13 @@ class EchoBridge(object):
             device=self.cfg.get("device"), rounds=int(self.cfg["rounds"]),
             init=self.cfg["init"], thr=float(self.cfg["thr"]),
             min_on=int(self.cfg["min_on"]), min_off=int(self.cfg["min_off"]))
+        # 自动触发 + 状态推送线程：构造时常驻。以前由 configure() 懒启动——
+        # 页面不点复述就永远没有推送，echo 卡片会冻结在加载初值。空转成本只是
+        # 每 0.2s 一次状态签名比对，有变化才经 SSE 推帧（页面不再轮询
+        # /api/echo/state）。
+        self._thread = threading.Thread(target=self._auto_loop, daemon=True,
+                                        name="echo-auto")
+        self._thread.start()
 
     # ---------------- 模型（懒加载，仿 VST） ----------------
     def ensure_model(self):
@@ -103,10 +110,6 @@ class EchoBridge(object):
             self.ensure_model()
         else:
             self._last_use = time.monotonic()
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._auto_loop, daemon=True,
-                                            name="echo-auto")
-            self._thread.start()
         return self.state()
 
     def state(self, since_t=None):
@@ -130,6 +133,30 @@ class EchoBridge(object):
                         ("seconds", "rounds", "init", "lead_ms", "tol_ms",
                          "max_notes", "auto_gap", "cooldown")},
                 "last": last}
+
+    def _push_state(self):
+        """把复述状态广播给所有 SSE 订阅者（页面卡片/预测刷新用）。
+
+        页面不再轮询 /api/echo/state：预测批（last.events）必须赶在回弹播放
+        之前画到 MIDI 时间线右侧，轮询的 150ms 间隔会直接把"预测未播"误判
+        做出来。广播失败不影响复述本身（下次签名变化还会推）。
+        """
+        try:
+            self.engine._broadcast({"kind": "echo", "state": self.state()})  # noqa: SLF001
+        except Exception as e:      # noqa: BLE001
+            _perr("推送复述状态失败: %s: %s" % (type(e).__name__, e))
+
+    @staticmethod
+    def _state_sig(s):
+        """状态签名：只有这些字段变化才值得推一帧（否则 _auto_loop 每 0.2s
+        做一次全量 state() 序列化 + 广播，平白烧 CPU/GIL）。"""
+        m = s.get("model") or {}
+        last = s.get("last") or {}
+        svc = s.get("service") or {}
+        return (s.get("enabled"), s.get("auto"), s.get("busy"),
+                s.get("service_ok"), s.get("error"),
+                svc.get("starting"), svc.get("error"), svc.get("ckpt"),
+                m.get("ready"), m.get("error"), last.get("t"))
 
     # ---------------- 播放 ----------------
     def _stop_play(self):
@@ -427,6 +454,9 @@ class EchoBridge(object):
                          "gap": gap, "sr": sr, "peak": round(peak, 4),
                          "total_ms": round(
                              (time.monotonic() - t_start) * 1000.0, 1)}
+            # 即时推送：预测批要赶在 lead_ms 后的回弹播放之前画到时间线右侧
+            # （等 _auto_loop 的 0.2s 签名比对就晚了）
+            self._push_state()
             return self.last
         except Exception as e:      # noqa: BLE001
             self.error = "%s: %s" % (type(e).__name__, e)
@@ -466,9 +496,18 @@ class EchoBridge(object):
         return any((w0 + int(e["sample"])) >= self._echoed_to for e in ons)
 
     def _auto_loop(self):
+        sig = None
         while True:
             time.sleep(0.2)
             try:
+                # 复述状态变化经 SSE 推送（页面不再轮询 /api/echo/state）：模型
+                # 加载完成/出错、开关切换、忙碌变化都在 0.2s 内到达卡片。推理
+                # 结果（last.t）另在 trigger() 里即时推过，这里兜底补推。
+                s = self.state()
+                cur = self._state_sig(s)
+                if cur != sig:
+                    sig = cur
+                    self._push_state()
                 if not self.enabled:
                     continue
                 now = time.monotonic()

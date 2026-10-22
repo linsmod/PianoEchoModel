@@ -94,9 +94,12 @@ class FakeVST(object):
 
 eng = object.__new__(AsioEngine)
 eng._active_notes = set()
-eng._note_log = deque(maxlen=4096)   # note_on/off 记账（7 元组含 port/channel/seq）
+eng._note_log = deque(maxlen=4096)   # note_on/off 记账（8 元组含 port/channel/seq/t_wall）
 eng._log_seq = 0                     # 记账序号（增量游标用）
+eng._log_unsent = []                 # 待随电平帧播出的日志（_log_note 会 append）
 eng._echo_samples = 0                # 日志的样本时间基
+eng._pc0 = None                      # perf_counter 锚（_log_note 算 tw 用）
+eng._echo_t0 = None
 eng._vst_lock = threading.RLock()
 
 v = FakeVST()
@@ -139,7 +142,10 @@ eng2._vst_lock = threading.RLock()
 eng2._active_notes = set()
 eng2._note_log = deque(maxlen=4096)
 eng2._log_seq = 0
+eng2._log_unsent = []
 eng2._echo_samples = 0
+eng2._pc0 = None
+eng2._echo_t0 = None
 eng2.vst = FakeVST2(running=False)
 eng2.state = 'open'
 r = eng2.note_on(60, 100, 0)

@@ -715,6 +715,17 @@ _STATUS_CMDS = frozenset((
     "panel", "tone", "recstart", "recstop",
 ))
 
+# SSE 电平帧的最小广播间隔（秒）：约 60Hz。音频块越小（128 样本 ≈ 375 帧/秒）
+# 越需要它——前端 rAF 只要 60fps，每块全量 json.dumps + SSE 写盘是纯浪费，
+# 还会和音频回调抢 GIL（同进程里音符 POST 的处理、复述推理都被拖慢，
+# 表现为"弹奏延迟忽高忽低"）。
+_BCAST_MIN_INTERVAL = 1.0 / 60.0
+
+
+def _elem_max(a, b):
+    """逐元素取大（电平区间累积用）。同源列表等长；不等长时按短的截断。"""
+    return [x if x >= y else y for x, y in zip(a, b)]
+
 
 class UIThread(object):
     """专用 UI 线程：STA + Win32 消息循环 + 命令队列。
@@ -865,10 +876,17 @@ class AsioEngine(object):
         self._echo_samples = 0        # 累计写入样本数（时间基准）
         # 样本号 -> 墙钟的锚点：每次 start 用当前累计样本重新对齐（stop 期间
         # 计数不动、映射冻结；重启后按新锚点续上）。None = 还没启动过。
+        # 注意：这个映射只供"样本 <-> 墙钟"的粗换算（复述取音频用）。卷轴/MIDI
+        # 时间线的音符时刻**不用它**——设备实际采样率与标称值有偏差时样本时钟
+        # 会相对墙钟线性漂移（见 _log_note 的 tw）。
         self._echo_t0 = None
         self._echo_sr = None
-        self._note_log = deque(maxlen=4096)   # (sample_pos, note, on, velocity, port, channel, seq)
+        self._pc0 = None                   # start 时的 perf_counter（tw 的锚）
+        self._note_log = deque(maxlen=4096)   # (sample_pos, note, on, velocity, port, channel, seq, t_wall)
         self._log_seq = 0                     # 记账序号（严格单调，增量游标用它）
+        self._log_unsent = []                 # 已记账、还没随电平帧播出去的事件（SSE 推）
+        self._bcast_at = 0.0                  # 上次电平帧广播时刻（节流，约 60Hz）
+        self._bcast_accum = None              # 区间累积的电平（取 max，不漏峰值）
         # 复述播放期间置 True：回写音频写静音（时间基照常推进），防止模型把
         # 自己上轮回弹的声音当输入再转写，auto 模式下形成回声反馈
         self._echo_mute = False
@@ -1253,8 +1271,22 @@ class AsioEngine(object):
         按样本位取 "> since" 会把同块的后几个事件永久漏掉（note_off 成片丢）。
         """
         self._log_seq += 1
-        self._note_log.append((int(sp), int(note), bool(on), int(vel),
-                               int(port), int(ch) & 0x0F, int(self._log_seq)))
+        # 墙钟时刻 tw（卷轴/MIDI 时间线唯一的时间基准）：
+        #   * perf_counter 是平滑的单调钟（µs 级），以 start 时捕获的
+        #     (系统时钟, perf_counter) 为锚换算回墙钟，与浏览器 Date.now()
+        #     同一把尺子——音符在卷轴上不漂移；
+        #   * 绝不能用 t0 + sp/sr 推导：sp 按设备实际时钟走，sr 是标称值，
+        #     两者有偏差时误差随运行时间线性累积（音符起点逐渐向左漂，
+        #     USB 声卡/外接时钟/面板改率都会触发）；
+        #   * sp 仍按样本记账，供复述取音频与 gap 对齐用（那边要的是样本精度）。
+        if self._pc0 is not None:
+            tw = self._echo_t0 + (time.perf_counter() - self._pc0)
+        else:
+            tw = time.time()          # 还没启动过：退化到系统时钟
+        ev = (int(sp), int(note), bool(on), int(vel),
+              int(port), int(ch) & 0x0F, int(self._log_seq), round(float(tw), 4))
+        self._note_log.append(ev)
+        self._log_unsent.append(ev)
 
     def note_on(self, note, velocity=100, channel=0, port=PORT_WEB):
         """线程安全：MIDI 直接入队，由音频回调统一发给插件（弹奏延迟最低）。
@@ -1350,7 +1382,7 @@ class AsioEngine(object):
         """取 [s0, s1) 区间内的按键事件（默认只要用户弹的：MIDI1 + WebUI，
         不含 MIDI3 模型回弹——复述的 ground truth 不能把模型自己弹的算进去）。"""
         out = []
-        for sp, note, on, vel, port, ch, _seq in list(self._note_log):
+        for sp, note, on, vel, port, ch, _seq, _tw in list(self._note_log):
             if port not in ports or sp < s0 or sp >= s1:
                 continue
             out.append({"sample": int(sp - s0), "note": int(note),
@@ -1365,10 +1397,10 @@ class AsioEngine(object):
         游标是 seq（记账序号，严格单调）而不是样本位：同一音频块内的多个事件
         样本位相同（和弦齐奏、快速反复时 on/off 落进同一个块），按样本位取
         "> since" 会把同块的后几个事件永久漏掉——note_off 成片丢就是这么来的。
-        时间窗仍按样本位裁（最近 seconds 秒）。
+        时间窗与时刻都用记账时记下的墙钟 tw（平滑、与浏览器 Date.now() 同一
+        把尺子，不随设备采样率偏差漂移，见 _log_note）。
         返回 (events, max_seq)：max_seq 是本次快照的最大序号，下次带它来。
         """
-        sr = float(self._echo_sr or self.sample_rate or 48000)
         t0 = self._echo_t0
         # 与记账同一把锁：快照与 max_seq 严格一致（不会漏也不会重）
         with self._vst_lock:
@@ -1376,12 +1408,12 @@ class AsioEngine(object):
             mx = int(self._log_seq)
         if t0 is None:
             return [], mx
-        lo_sp = int((time.time() - float(seconds) - t0) * sr)
+        cutoff = time.time() - float(seconds)
         out = []
-        for sp, note, on, vel, port, ch, seq in snap:
-            if seq <= int(since_seq) or sp < lo_sp:
+        for sp, note, on, vel, port, ch, seq, tw in snap:
+            if seq <= int(since_seq) or tw < cutoff:
                 continue
-            out.append({"t": round(t0 + sp / sr, 4), "note": int(note),
+            out.append({"t": tw, "note": int(note),
                         "on": bool(on), "velocity": int(vel),
                         "port": int(port), "channel": int(ch),
                         "seq": int(seq)})
@@ -1927,10 +1959,17 @@ class AsioEngine(object):
                 self.vst_info["error"] = "VST 启动失败: %s" % e
 
         # 按键日志的时间基：_echo_samples 跨启停累计，每次 start 用当前计数
-        # 重新锚定墙钟时刻（之后每个回调块 +n，t = _echo_t0 + sp / _echo_sr）。
+        # 重新锚定墙钟时刻（供"样本 <-> 墙钟"粗换算，复述取音频用）。卷轴的
+        # 音符时刻另用 perf_counter 锚（_pc0/_log_note 的 tw），不走这条映射。
         # 必须赶在 driver.start() 之前：回调一启动就开始记样本。
         self._echo_sr = float(self.sample_rate or 48000)
+        self._pc0 = time.perf_counter()
         self._echo_t0 = time.time() - (int(self._echo_samples) / self._echo_sr)
+        # 上一段流还没随电平帧播出去的日志事件作废：t0 重新锚定后，旧样本位
+        # 换算出的墙钟会错（见 _echo_t0 注释）。SSE 连上时服务端会补推最近
+        # 10s 近史，页面不会因此丢音。
+        with self._vst_lock:
+            self._log_unsent = []
 
         try:
             err = self.driver.start()
@@ -2626,13 +2665,45 @@ class AsioEngine(object):
         # 当前活动音（含 MIDI 输入触发的音）：随每帧下发，前端可即时高亮琴键
         # （list(set) 是单次 C 调用，音频线程里安全；不要直接迭代被并发修改的 set）
         notes = sorted({n for _p, _c, n in list(self._active_notes)})
+        # ---- SSE 广播：节流到约 60Hz，并把按键日志增量附在帧上 ----
+        # 区间内电平取 max（不漏峰值）、活动音/pos 取最新；未到点就return，
+        # 累积等下一块。日志增量只在真正广播时才取走（见下）。
+        now_m = time.monotonic()
+        acc = self._bcast_accum
+        if acc is None:
+            # 注意局部 acc 也要一起指过来：下面广播时读的是 acc，不是 self.
+            acc = self._bcast_accum = {"rms": rms, "peak": peak,
+                                       "out_rms": out_rms, "out_peak": out_peak}
+        else:
+            acc["rms"] = _elem_max(acc["rms"], rms)
+            acc["peak"] = _elem_max(acc["peak"], peak)
+            acc["out_rms"] = _elem_max(acc["out_rms"], out_rms)
+            acc["out_peak"] = _elem_max(acc["out_peak"], out_peak)
+        if now_m - self._bcast_at < _BCAST_MIN_INTERVAL:
+            return
+        # 按键日志增量（页面 MIDI 时间线的唯一数据源）随这条流推走：前端不再
+        # 轮询 /api/notes/log——轮询既占浏览器连接池（弹奏的 note POST 要排队），
+        # 又让音符最多晚 100ms 才上屏。前端按 seq 游标去重。
+        log = []
+        mx = int(self._log_seq)
+        if self._log_unsent:
+            with self._vst_lock:
+                pending = self._log_unsent
+                self._log_unsent = []
+            # t 直接取记账时记下的墙钟 tw：与浏览器 Date.now() 同一把尺子，
+            # 不像 t0 + sp/sr 那样随设备采样率偏差线性漂移（见 _log_note）
+            for sp, note, on, vel, port, ch, seq, tw in pending:
+                log.append({"t": tw, "note": int(note),
+                            "on": bool(on), "velocity": int(vel),
+                            "port": int(port), "channel": int(ch),
+                            "seq": int(seq)})
+                mx = int(seq)
         self._broadcast({
             "t": round(time.time(), 3),
-            "rms": rms,
-            "peak": peak,
-            "out_rms": out_rms,
-            "out_peak": out_peak,
-            "pos": pos,
-            "state": self.state,
-            "notes": notes,
+            "rms": acc["rms"], "peak": acc["peak"],
+            "out_rms": acc["out_rms"], "out_peak": acc["out_peak"],
+            "pos": pos, "state": self.state, "notes": notes,
+            "log": log, "log_seq": mx,
         })
+        self._bcast_accum = None
+        self._bcast_at = now_m

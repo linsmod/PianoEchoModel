@@ -133,6 +133,9 @@ except Exception as _e:      # noqa: BLE001
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "AsioSse/1.0"
+    # 关掉 Nagle：响应头与 body 是两次 write，电平/SSE 帧也是小包多发，
+    # 合并在一起等 ACK 会平白多出几十毫秒（弹奏延迟、卷轴延迟的直接来源）
+    disable_nagle_algorithm = True
     _pending_cookie = None
 
     # ---------- 会话 ----------
@@ -353,11 +356,14 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/notes/off":
             self._json(engine.all_notes_off(int(body.get("channel", 0))))
         elif path == "/api/echo/config":
-            # 复述开关：enabled 打开后才会采样/推理；auto=停手 0.7s 自动复述
+            # 复述开关：enabled 打开后才会采样/推理；auto=停手 auto_gap 秒自动复述
+            # auto_gap 由页面「停手判定」下拉框驱动（监听窗 mark 冻结与服务端
+            # 自动触发共用同一个值）
             self._json({"ok": True, "state": echo.configure(
                 enabled=body.get("enabled"),
                 auto=body.get("auto"),
                 seconds=body.get("seconds"),
+                auto_gap=body.get("auto_gap"),
                 rounds=body.get("rounds"),
                 lead_ms=body.get("lead_ms"),
                 service=body.get("service"),
@@ -456,6 +462,26 @@ class Handler(BaseHTTPRequestHandler):
             # （之后每次状态变更由引擎在命令执行完后 push_status 广播）
             self.wfile.write(("data: %s\n\n" % json.dumps(
                 store.engine.status(), ensure_ascii=False)).encode("utf-8"))
+            # 按键日志近史一帧（游标 0 = 最近 10s）：页面连上即拿到刚才弹过
+            # 的音，之后的增量随电平帧到达（log/log_seq 字段）——前端不再
+            # 轮询 /api/notes/log，浏览器连接池全部留给弹奏的 note POST
+            try:
+                hist, mx = store.engine.note_log_events(0)
+            except Exception as e:      # noqa: BLE001
+                hist, mx = [], 0
+                sys.stderr.write("[warn] 按键日志近史失败: %s\n" % e)
+            if hist:
+                self.wfile.write(("data: %s\n\n" % json.dumps(
+                    {"kind": "log", "log": hist, "log_seq": mx},
+                    ensure_ascii=False)).encode("utf-8"))
+            # 复述状态一帧：echo 卡片/预测的初值（之后变化由 echo_bridge 推送）。
+            # 没有它，页面在第一次状态变化前只能显示 HTML 里的默认文案。
+            try:
+                self.wfile.write(("data: %s\n\n" % json.dumps(
+                    {"kind": "echo", "state": echo.state()},
+                    ensure_ascii=False)).encode("utf-8"))
+            except Exception as e:      # noqa: BLE001
+                sys.stderr.write("[warn] 复述状态初值推送失败: %s\n" % e)
             self.wfile.write(b"retry: 1000\n\n")
             self.wfile.flush()
             last_touch = 0.0
