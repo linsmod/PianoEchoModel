@@ -30,7 +30,7 @@ HOP_MS = 5.0
 
 class PianoInference(object):
     def __init__(self, ckpt=None, stats=None, device=None, rounds=6, init="aux",
-                 thr=0.5, min_on=6, min_off=3, hop_ms=None):
+                 thr=0.5, min_on=6, min_off=3, hop_ms=None, chunk=1024):
         self.ckpt = ckpt or os.path.join(
             "runs", "stageB", "prog_audio2", "best.pt")
         self.stats = stats or os.path.join(
@@ -44,6 +44,10 @@ class PianoInference(object):
         # 特征/事件换算的 hop：显式传入 > ckpt 契约 > 模块常量（5ms 旧管线）
         self._hop_override = float(hop_ms) if hop_ms else None
         self.hop_ms = self._hop_override or HOP_MS
+        # 去噪分块帧数：长片段按块跑再拼接（与 infer_stageB.run 同口径）。
+        # 作用：① 注意力显存 ② 任何块都 < pos_emb 上限(4096)，不触发补零退化
+        # ③ 块长接近训练窗(512)的整数倍，条件更贴近训练分布
+        self.chunk = int(chunk)
 
         self.model = None
         self._torch = None
@@ -377,18 +381,38 @@ class PianoInference(object):
             torch = self._torch
             with torch.no_grad():
                 audio = self._features(pcm, sr)
-                note, onset, off, vel, pedal = self._denoise(
-                    self.model, audio, int(audio.shape[1]),
-                    rounds=int(self.rounds if rounds is None else rounds),
-                    thr_note=float(self.thr if thr is None else thr),
-                    init=init or self.init, thr_init=0.5, B=1)
+                T = int(audio.shape[1])
+                r = int(self.rounds if rounds is None else rounds)
+                thr = float(self.thr if thr is None else thr)
+                # 分块去噪再拼接（与 infer_stageB.run 同口径）：任何块都
+                # < pos_emb 上限，不触发 >4096 帧的补零退化；跨块音符的
+                # off 时刻由 dur 全局派生，不受块边界影响
+                if T <= self.chunk:
+                    note, onset, dur, vel, pedal = self._denoise(
+                        self.model, audio, T, rounds=r, thr_note=thr,
+                        init=init or self.init, thr_init=0.5, B=1)
+                else:
+                    parts = []
+                    t0f = 0
+                    while t0f < T:
+                        t1f = min(T, t0f + self.chunk)
+                        parts.append(self._denoise(
+                            self.model, audio[:, t0f:t1f], t1f - t0f,
+                            rounds=r, thr_note=thr,
+                            init=init or self.init, thr_init=0.5, B=1))
+                        t0f = t1f
+                    note = torch.cat([p[0] for p in parts], dim=1)
+                    onset = torch.cat([p[1] for p in parts], dim=1)
+                    dur = torch.cat([p[2] for p in parts], dim=1)
+                    vel = torch.cat([p[3] for p in parts], dim=1)
+                    pedal = torch.cat([p[4] for p in parts], dim=1)
                 nb = note[0].cpu().numpy() > 0.5
                 evs = self._frames_to_events(
                     nb, onset[0].cpu().numpy() > 0.5, vel[0].cpu().numpy(),
                     pedal[0].cpu().numpy(), hop_ms=self.hop_ms, smooth=3,
                     min_on=int(self.min_on if min_on is None else min_on),
                     min_off=int(self.min_off if min_off is None else min_off),
-                    off=off[0].cpu().numpy() > 0.5)
+                    dur=dur[0].cpu().numpy())
         out = []
         for e in evs:
             st = e["status"]

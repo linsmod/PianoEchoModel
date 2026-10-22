@@ -41,15 +41,12 @@ NOTE_MIN = 21
 # ----------------------------------------------------------------------------
 @torch.no_grad()
 def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
-            thr_pedal=0.5, temperature=1.0, B=1, init="zero", thr_init=0.5,
-            thr_off=0.5):
-    """返回 (note, onset, off, velocity, pedal) 帧张量 [B,T,*]（全部已解除掩码）。
+            thr_pedal=0.5, temperature=1.0, B=1, init="zero", thr_init=0.5):
+    """返回 (note, onset, dur, velocity, pedal) 帧张量 [B,T,*]（全部已解除掩码）。
 
-    audio 可以为 None（无音频对照分支，走"只靠 MIDI 先验"的路径）。
-    init="aux" 时先用音频辅助头做一次粗预测（§6 允许的初始 MIDI），
-    把它作为已确定的部分，再进入迭代去噪。
-    off 是显式 note_off 通道：与 note 同掩码同步解锁，复议/最终前向同样重判
-    （释放时刻不再只靠 note 下降沿派生）。
+    dur 是 log1p 域的时长预测（连续值，不阈值化）：note_off 时刻由
+    frames_to_events 按 onset + exp(dur) 派生。下降沿正样本率 ~0.02%，
+    逐帧 BCE 永远不开火（实测概率 max 0.23），必须走时长回归。
     """
     model.eval()
     device = next(model.parameters()).device
@@ -60,7 +57,7 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
 
     note = torch.zeros(B, T, N, device=device)
     onset = torch.zeros(B, T, N, device=device)
-    off = torch.zeros(B, T, N, device=device)
+    dur = torch.zeros(B, T, N, device=device)
     vel = torch.zeros(B, T, N, device=device)
     pedal = torch.zeros(B, T, P, device=device)
     m_note = torch.ones(B, T, N, dtype=torch.bool, device=device)
@@ -71,7 +68,7 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
         ones = torch.ones(B, T, N, dtype=torch.bool, device=device)
         op = torch.ones(B, T, P, dtype=torch.bool, device=device)
         lg = model(note, onset, vel, pedal,
-                   masks={"note": ones, "onset": ones, "off": ones,
+                   masks={"note": ones, "onset": ones,
                           "vel": ones, "pedal": op}, audio=audio)
         if "aux_note" in lg:
             p = torch.sigmoid(lg["aux_note"])
@@ -83,14 +80,13 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
 
     total = T * N
     for r in range(rounds):
-        masks = {"note": m_note, "onset": m_note, "off": m_note,
-                 "vel": m_note, "pedal": m_pedal}
+        masks = {"note": m_note, "onset": m_note, "vel": m_note,
+                 "pedal": m_pedal}
         logits = model(note, onset, vel, pedal, masks=masks, audio=audio)
 
         p_note = torch.sigmoid(logits["note"] / temperature)
         p_on = torch.sigmoid(logits["onset"] / temperature)
         p_ped = torch.sigmoid(logits["pedal"] / temperature)
-        p_off = torch.sigmoid(logits["off"] / temperature)
 
         # 本轮解锁多少：平均分摊，最后一轮把剩余的解锁光
         left = int(m_note.sum().item())
@@ -100,7 +96,7 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
 
         note.view(-1)[idx] = (p_note.view(-1)[idx] > thr_note).to(note.dtype)
         onset.view(-1)[idx] = (p_on.view(-1)[idx] > thr_onset).to(onset.dtype)
-        off.view(-1)[idx] = (p_off.view(-1)[idx] > thr_off).to(off.dtype)
+        dur.view(-1)[idx] = logits["dur"].view(-1)[idx]
         vel_bucket = logits["velocity"].reshape(-1, nv)[idx].argmax(-1)
         vel.view(-1)[idx] = vel_bucket.to(vel.dtype)
         m_note.view(-1)[idx] = False
@@ -123,25 +119,23 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
     # 「这些格子遮蔽、其余可见」与训练分布一致（mask 课程覆盖）。
     if seeded is not None and bool(seeded.any()):
         lg = model(note, onset, vel, pedal,
-                   masks={"note": seeded, "onset": seeded, "off": seeded,
+                   masks={"note": seeded, "onset": seeded,
                           "vel": seeded, "pedal": m_pedal}, audio=audio)
         rev = (torch.sigmoid(lg["note"]) > thr_note).to(note.dtype)
         note = torch.where(seeded, rev, note)
         onset = onset * note
-        rev_off = (torch.sigmoid(lg["off"]) > thr_off).to(off.dtype)
-        off = torch.where(seeded, rev_off, off)
 
-    # 收尾精修：MIDI 已全部确定，再前向一次取力度与 offset（此时模型看到的是
+    # 收尾精修：MIDI 已全部确定，再前向一次取力度与时长（此时模型看到的是
     # 完整上下文，否则初始 MIDI 填进来的格子力度会停在 0）
     none_note = torch.zeros(B, T, N, dtype=torch.bool, device=device)
     none_ped = torch.zeros(B, T, P, dtype=torch.bool, device=device)
     lg = model(note, onset, vel, pedal,
-               masks={"note": none_note, "onset": none_note, "off": none_note,
+               masks={"note": none_note, "onset": none_note,
                       "vel": none_note, "pedal": none_ped}, audio=audio)
     vel = lg["velocity"].argmax(-1).to(vel.dtype)
-    if "off" in lg:
-        off = (torch.sigmoid(lg["off"]) > thr_off).to(off.dtype)
-    return note, onset, off, vel, pedal
+    if "dur" in lg:
+        dur = lg["dur"]
+    return note, onset, dur, vel, pedal
 
 
 # ----------------------------------------------------------------------------
@@ -186,14 +180,14 @@ def clean_note(note, min_on=6, min_off=3):
 
 
 def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKETS,
-                     use_onset=False, smooth=3, min_on=6, min_off=3, off=None):
-    """note[T,88] onset[T,88] vel[T,88](桶) pedal[T,3] off[T,88] -> events
+                     use_onset=False, smooth=3, min_on=6, min_off=3, dur=None):
+    """note[T,88] onset[T,88] vel[T,88](桶) pedal[T,3] dur[T,88](log1p) -> events
 
     onset 头目前学不出 per-key 判别（见 README 的 M2 结论），所以默认
     use_onset=False：起音一律由 note 的上升沿决定（这才是可靠的信号）。
-    off 给了就优先用显式 note_off 通道（帧级 >0.5）关音；没有 off 的旧
-    ckpt 退回 note 下降沿。先做多数表决去抖 + 最短音符/最短空格清理，
-    否则假起音会爆量。
+    dur 给了就按「onset + exp(dur)」派生出 note_off 时刻（显式时长建模，
+    绕开下降沿稀疏陷阱）；没有 dur 的旧 ckpt 退回 note 下降沿。
+    先做多数表决去抖 + 最短音符/最短空格清理，否则假起音会爆量。
     """
     if smooth and smooth > 1:
         note = smooth_note(note, smooth)
@@ -211,7 +205,7 @@ def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKET
     for k in range(N):
         col = note[:, k]
         on = onset[:, k]
-        of = off[:, k] if off is not None else None
+        du = dur[:, k] if dur is not None else None
         for t in range(T):
             prev = col[t - 1] if t > 0 else 0
             if col[t] > 0.5 and (prev < 0.5 or (use_onset and on[t] > 0.5)):
@@ -219,10 +213,15 @@ def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKET
                 b = max(0, min(vel_buckets - 1, b))
                 v = int(round(b * 127.0 / (vel_buckets - 1)))
                 add(t, "note_on", note=k + NOTE_MIN, velocity=max(1, v))
-            elif prev > 0.5 and (
-                    (of is not None and of[t] > 0.5)
-                    or (of is None and col[t] < 0.5)):
-                # off 通道优先：显式 note_off；没有 off 时才退回 note 下降沿
+                if du is not None:
+                    # 显式时长：off 时刻 = 起音 + exp(dur)，不依赖 note 下降沿。
+                    # clamp 防早期 epoch/异常 logit 的 expm1 溢出
+                    d = float(np.expm1(np.clip(du[t], -10.0, 12.0)))
+                    off_t = t + max(1, int(round(d)))
+                    if off_t < T:
+                        add(off_t, "note_off", note=k + NOTE_MIN)
+            elif du is None and col[t] < 0.5 and prev > 0.5:
+                # 没有 dur（旧 ckpt）：退回 note 下降沿
                 add(t, "note_off", note=k + NOTE_MIN)
     # 踏板（延音）上升/下降沿
     sus = pedal[:, 0]
@@ -313,7 +312,7 @@ def run(model, loader, device, rounds, use_audio=True, thr_note=0.5,
                 t0 = t1
             note = torch.cat([p[0] for p in parts], dim=1)
             onset = torch.cat([p[1] for p in parts], dim=1)
-            off = torch.cat([p[2] for p in parts], dim=1)
+            dur = torch.cat([p[2] for p in parts], dim=1)
             vel = torch.cat([p[3] for p in parts], dim=1)
             pedal = torch.cat([p[4] for p in parts], dim=1)
 
@@ -330,7 +329,6 @@ def run(model, loader, device, rounds, use_audio=True, thr_note=0.5,
                 onset_eval = onset
             logits = {"note": torch.logit(note_eval.clamp(1e-4, 1 - 1e-4)),
                       "onset": torch.logit(onset_eval.clamp(1e-4, 1 - 1e-4)),
-                      "off": torch.logit(off.clamp(1e-4, 1 - 1e-4)),
                       "velocity": torch.nn.functional.one_hot(
                           vel.long().clamp(0, model.n_vel - 1),
                           model.n_vel).float(),
@@ -338,7 +336,6 @@ def run(model, loader, device, rounds, use_audio=True, thr_note=0.5,
             # 推理没有"被掩位置"，就是整段转写 -> 全部位置都算
             allm = {"note": torch.ones_like(note, dtype=torch.bool),
                     "onset": torch.ones_like(onset, dtype=torch.bool),
-                    "off": torch.ones_like(off, dtype=torch.bool),
                     "vel": torch.ones_like(onset, dtype=torch.bool),
                     "pedal": torch.ones_like(pedal, dtype=torch.bool)}
             acc.update(logits, dev_gt, allm,
@@ -349,7 +346,7 @@ def run(model, loader, device, rounds, use_audio=True, thr_note=0.5,
                                        vel[0].cpu().numpy(),
                                        pedal[0].cpu().numpy(), hop_ms=hop_ms,
                                        smooth=0, min_on=1, min_off=1,
-                                       off=off[0].cpu().numpy() > 0.5)
+                                       dur=dur[0].cpu().numpy())
                 name = "item_%03d" % n
                 write_midi(evs, os.path.join(save_midi, name + ".mid"),
                            end_sec=real * hop_ms / 1000.0)

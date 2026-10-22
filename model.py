@@ -64,11 +64,12 @@ class PianoSoundLLM(nn.Module):
             dropout=dropout, batch_first=True, activation="gelu")
         self.transformer = nn.TransformerEncoder(layer, num_layers=n_layers)
 
-        # 4 个并行输出头 + offset 头（note_off 显式建模：没有它，释放时刻只能
-        # 靠 note 通道下降沿派生，逐帧抖一动就造出假 off+on 对，事件级 precision 崩）
+        # 4 个并行输出头 + dur 头（显式时长建模：note_off 时刻 = onset +
+        # exp(dur)。下降沿是边缘事件，正样本率 ~0.02%，逐帧 BCE 加多大权重
+        # 都过不了 0.5（onset 头的死因）；改为只在起音格子回归 log 时长）
         self.note_head = nn.Linear(d, n_notes)
         self.onset_head = nn.Linear(d, n_notes)
-        self.off_head = nn.Linear(d, n_notes)
+        self.dur_head = nn.Linear(d, n_notes)
         self.vel_head = nn.Linear(d, n_notes * n_vel)
         self.pedal_head = nn.Linear(d, n_pedal)
 
@@ -130,7 +131,7 @@ class PianoSoundLLM(nn.Module):
         out = {
             "note": note_logits,
             "onset": onset_logits,
-            "off": self.off_head(h),
+            "dur": self.dur_head(h),
             "velocity": vel_logits,
             "pedal": pedal_logits,
         }
