@@ -5,21 +5,20 @@
 
 ---
 
-## 1. run 数据放哪
+## 1. 数据放哪
+
+声学模型 runs/acoustic/<tag>
+主模型 runs/bridge/<tag>
+输入数据或预处理后的输入数据 dataset/
+
+
 
 一切"训练/评估产生的文件"只允许落在下面这些位置，**不许散落到项目根目录**：
-
-| 类别 | 位置 | 内容 |
-|---|---|---|
-| 阶段A（纯 MIDI 掩码补全） | `runs/stageA/<tag>/` | `best.pt` `last.pt` `history.json` `baseline_test.json` `train.log` |
-| 阶段B（音频条件） | `runs/stageB/<tag>/` | 同上 |
 | 主模型 + 声学桥接 | `runs/bridge/<tag>/` | 同上 + `echo_gap.json`（`eval_echo_gap.py` 的输出） |
 | 声学代理 | `runs/acoustic/<tag>/` | 同上 |
-| 数据集（MIDI→音频→特征） | `dataset/ardour8/{chords,progressions}/<照搬源目录层级>/<曲名>/` | `out.wav` `events.jsonl` `meta.json` `features.npz` |
 | 数据集（单音） | `dataset/single/<段名>/` | `out.wav` `events.jsonl` `meta.json` `features.npz`；段名与内容无关（train/val 按段名排序切分，名字按音高排会让 val 全是最高音） |
 | 旧合成数据（保留作对照） | `dataset/chords/` | 同上 |
 | 组合生成音乐（主模型数据） | `dataset/music_composed/progressions/*.mid` → `dataset/music_composed/<composed_XXXX>/` | `out.wav` `events.jsonl` `meta.json`（**不产 features.npz**，pack 时由 events.jsonl 就地派生）；`cache/norm.json` |
-| 音频网格缓存 | `cache/grid_<数据集名>/` | 只存 `norm.json`；网格本身进 pack（`F:\packs\<数据集名>.pack`，PACKv01），**不再落每段 npz/npy** |
 | 实时采集 | `recordings/` | `recorder.py` 的产物 |
 | 渲染标定（项目级） | `gain_config.json` | 全局固定增益的标定记录（ref_peak/target_peak/gain/标定内容/VST/时间）；接口在 `gain_config.py` |
 
@@ -54,39 +53,15 @@
 
 ---
 
-## 2. 模型变化后要提示清理（但不主动删）
+### 如果只更改了日志或history格式，模型仍然兼容时如何迁移已有训练数据？
+举例：
+新 tag，从 music_a1/last.pt warm start
+cd "h:\迅雷下载\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\py-asio-sse" && Start-Process -FilePath "H:\Python\Python310\python.exe" -ArgumentList "train_acoustic.py","--pack","F:\packs\music_composed.pack","--cache","dataset/music_composed/cache","--root","dataset/music_composed","--tag","music_a2","--init","runs/acoustic/music_a1/last.pt","--epochs","20","--ft_lr","0.0002","--batch","8","--window","512","--d","256","--layers","4","--vel_mode","last_onset","--seed","1234","--workers","0" -WorkingDirectory "h:\迅雷下载\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\py-asio-sse" -WindowStyle Hidden; Start-Sleep -Seconds 180; Get-Content runs/acoustic/music_a2/train.log | Select-Object -Last 6
 
-"模型变了"指以下任一项变化，此时**旧 run 已不可复用**：
+## 2. 先训练声学模型
 
-- 架构变化（增删头、`audio_dim`、层数/宽度、`n_vel`）
-- 训练数据根变化（`--root` 换了，或数据集重新生成）
-- 时间网格 / 归一化统计变化（hop_ms、`dataset_stats.json` 重建）
-- 训练脚本的损失或输入口径变化（例如新增声学损失、新增 offset 头）
-
-**每次跑新训练之前**，先扫一遍 `runs/`，并在回答里明确告诉用户：
-
-```
-哪些旧 run 已被这次改动取代（不可复用）、各自占多少 MB、
-哪些必须保留（当前 --proxy 依赖、当前页面默认 ckpt、A/B 基线）。
-```
-
-### 明确禁止
-
-- **不主动删除 `runs/`、`cache/`、`dataset/` 里的任何东西**，一律先问。
-- 批量删除（>500 个文件，或递归删目录）必须得到用户明确同意；被拒绝后不许
-  换方式（删父目录、逐个删、换命令）绕过。
-- 不许为了让"新模型出现在页面上"而删掉正在被引用的 ckpt——先改默认路径，
-  或在页面里切换。
-
-### 删除前必须检查的引用
-
-| 引用点 | 说明 |
-|---|---|
-| `train_bridge.py --proxy` → `runs/acoustic/<tag>/best.pt` | 删了要重训代理 |
-| `inference.py` 的默认 ckpt | 删了页面加载失败，需先改默认或切换 |
-| `train_stageB.py --init` | 若计划热启动，对应 stageA ckpt 要留 |
-
----
+主模型依赖声学模型，如果声学模型的数据集变化，需要顺次训练，不依赖旧声学模型。
+允许存在多个配对的声学模型+主模型
 
 ## 3. 常用命令（写文档/回答时引用这些，别造新路径）
 
