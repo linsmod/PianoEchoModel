@@ -369,16 +369,28 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
     tasks = [(w, None, root, bpo, fmax, hop_ms) for w in wavs]
     print("共 %d 段 -> pack %s（workers=%d bpo=%d hop=%.1fms，无压缩）"
           % (len(tasks), pack_path, workers, bpo, hop_ms), flush=True)
+    # 增量语义：成品已存在≠成品完整。段数对得上才跳过；对不上（数据扩产、
+    # 中断后补跑）走 PackWriter——老 pack 里已有的段直接搬数组（trailer 里
+    # 带着每段 s1/s2/cnt，norm 口径不变），只给新段算 CQT。整包重打的代价
+    # 是全量 CQT，能省则省。
+    old = None
     if os.path.exists(pack_path):
-        print("成品已存在：%s（--pack 模式不做覆盖，要重建先删）" % pack_path,
-              flush=True)
+        try:
+            old = packio.PackReader(pack_path)
+        except Exception:                                     # noqa: BLE001
+            old = None                                       # 读不了就重打
+    if old is not None and len(old) == len(tasks):
+        print("成品已存在且段数完整（%d/%d），跳过（要重建先删）：%s"
+              % (len(old), len(tasks), pack_path), flush=True)
         return 0
+    if old is not None:
+        print("成品已存在但只有 %d/%d 段：增量打包（老段搬数组，新段算 CQT）"
+              % (len(old), len(tasks)), flush=True)
 
     def _log(m):
         print("  " + m, flush=True)
 
     w = packio.PackWriter(pack_path, progress=_log)
-    todo = [t for t, r in zip(tasks, rels) if not w.has(r)]
 
     def add_stats(s, ss, cnt, r1, r2, n):
         if r1 is None:
@@ -397,6 +409,28 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
             np.asarray(e["s1"], np.float64) if e.get("s1") else None,
             np.asarray(e["s2"], np.float64) if e.get("s2") else None,
             e.get("cnt", 0))
+
+    # 增量：老 pack 里已有、这次 tasks 也还要的段，直接搬数组 + 搬统计
+    n_copy = 0
+    if old is not None:
+        old_by_name = {e["name"]: e for e in old.entries}
+        for t, r in zip(tasks, rels):
+            e = old_by_name.get(r)
+            if e is None or w.has(r):
+                continue
+            w.add_segment(r, old.arrays(r), extra={
+                "s1": e.get("s1"), "s2": e.get("s2"),
+                "cnt": int(e.get("cnt", 0))})
+            s, ss, cnt = add_stats(
+                s, ss, cnt,
+                np.asarray(e["s1"], np.float64) if e.get("s1") else None,
+                np.asarray(e["s2"], np.float64) if e.get("s2") else None,
+                e.get("cnt", 0))
+            n_copy += 1
+        if n_copy:
+            _log("增量：从老 pack 直接搬 %d 段（不重算 CQT）" % n_copy)
+
+    todo = [t for t, r in zip(tasks, rels) if not w.has(r)]
     ok = err = skip = 0
     t0 = last = time.time()
     done = 0
@@ -623,7 +657,8 @@ def align_check(root, limit, bpo, fmax, hop_ms, seed=0):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="dataset/ardour8/progressions")
-    ap.add_argument("--limit", type=int, default=200)
+    ap.add_argument("--limit", type=int, default=0,
+                    help="最多处理多少段（0=全部；旧默认 200 会静默少打段）")
     ap.add_argument("--bpo", type=int, default=36, help="每八度 bin 数（36=每半音 3）")
     ap.add_argument("--fmax", type=float, default=8000.0)
     # 必须与 features.npz 的 5ms 网格一致：网格帧 t 要和 MIDI 帧 t 对齐，

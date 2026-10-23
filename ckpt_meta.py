@@ -44,7 +44,8 @@ ECHO_N_VEL = 32
 HPARAM_KEYS = ("mask_rate", "mask_min", "tail_prob", "note_pw", "onset_pw",
                "pw_clip", "vel_mode", "lam", "aux_w", "aux_pw",
                "audio_dropout", "window", "stride", "batch", "lr",
-               "hop_ms", "n_vel", "dropout", "audio_dim", "seed")
+               "hop_ms", "n_vel", "dropout", "audio_dim", "seed",
+               "dur_over_w")
 
 _REF_CACHE = {}
 

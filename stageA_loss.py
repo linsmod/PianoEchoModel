@@ -57,10 +57,11 @@ def _wmean(loss_elem, keep):
 
 
 def compute_loss(logits, gt, masks, pad_mask, n_vel=32, weights=None,
-                 pos_weight=None):
-    """weights: dict(可选) note/onset/vel/pedal 的额外权重（M3 防忽略 onset 加权用）。
+                 pos_weight=None, dur_over_w=0.0):
+    """weights: dict(可选) note/onset/vel/pedal/dur_over 的额外权重（M3 防忽略 onset 加权用）。
     pos_weight: dict(可选) note/onset/pedal 的正样本权重（对抗极不平衡：
                 note 正样本 ~5%，onset 帧级正样本 ~0.01%，不加权会塌成恒 0）。
+    dur_over_w: 未 close 惩罚权重（0=关闭，旧行为）。见下方 dur_over_loss。
     """
     B, T = gt["note"].shape[:2]
     w = {"note": 1.0, "onset": 1.0, "dur": 1.0, "vel": 1.0, "pedal": 1.0}
@@ -85,11 +86,20 @@ def compute_loss(logits, gt, masks, pad_mask, n_vel=32, weights=None,
     # dur 头：显式时长回归（log 域），只在起音格子监督——与 vel 完全同口径。
     # note_off 时刻 = onset + exp(dur)，绕开下降沿 0.02% 正样本率的
     # BCE 陷阱（加权到 5000 也过不了 0.5，实测 off 头概率 max 0.23）
+    dur_over_loss = torch.zeros((), device=pad_mask.device)
     if "dur" in gt and "dur" in logits:
         keep_d = masks["vel"] & (gt["onset"] > 0.5) & r3
         tgt_d = torch.log1p(gt["dur"].clamp(min=0.0))
         dur_loss = _wmean(F.smooth_l1_loss(logits["dur"], tgt_d,
                                            reduction="none"), keep_d)
+        # 未 close 惩罚（单边铰链）：dur 预测过长 -> off 迟到/出窗/撞下一次
+        # 同键起音，infer_stageB.frames_to_events 里 off_t >= T 时 note_off
+        # 直接丢弃 = 输出里这个音根本不 close（黏音、同键无法复奏）。over 与
+        # under 后果不对称（黏音 vs 音短），所以只罚 pred > GT 一侧；
+        # 帧域度量（多握多少帧）+ log1p 压缩，病态超调（几百帧）也不炸梯度。
+        if dur_over_w and dur_over_w > 0:
+            over = (torch.exp(logits["dur"]) - torch.exp(tgt_d)).clamp(min=0.0)
+            dur_over_loss = _wmean(torch.log1p(over), keep_d)
     else:
         dur_loss = torch.zeros((), device=pad_mask.device)
 
@@ -106,10 +116,12 @@ def compute_loss(logits, gt, masks, pad_mask, n_vel=32, weights=None,
 
     total = (w["note"] * note_loss + w["onset"] * onset_loss
              + w["dur"] * dur_loss
+             + w.get("dur_over", dur_over_w) * dur_over_loss
              + w["vel"] * vel_loss + w["pedal"] * pedal_loss)
     return total, {
         "note": float(note_loss), "onset": float(onset_loss),
         "dur": float(dur_loss),
+        "dur_over": float(dur_over_loss),
         "vel": float(vel_loss), "pedal": float(pedal_loss),
         "total": float(total),
     }

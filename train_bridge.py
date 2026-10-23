@@ -351,6 +351,11 @@ def main():
     ap.add_argument("--seed", type=int, default=1234,
                     help="全局种子（掩码课程/初始化/DataLoader 可复现）；"
                          "换 seed = 换训练口径，契约指纹会不同")
+    ap.add_argument("--dur_over_w", type=float, default=0.0,
+                    help="未 close 惩罚权重：dur 头预测比 GT 长时按多握的帧数"
+                         "（log1p 压缩）单边罚——over-hold 会让 off 迟到/出窗，"
+                         "frames_to_events 里 off_t>=T 直接丢 note_off（黏音）。"
+                         "0=关闭（旧行为，对称 smooth-L1）")
     ap.add_argument("--tag", default="bridge1")
     ap.add_argument("--out", default="runs/bridge")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -455,6 +460,16 @@ def main():
                           preload=bool(args.preload), pack=pack)
     ds_va = BridgeDataset(cache, root, "val", args.window, args.stride,
                           preload=False, pack=pack)   # val 每 epoch 只取 2 窗，预载纯浪费内存
+    # Windows spawn + preload：DataLoader 每个 worker 会把数据集整个 pickle
+    # 一份（BridgeDataset._cache 已把整包读进内存）。pack 到 GB 级时
+    # workers>0 = N 倍 IPC，直接卡死/换页（实测 11GB pack + 4 workers：
+    # 33GB 内存顶格、CPU≈0、8 分钟没出第一个 step）。数据已在主进程内存，
+    # 单进程取样本（几次 from_numpy）足够喂饱 GPU，强制 workers=0。
+    if args.preload and args.workers > 0:
+        print("!! preload=1 + workers=%d：Windows spawn 会把已预载的缓存 "
+              "pickle 给每个 worker（pack 越大越糟），自动改用 workers=0"
+              % args.workers, flush=True)
+        args.workers = 0
     ld_tr = torch.utils.data.DataLoader(
         ds_tr, batch_size=args.batch, shuffle=True, collate_fn=collate,
         drop_last=True, num_workers=args.workers,
@@ -507,6 +522,7 @@ def main():
     for ep in range(start_ep, args.epochs + 1):
         model.train()
         acc = {"total": 0.0, "note": 0.0, "onset": 0.0, "dur": 0.0,
+               "dur_over": 0.0,
                "vel": 0.0, "pedal": 0.0, "ac": 0.0}
         nb = 0
         tot_steps = len(ld_tr)
@@ -541,7 +557,8 @@ def main():
             logits = model(gt["note"], gt["onset"], gt["velocity"], gt["pedal"],
                            masks=masks, audio=audio)
             loss, parts = compute_loss(logits, gt, masks, pad,
-                                       n_vel=model.n_vel, pos_weight=pw_now)
+                                       n_vel=model.n_vel, pos_weight=pw_now,
+                                       dur_over_w=args.dur_over_w)
             l_ac, ac_val = acoustic_loss(proxy, logits, b["db"].to(device),
                                         b["dbfs"].to(device), pad, mean_t, std_t,
                                         args.lam, vel_mode=args.vel_mode)
@@ -558,7 +575,8 @@ def main():
             opt.step()
             opt.zero_grad(set_to_none=True)
             nb += 1
-            for k in ("total", "note", "onset", "dur", "vel", "pedal"):
+            for k in ("total", "note", "onset", "dur", "dur_over",
+                      "vel", "pedal"):
                 acc[k] += parts[k]
             acc["ac"] += ac_val
             if nb % max(1, args.log_every) == 0 or nb == tot_steps:
@@ -571,15 +589,15 @@ def main():
             if args.max_steps and nb >= args.max_steps:
                 break
         nb = max(1, nb)
-        msg = ("  ep %d  main=%.4f (n=%.2f o=%.2f d=%.2f v=%.2f p=%.2f)  "
-               "L_ac=%.2fdB  %.1fs") % (
+        msg = ("  ep %d  main=%.4f (n=%.2f o=%.2f d=%.2f ov=%.3f v=%.2f "
+               "p=%.2f)  L_ac=%.2fdB  %.1fs") % (
             ep, acc["total"] / nb, acc["note"] / nb, acc["onset"] / nb,
-            acc["dur"] / nb, acc["vel"] / nb, acc["pedal"] / nb,
-            acc["ac"] / nb, time.time() - t0)
+            acc["dur"] / nb, acc["dur_over"] / nb, acc["vel"] / nb,
+            acc["pedal"] / nb, acc["ac"] / nb, time.time() - t0)
         # 验证：走**整个** val 划分（曾只取一个 batch=4 窗，F1 是噪声，
         # best 选择被带歪过——valF1 0.558 实际泛化只有 ~0.1）
         vsum = {"total": 0.0, "note": 0.0, "onset": 0.0, "dur": 0.0,
-                "vel": 0.0, "pedal": 0.0, "ac": 0.0}
+                "dur_over": 0.0, "vel": 0.0, "pedal": 0.0, "ac": 0.0}
         vtp = vfp = vfn = 0.0
         otp = ofp = ofn = 0.0
         etp = efp = efn = 0.0
@@ -609,7 +627,8 @@ def main():
                              audio=vb["audio"].to(device))
                 vloss, vparts = compute_loss(vlog, vgt, vmasks, vpad,
                                              n_vel=model.n_vel,
-                                             pos_weight=pw_va)
+                                             pos_weight=pw_va,
+                                             dur_over_w=args.dur_over_w)
                 _, vac = acoustic_loss(proxy, vlog, vb["db"].to(device),
                                        vb["dbfs"].to(device), vpad, mean_t,
                                        std_t, args.lam,

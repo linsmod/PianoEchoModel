@@ -75,6 +75,9 @@ class PackReader:
         self.segs = {}
         for s in idx["segments"]:
             self.segs[s["name"]] = (s["off"], s["T"])
+        # 原始清单条目（带 s1/s2/cnt 等附加字段）：增量打包时从老 pack
+        # 搬段要用（见 audio_grid._build_cache_pack）
+        self.entries = idx["segments"]
         # 整包归一化统计（hop_ms/mean/std/gain_sig/...）：新 pack 内嵌，
         # 旧 pack 没有该键 -> None（调用方回退 cache/norm.json 或 stamp 补录）
         self.norm = idx.get("norm")
