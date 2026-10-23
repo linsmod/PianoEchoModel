@@ -298,12 +298,12 @@ class ScriptInfer(FakeInfer):
 
 
 def test_play_held_force_release():
-    """只有 on 没有 off 的音：先挂着等真正的 off；挂超一个复述窗才强释。"""
+    """只有 on 没有 off 的音：先挂着等真正的 off；挂超一个REC窗才强释。"""
     sr = 48000
     eng = FakeEngine(np.zeros(sr, np.float32), sr)
     br = EchoBridge(eng)
     br.cfg["lead_ms"] = 30
-    br.cfg["seconds"] = 0.3                 # 强释期限 = 一个复述窗
+    br.cfg["seconds"] = 0.3                 # 强释期限 = 一个REC窗
     br._play([{"t_sec": 0.05, "status": "note_on", "note": 60,   # noqa: SLF001
                "velocity": 90}], sr)
     time.sleep(0.15)

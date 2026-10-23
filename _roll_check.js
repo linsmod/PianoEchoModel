@@ -218,9 +218,9 @@ const rollCtx = rollCv.getContext('2d');
 const rollTip = $('roll-tip');
 let rollW = 0, rollH = 0;
 let rollLo = 36, rollHi = 96;            // 音域：跟随琴键，越界音自动外扩
-let rollRightMs = 5500;                  // 右侧窗口：复述窗 + 0.5s 余量
+let rollRightMs = 5500;                  // 右侧窗口：REC窗 + 0.5s 余量
 const rollRects = [];                    // 本句所有音 {note,t0,t1,vel,src,pred,state}
-const rollEats = [];                     // 本句“模型听取”区间 {t0,t1}（虚线框选）
+const rollEats = [];                     // 本句“模型REC”区间 {t0,t1}（虚线框选）
 const rollOpen = new Map();              // "note|src" -> 在响的那条
 let rollActive = false;                  // 传输是否在走
 let rollNow = 0;                         // 渲染位置（墙钟 ms；停止时冻结）
@@ -291,7 +291,7 @@ function rollUpdate(now) {
 }
 // 一句的边界：归档这一句。不停走带、不清屏、不碰 rollActive/rollNow
 function rollFlush() {
-  if (!rollPhrase.length) return;              // 没有音符的一句（只有预料/听取框）
+  if (!rollPhrase.length) return;              // 没有音符的一句（只有预料/REC框）
   const now = rollActive ? Date.now() : rollNow;
   for (const r of rollPhrase) {
     if (r.state === 'pending') {               // 理论上不会残留（待播会吊着传输）
@@ -381,7 +381,7 @@ function rollLogEvent(e) {
       return;
     }
     if (e.port === 1 || e.port === 2) {
-      rollLastUserT = Math.max(rollLastUserT, t);   // 用户弹奏（预料听取区用）
+      rollLastUserT = Math.max(rollLastUserT, t);   // 用户弹奏（预料REC区用）
     }
     rollTouch(t);
     rollOpenNote({ note, t0: t, t1: null, vel: e.velocity,
@@ -429,7 +429,7 @@ function rollPrediction(st) {
   if (!last || !last.t || last.t <= rollLastEchoT) return;   // 见过：不重复加
   rollLastEchoT = last.t;
   rollLastCommitT = Math.max(rollLastCommitT, last.t * 1000);   // 预料框避开冷却
-  // 模型听取区间：trigger 取最近 seconds 秒插件输出当推理输入（取样发生在推理
+  // 模型REC区间：trigger 取最近 seconds 秒插件输出当推理输入（取样发生在推理
   // 之前，终点按 infer_ms 从结果时刻回退）。停下很久后手动复述也能靠它开一句，
   // 否则虚线框会画到冻结的渲染位置的“未来”一侧去。
   if (last.seconds) {
@@ -550,14 +550,14 @@ function drawRoll() {
     ctx.moveTo(x, 0); ctx.lineTo(x, rollH);
   }
   ctx.stroke();
-  // 预料中的模型听取区：触发条件是「游标之后有新用户键 + 停手 auto_gap」，
+  // 预料中的模型REC区：触发条件是「游标之后有新用户键 + 停手 auto_gap」，
   // 所以窗口终点能提前算出来（最后一次用户弹奏 + auto_gap，并避开复述冷却）。
-  // 先画淡虚线框，复述真正触发（结果回来）再换成下面的实体听取框。
+  // 先画淡虚线框，复述真正触发（结果回来）再换成下面的实体REC框。
   if (rollEchoAuto && rollLastUserT > 0) {
     const endT = Math.max(rollLastUserT + rollAutoGapMs,
                           rollLastCommitT + rollCooldownMs);
     if (endT + 600 >= now) {                 // 到点还没触发：条件没满足，预料失效
-      const t0 = endT - (rollRightMs - 500); // 复述窗 = echo-sec（右侧窗口减余量）
+      const t0 = endT - (rollRightMs - 500); // REC窗 = echo-sec（右侧窗口减余量）
       const px0 = Math.max(0, t0 <= now ? g.xL(t0) : g.xR(t0));
       const px1 = Math.min(rollW, endT <= now ? g.xL(endT) : g.xR(endT));
       if (px1 - px0 >= 1) {
@@ -569,7 +569,7 @@ function drawRoll() {
       }
     }
   }
-  // 模型听取区间（这次复述的推理输入）：虚线框选 + 极淡底色，见图例
+  // 模型REC区间（这次复述的推理输入）：虚线框选 + 极淡底色，见图例
   for (const w of rollEats) {
     if (w.t1 < now - ROLL_LEFT_MS - 300 || w.t0 > now + rollRightMs + 300) continue;
     const x0 = Math.max(0, w.t0 <= now ? g.xL(w.t0) : g.xR(w.t0));
@@ -1734,7 +1734,7 @@ async function echoTriggerOnce() {
 }
 
 $('echo-sec').onchange = () => {
-  rollUpdateRight();     // 时间线右侧窗口 = 复述窗 + 0.5s 余量（整段预测一屏可见）
+  rollUpdateRight();     // 时间线右侧窗口 = REC窗 + 0.5s 余量（整段预测一屏可见）
   if (echoOn) echoSet(true);
 };
 $('echo-go').onclick = () => echoTriggerOnce();
@@ -1906,7 +1906,7 @@ async function echoTick() {
     if (j && j.ok && j.state) {
       const st = j.state;
       echoOn = !!st.enabled;
-      // 复述是否 auto + 触发参数：预料听取区（提前画的那半格）用
+      // 复述是否 auto + 触发参数：预料REC区（提前画的那半格）用
       rollEchoAuto = !!(st.enabled && st.auto);
       if (st.cfg) {
         if (st.cfg.auto_gap) rollAutoGapMs = st.cfg.auto_gap * 1000;

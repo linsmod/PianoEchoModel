@@ -122,7 +122,7 @@ function frames(ms, step = 60, inst = R) {
   R.rollLogEvent(ev(NOW + 100, 67, false, 2, 0, 402));   // 正常松开（否则这句到不了边界）
   console.log('D ok: 乱序 off 不误掐');
 
-  // ============ E：预料听取区 / commit ============
+  // ============ E：预料REC区 / commit ============
   frames(5000);
   const tUser = NOW + 400;
   R.rollLogEvent(ev(tUser, 74, true, 1, 88, 500));
@@ -133,9 +133,9 @@ function frames(ms, step = 60, inst = R) {
   if (Math.abs(R.lastUser - beforeU) > 1) throw new Error('E FAIL: 模型事件改了 lastUser');
   if (Math.abs(R.commitT - NOW) > 1) throw new Error('E FAIL: commit 时刻没记上');
   if (R.rollEats.length !== 1 ||
-      Math.abs(R.rollEats[0].t1 - (NOW - 200)) > 1) throw new Error('E FAIL: 听取区终点不对');
+      Math.abs(R.rollEats[0].t1 - (NOW - 200)) > 1) throw new Error('E FAIL: REC区终点不对');
   R.rollLogEvent(ev(tUser + 300, 74, false, 1, 0, 501));   // 松开，这句才能到边界
-  console.log('E ok: commit 时刻/实体听取框/用户弹奏时刻');
+  console.log('E ok: commit 时刻/实体REC框/用户弹奏时刻');
 
   // ============ F：预测进归档缓冲（flush 时收尾入档）============
   frames(5000); await flush();          // E 那句先归档掉

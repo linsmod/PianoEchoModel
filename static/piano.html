@@ -47,7 +47,7 @@
   .mini-meter .lbl { width: 34px; color: var(--dim); font-size: 12px; }
   .mini-meter .track { position: relative; flex: 1; height: 10px; background: #0a0c10;
                        border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
-  /* 染色按“绝对刻度”铺满整条轨道，再用 clip-path 裁出实际电平：
+  /* 染色按"绝对刻度"铺满整条轨道，再用 clip-path 裁出实际电平：
      靠 width 拉伸的话渐变会跟着宽度缩放，小音量也会在头部顶出一段红。 */
   .mini-meter .fill { position: absolute; inset: 0; width: 100%;
                      background: linear-gradient(90deg, #2f9e6e 0%, #b8d94a 70%, #ff5f6b 92%);
@@ -58,7 +58,7 @@
                     color: rgba(255,255,255,.72); font-size: 9px; line-height: 1;
                     font-variant-numeric: tabular-nums; pointer-events: none; z-index: 1;
                     text-shadow: 0 0 3px rgba(0,0,0,.9); }
-  /* 电平表挂在“驱动”那一行（跟驱动卡片同一行，L/R 两条细条） */
+  /* 电平表挂在"驱动"那一行（跟驱动卡片同一行，L/R 两条细条） */
   .info .meters { display: flex; flex-direction: column; justify-content: center;
                   gap: 2px; width: 110px; }
   .info .meters .mini-meter { margin: 0; }
@@ -118,12 +118,15 @@
   .roll-legend .sw.midi { background: var(--ok); }
   /* 完整输出预览：模型整批预测加显示偏移渲染在右侧窗（与真实播放时刻解耦） */
   .roll-legend .sw.pred-full { background: rgba(197,146,255,.75); }
-  /* 虚线框选：模型这次吃进去（复述推理输入）的音频区间 */
-  .roll-legend .sw.eat { width: 12px; height: 9px; border: 1px dashed rgba(255,170,60,.75);
+  /* 虚线框选：模型这次吃进去（复述推理输入）的音频区间（深色底 + 虚线描边）。
+     REC/待REC两种状态已合并为这一项——框的长度受 seconds（REC窗）限制，
+     吹满即封顶；淡虚线=还在弹（活动态），实一点的虚线=已冻结（真提交的段） */
+  .roll-legend .sw.eat { width: 12px; height: 9px; background: rgba(255,170,60,.17);
+                         border: 1px dashed rgba(255,170,60,.75);
                          border-radius: 2px; }
-  /* 淡虚线框：预料中的听取区（触发条件达成前就画着，达成即转实） */
-  .roll-legend .sw.eat-pending { width: 12px; height: 9px;
-                         border: 1px dashed rgba(255,170,60,.35); border-radius: 2px; }
+  /* REC区尾段的虚线判定窗：停手判定区（不填色，只虚线） */
+  .roll-legend .sw.stop { width: 12px; height: 9px;
+                         border: 1px dashed rgba(255,170,60,.7); border-radius: 2px; }
   .roll-now { left: 50%; transform: translateX(-50%); color: #cfd6e4; }
   .roll-state { right: 8px; max-width: 46%; overflow: hidden;
                text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -332,8 +335,8 @@
     </label>
     <label class="chk">力度 <input type="range" id="velocity" min="1" max="127" value="100"
       style="width:90px;vertical-align:middle"> <span id="velocity-val">100</span></label>
-    <span class="chk" title="混音台：USER/MODEL 两槽的音量与静音（管“听到什么”）；
-复述取音 = 复述/训练采集吃哪路信号（管“模型听到什么”，取增益前的干净信号）：
+    <span class="chk" title="混音台：USER/MODEL 两槽的音量与静音（管"听到什么"）；
+复述取音 = 复述/训练采集吃哪路信号（管"模型听到什么"，取增益前的干净信号）：
 user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听 MODEL 槽；mix=两槽相加">混音台
       <span title="USER 槽音量">U</span><input type="range" id="mix-u" min="0" max="150" value="100"
         style="width:64px;vertical-align:middle">
@@ -350,7 +353,7 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
       </select>
       <button type="button" class="mini" id="mix-duck" title="闪避（ducking）：模型回弹播放期间压制取音总线，防止模型把自己的声音又转写进去（回声反馈）。默认放开——取音=user 时模型声音本来就不进总线；取音=mix/model 时建议打开">闪</button>
     </span>
-    <label class="chk" title="复述取最近多少秒的音频">复述窗
+    <label class="chk" title="卷帘时间跨度（纯视图，两侧各显示 (值+0.5) 秒）。REC范围是另一回事：= 模型输入窗，由模型定死（状态卡/REC框按它画），只能比它小">卷帘长度
       <select id="echo-sec" style="min-width:74px">
         <option value="3">3 秒</option>
         <option value="5" selected>5 秒</option>
@@ -373,14 +376,14 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
     <span id="echo-status" title="自动复述状态与最近一次结果"></span>
   </div>
   <div class="roll-wrap" id="roll-wrap"
-       title="MIDI 时间线：渲染位置居中，所有音的位置都由服务端时钟定（远程桌面口径）；实心条 = 模型输出（一次复述结果 = 一批，每批一份状态、每批一色；琴键上正在响的模型音也用同一批的颜色；时刻是这一批实际发声的时刻，随走带自然左移，区域框=听取框同款，圈出整批起止）；橙色虚线框 = 监听区（从你的第一个音起，随音符向后滑——按着的音没抬起时右缘一直贴住现在，停手且音全抬起才固定；超过复述窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个；尾段深色底 = 停手判定区，按着的音都松开、且最后一个音（含松手）后停满 auto_gap 才提交复述）；句子播完自动停止；发生复述的句子才存档到 recordings/roll_*.mid，模型每一批另存 recordings/echo_*.mid（1 个结果 1 个文件）。悬停某个音可看归属信息。">
+       title="MIDI 时间线：渲染位置居中，所有音的位置都由服务端时钟定（远程桌面口径）；实心条 = 模型输出（一次复述结果 = 一批，每批一份状态、每批一色；琴键上正在响的模型音也用同一批的颜色；时刻是这一批实际发声的时刻，随走带自然左移，区域框=REC框同款，圈出整批起止）；橙色虚线框 = 监听区（从你的第一个音起，随音符向后滑——按着的音没抬起时右缘一直贴住现在，停手且音全抬起才固定；超过REC窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个；整带深色底 = 正在听，尾段虚线框 = 停手判定区，按着的音都松开、且最后一个音（含松手）后停满 auto_gap 才提交复述）；句子播完自动停止；发生复述的句子才存档到 recordings/roll_*.mid，模型每一批另存 recordings/echo_*.mid（1 个结果 1 个文件）。悬停某个音可看归属信息。">
     <canvas id="roll"></canvas>
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>WebUI</span>
       <span class="rl"><i class="sw midi"></i>MIDI 设备</span>
       <span class="rl"><i class="sw pred-full"></i>模型输出（每批一色）</span>
-      <span class="rl"><i class="sw eat"></i>模型听取</span>
-      <span class="rl"><i class="sw eat-pending"></i>待听取</span>
+      <span class="rl" title="模型REC区：你的音频里真正送进模型复述的那段，长度受 seconds（REC窗）限制，吹满即封顶；淡虚线 = 还在弹，实一点的虚线 = 已冻结（真提交）"><i class="sw eat"></i>模型REC</span>
+      <span class="rl"><i class="sw stop"></i>停手判定</span>
     </div>
     <div class="roll-now">▼ 渲染位置</div>
     <div class="roll-state" id="roll-state">弹一个音开始</div>
@@ -452,8 +455,8 @@ let vst2Loaded = false;         // MODEL 槽音源是否已加载
 let wantVst = '';               // 用户期望的音源路径（'' = 不要音源）
 let wantVst2 = '';              // MODEL 槽音源路径（'' = 不加载，复述走 USER 槽）
 let midiBusy = false;           // MIDI 切换进行中（此时不要把下拉框重置掉）
-let midiLostNotified = false;   // “MIDI 被接管/释放”只记一次
-// 本页成功接入过 MIDI 的槽位（0/1）：快照据此判断“该槽位是不是被释放/被接管”，
+let midiLostNotified = false;   // "MIDI 被接管/释放"只记一次
+// 本页成功接入过 MIDI 的槽位（0/1）：快照据此判断"该槽位是不是被释放/被接管"，
 // 按槽位记账 —— 重试期间两路是先后接入的，单一布尔会把后接的一路误清
 const midiOpenedSlots = new Set();
 let latest = null, lastState = null;
@@ -533,7 +536,7 @@ const KEY_LABEL = { KeyZ:'Z', KeyS:'S', KeyX:'X', KeyD:'D', KeyC:'C', KeyV:'V', 
 //   ''/undefined = 这次没有新信息，**保留**原有文本（不清空、不冲掉）
 //   null        = 显式清除文本（确实恢复正常、旧原因已不成立时用）
 const CARD_TEXT = new Map();   // 卡片名 -> 当前文本（写进 title 的第二行）
-const CARD_ERR = new Set();    // 文本来自“出错”：状态刷新的通用描述不许把它冲掉
+const CARD_ERR = new Set();    // 文本来自"出错"：状态刷新的通用描述不许把它冲掉
 
 function setCard(name, state, detail) {
   const el = $('c-' + name);
@@ -689,7 +692,7 @@ function applyActive() {
 // 绘制入口只有一个——/api/notes/log（引擎按键日志增量：墙钟 + 力度 + port）。
 // WebUI（port 2）和用户 MIDI 设备（port 1）走同一条路、同一个时间基准（引擎
 // 样本级时钟），不在 press()/release() 里本地补画：补画会多出一条浏览器时钟
-// 的路，两边起点/精度不一致，还得靠去重兜底，正是“同音出现多个随流副本”的根。
+// 的路，两边起点/精度不一致，还得靠去重兜底，正是"同音出现多个随流副本"的根。
 // 模型这批输出只画一层：echo 状态帧的 batches[]（每批一份整批预测，t_sec 相对
 // 这一批的时间基 play_t0）由后端定位画在时间线上（见 rollBatchAdd）。卷帘上
 // 可能同时叠着几批，各画各的（每批一色）。
@@ -704,8 +707,9 @@ const rollCtx = rollCv.getContext('2d');
 const rollTip = $('roll-tip');
 let rollW = 0, rollH = 0;
 let rollLo = 36, rollHi = 96;            // 音域：跟随琴键，越界音自动外扩
-let rollRightMs = 5500;                  // 半屏时间跨度（两侧对称）：复述窗 + 0.5s 余量
-let rollListenMs = 5000;                 // 监听窗上限 = 复述窗（echo-sec），超了截头保尾
+let rollRightMs = 5500;                  // 半屏时间跨度（两侧对称）：卷帘长度 + 0.5s 余量
+let rollListenMs = 5000;                 // REC框上限 = 服务端REC窗（= 模型输入窗，
+                                          // SSE 同步；卷帘长度是纯视图，与此解耦）
 const rollRects = [];                    // 本句所有音 {note,t0,t1,vel,src,pred,state}
 // 监听区（滑动窗）：起音激活 → 随用户音符（MIDI1 设备 / MIDI2 本页）一直向后滑
 // → 没有新起音超过 auto_gap（与复述触发的同一判定，不变）即 mark 冻结 →
@@ -714,11 +718,13 @@ const rollRects = [];                    // 本句所有音 {note,t0,t1,vel,src,
 // t0/t1 = 段内首/末用户音时刻（墙钟 ms）；notes = 段内音 "note|src" -> {t0,t1}
 // （t1=null 表示还没抬起）；nOpen = 窗内还没抬起（没收到 off）的音数——
 // 按着的音没抬起时右缘继续贴当前时刻，区域提示一直在（见 drawRoll）。
-const rollListen = { t0: 0, t1: 0, lastOn: 0, live: false, nOpen: 0, notes: new Map() };
+const rollListen = { t0: 0, t1: 0, lastOn: 0, live: false, nOpen: 0, notes: new Map(),
+                     submitT: 0,   // 提交点（冻结瞬间 ≈ 服务端触发点）：放走时框固定在这里
+                     freezeL: 0 };// 放走时的左缘 = 钉住那一刻的左缘（冻结后定格，不展开）
 const rollOpen = new Map();              // "note|src" -> 在响的那条
 let rollActive = false;                  // 传输是否在走
 let rollNow = 0;                         // 渲染位置（墙钟 ms；停止时冻结）
-let rollIdleSince = 0;                   // 最后一次“还有音在播/待播”的时刻
+let rollIdleSince = 0;                   // 最后一次"还有音在播/待播"的时刻
 let rollPhraseStart = 0;                 // 本句起点（存档 meta 用）
 let rollPhraseEchoed = false;            // 当前这句有没有关联的复述批（绑到这句上）
 const rollPhrase = [];                   // 本句的音符（归档缓冲；显示用 rollRects)
@@ -748,8 +754,10 @@ const ROLL_FLUSH_GRACE = 1500;           // 句边界后等模型结果的宽限
 let rollStateModel = '';                 // 最近一次模型结果存档（1 个结果 - 1 个文件）
 
 function rollUpdateRight() {
+  // 卷帘长度（echo-sec）是**纯视图**跨度：两侧各 (L+0.5)s。REC框另按
+  // 服务端的REC窗（= 模型输入窗，SSE 同步进 rollListenMs）画——两者
+  // 解耦，改卷帘长度不动REC范围，REC窗也不撑大卷帘
   rollRightMs = (parseFloat($('echo-sec').value) + 0.5) * 1000;
-  rollListenMs = parseFloat($('echo-sec').value) * 1000;
 }
 function rollResetRange() { rollLo = keyRange[0]; rollHi = keyRange[1]; }
 function rollEnsureRange(n) {
@@ -758,12 +766,12 @@ function rollEnsureRange(n) {
 }
 
 // ---- 传输状态机：出现音符才走，之后一直走 ----
-// 一句的边界 = 所有音播完 + 停手 ROLL_IDLE_MS。边界只做“归档”（这一句写盘），
+// 一句的边界 = 所有音播完 + 停手 ROLL_IDLE_MS。边界只做"归档"（这一句写盘），
 // **不停走带、不清屏、不改任何播放状态**——保存不应该影响走带。音符继续随
 // 时间左移，滑出左窗即被 rollSweep 收掉，卷轴是一条连续时间线。
 function rollStartTransport(now) {
   rollActive = true;
-  // 迟到的旧事件（轮询卡顿后带回过去的 t）不开“远古句”：时间锚点至少
+  // 迟到的旧事件（轮询卡顿后带回过去的 t）不开"远古句"：时间锚点至少
   // 拉到 ROLL_IDLE_MS 以内
   rollNow = Math.max(now, Date.now() - ROLL_IDLE_MS);
 }
@@ -803,8 +811,10 @@ function rollPhraseBound() {
 }
 // 一句的边界：归档这一句。不停走带、不清屏、不碰 rollActive/rollNow
 function rollFlush() {
-  if (!rollPhrase.length) return;              // 没有音符的一句（只有预料/听取框）
+  if (!rollPhrase.length) return;              // 没有音符的一句（只有预料/REC框）
   const now = rollActive ? Date.now() : rollNow;
+  // 脱手的气球**不在这里收**：它跟着走带左漂、滑出左窗自然没了（rollSweep/
+  // 绘制时的越界判断）。句归档只是把这一句写盘，不动显示状态
   for (const r of rollPhrase) {
     if (r.t1 === null) {                       // 防御：边界上还开着的音（节流时）
       r.t1 = Math.min(now, r.t0 + ROLL_MISS_MAX_MS);
@@ -850,7 +860,7 @@ function rollPhraseRange(notes) {
   }
   return [p0, p1];
 }
-// 这一批转写的是哪段音频：窗口 = [结果时刻 - 复述窗, 结果时刻]。句的音
+// 这一批转写的是哪段音频：窗口 = [结果时刻 - REC窗, 结果时刻]。句的音
 // 落在这个窗口里 = 这批就是这句的复述。**不能拿画出来的位置判**：模型这批
 // 是"未来"才响的（play_t0 + t_sec），拿位置判会一律判成"不是这句的"。
 function rollBatchWindow(b) {
@@ -958,7 +968,7 @@ function rollLogEvent(e) {
   const t = e.t * 1000, note = e.note;
   rollEnsureRange(note);
   // 停止状态下迟到的旧事件不开新句：它所属的那一句已经存过了（页面加载时
-  // 会一次性拉回最近 10s 历史，不做“加载即存档”的意外行为）
+  // 会一次性拉回最近 10s 历史，不做"加载即存档"的意外行为）
   if (!rollActive && t < Date.now() - (ROLL_IDLE_MS + 500)) return;
   if (e.on) {
     if (e.port === 3) {
@@ -987,17 +997,24 @@ function rollLogEvent(e) {
     rollOff(note, e.port, t);
   }
 }
-// ---- 监听区（滑动窗）：起音激活，随后滑，停手冻结，下一起音撤销上一个 ----
-// 超复述窗（rollListenMs = echo-sec）时截掉头部只保留尾部；截断处还没闭合
-// （没有 off）的音整个丢弃——它之后的 off 不复活、不延长（rollListenOff 里
-// key 不在窗里就直接忽略）。窗口右缘推到段内最后一个音符事件（起音或止音），
-// 即"从用户音符开始，到用户音符结束"。
+// ---- 监听区（滑动窗）：起音激活 → 随用户音符一直往后走 → 停手 auto_gap 冻结
+// → 下一个起音撤销上一个、开新窗。卷轴上同时只有一个：滑动的或上个冻结的。
+//
+// 宽度分两段（rollListenMs = 服务端 seconds = 模型输入窗 = max_seconds）：
+//  * **活动态**（还在弹、没停手、没提交）：框从**段首**起，随音符持续撑大，
+//    撑到模型输入窗那么宽就**保持**（左缘钉在段首，右缘封在 段首+窗宽）。
+//    中途被截头就是"超过最大就重置"——所以这里**不**截头。
+//  * **冻结态**（停手判定成立 = 即将提交）：这时才知道服务端真正听的是
+//    最后 seconds 秒（echo_audio(sec) 从触发点往回取），此时才截头保尾，
+//    框收成 [t1-seconds, t1]。
 function rollListenOn(note, src, t) {
   const L = rollListen;
   if (!L.live) {                 // 上个窗已冻结（或从无）：撤销，开新窗
     L.notes.clear();
     L.nOpen = 0;
     L.t0 = t;
+    L.submitT = 0;               // 上个窗的提交点作废
+    L.freezeL = 0;               // 上个窗的放走左缘作废
   }
   L.live = true;
   L.lastOn = t;
@@ -1007,25 +1024,12 @@ function rollListenOn(note, src, t) {
     L.notes.set(key, { t0: t, t1: null });
     L.nOpen++;
   }
-  rollListenTruncate();
-}
-function rollListenTruncate() {
-  const L = rollListen;
-  const cut = L.lastOn - rollListenMs;
-  if (cut <= L.t0) return;                  // 还没超窗
-  for (const [k, n] of L.notes) {
-    if (n.t0 < cut) {                       // 截头：含未闭合的音（整个丢弃）
-      if (n.t1 === null) L.nOpen--;         // 被丢的未闭合音不再算“还按着”
-      L.notes.delete(k);
-    }
-  }
-  let first = L.lastOn;                     // 保尾：左缘 = 剩下第一个音
-  for (const n of L.notes.values()) if (n.t0 < first) first = n.t0;
-  L.t0 = first;
+  // 活动态不截头：框要持续撑大到模型输入窗再保持，中途截就是"超窗即重置"。
+  // 脱手后也不截——3 秒线钉在脱手那刻，冻结后定格不回段首（见 drawRoll 冻结分支）。
 }
 function rollListenOff(key, t) {
   const n = rollListen.notes.get(key);
-  if (!n) return;                // 被截头丢掉的音：off 不复活、不延长
+  if (!n) return;                // 不在窗里（新窗已开）：off 不复活、不延长
   if (n.t1 === null) rollListen.nOpen--;
   n.t1 = t;
   if (t > rollListen.t1) rollListen.t1 = t;   // 右缘推到音符结束
@@ -1037,7 +1041,7 @@ function rollEchoOn(note, t, vel) {
 }
 // 止音：按 port 直接关对应来源那条。归属引擎定死，连 All-Notes-Off/panic/
 // 会话回收的补 off 都按各音自己的 port 记账（见 asio_engine），所以这里不再
-// 需要“关不到就顺手关 echo”的兜底
+// 需要"关不到就顺手关 echo"的兜底
 function rollOff(note, port, t) {
   const src = port === 3 ? 'echo' : (port === 2 ? 'local' : 'midi');
   const r = rollOpen.get(note + '|' + src);
@@ -1172,7 +1176,7 @@ function rollBatchArchive(batch) {
 // ---- 几何 / 绘制 ----
 // 单一时间→像素映射：整屏横跨 [now-(1-f)*span, now+f*span]，f = rollNowFrac
 // 是渲染位置在画布上的占比（0.5=居中）。两侧同一比例尺，没有左右两套函数；
-// 想把“现在”放偏一点（多看历史/多看未来）只调这一个数。
+// 想把"现在"放偏一点（多看历史/多看未来）只调这一个数。
 let rollNowFrac = 0.5;
 function rollGeom(now) {
   const px = rollW / (2 * rollRightMs);        // 像素/毫秒
@@ -1219,9 +1223,17 @@ function drawRoll() {
   const ctx = rollCtx;
   const now = rollActive ? Date.now() : rollNow;
   // 监听窗冻结：按着的音都松开、且最后一个音符事件（含松手）后安静满
-  // auto_gap 才 mark 固定（判定与服务端复述触发相同）
+  // auto_gap 才 mark 固定（判定与服务端复述触发相同）。冻结这一刻才知道
+  // 服务端真正听的是最后 seconds 秒 → 此时才截头（活动态不许截）
   if (rollListen.live && rollListen.nOpen === 0 &&
-      now - rollListen.t1 > rollAutoGapMs) rollListen.live = false;
+      now - rollListen.t1 > rollAutoGapMs) {
+    rollListen.live = false;
+    // 定格（脱手）：框就冻结在脱手这一刻的样子 [freezeL, now]，**不展开**
+    // 回段首——框到是啥就是啥。右缘钉在提交点（≈服务端触发点），两态在脱手
+    // 帧完全重合 → 零回闪；之后整框只跟着走带左漂。
+    rollListen.submitT = now;
+    rollListen.freezeL = Math.max(rollListen.t0, now - rollListenMs);
+  }
   if (rollActive) { rollNow = now; rollSweep(now); rollUpdate(now); }
   rollPendingSweep(now);   // 过了边界还在等关联复述批的句子：宽限到期就丢弃
   const g = rollGeom(now);
@@ -1252,34 +1264,51 @@ function drawRoll() {
   ctx.stroke();
   // 监听区（滑动窗，见 rollListenOn）：淡虚线 = 还在活动（滑动中、或还有
   // 没抬起的音）；实一点的虚线 = 已冻结的段（复述开着时这就是真提交的段）。
-  // 活动状态右缘贴住渲染位置——按下的音没抬起，区域提示也一直在；窗内音全部
-  // 闭合后才固定成 mark。复述关着时整体降饱和——仅是标记，不提交。
-  // 下一个起音会撤销它、开新窗。
-  // 尾段深色底 = 停手判定区：最后一个起音之后、auto_gap 内没有新起音的那段。
-  // 滑动中从 lastOn 向右生长，长满 auto_gap 即冻结（与服务端触发判定同口径）；
-  // 冻结后定格为固定宽度的判定窗。
+  // 整带深色底 = 正在听（见图例）；活动状态右缘贴住渲染位
+  // 置——按下的音没抬起，区域提示也一直在；左缘从段首起持续撑大，撑到模型输
+  // 入窗（max_seconds）那么宽就停在"右缘-窗宽"（屏幕上不动），不再随新音塌回
+  // 新音的跨度；窗内音全部闭合后才固定成 mark。
+  // 复述关着时整体降饱和——仅是标记，不提交。下一个起音会撤销它、开新窗。
+  // 尾段虚线框（不填色）= 停手判定区：最后一个起音之后、auto_gap 内没有新
+  // 起音的那段。滑动中从 lastOn 向右生长，长满 auto_gap 即冻结（与服务端触发
+  // 判定同口径）；冻结后定格为固定宽度的判定窗。
   {
     const L = rollListen;
     const active = L.live || L.nOpen > 0;          // 还按着没抬起的音也算活动
-    const tR = active ? Math.max(L.t1, now) : L.t1;
+    // 右缘：活动态=走带位置；冻结态=提交点（停手判定成立 ≈ 服务端触发点）
+    const tR = active ? Math.max(L.t1, now) : (L.submitT || L.t1);
     if (L.t1 > 0 && !(tR < now - rollRightMs - 300 || L.t0 > now + rollRightMs + 300)) {
-      const x0 = Math.max(0, g.x(L.t0));
+      // 左缘：
+      //   活动态 = max(段首, 右缘-REC窗) —— **3 秒线只在这里**：短句从段首
+      //     持续撑大；撑到模型输入窗（max_seconds）那么宽就堵在"右缘-窗宽"
+      //     （屏幕坐标恒定，吹到最大就吹不进了）；
+      //   脱手态 = 定格在 freezeL（脱手那帧的左缘）—— 不展开回段首，框到
+      //     是啥就是啥，尺寸定死只跟着走带左漂。
+      // 右缘：活动态=走带位置；脱手态=提交点（≈服务端触发点），两态在脱手
+      // 帧重合 → 零回闪。
+      const tL = active ? Math.max(L.t0, tR - rollListenMs) : L.freezeL;
+      const x0 = Math.max(0, g.x(tL));
       const x1 = Math.min(rollW, g.x(tR));
       if (x1 - x0 >= 1) {
         const rgb = echoOn ? '255,170,60' : '140,146,158';   // 复述关着：灰，仅标记
-        ctx.fillStyle = 'rgba(' + rgb + ',.06)';
+        // REC区底色（与停手判定区互换后取深色）：整条"正在听"的带
+        ctx.fillStyle = 'rgba(' + rgb + ',' + (echoOn ? .17 : .13) + ')';
         ctx.fillRect(x0, 0, x1 - x0, rollH);
-        // 停手判定区（听取区内的深色尾段）：最后一个音符事件之后、auto_gap
-        // 宽的安静段。还有按着的音（nOpen>0）时不画——手没停；全部松开后
-        // 从最后一个事件（含松手）起向右生长，长满即冻结（与服务端触发同口径）
+        // 停手判定区（REC区尾段的虚线判定窗，不填色、只虚线，见图例）：最后
+        // 一个音符事件之后、auto_gap 宽的安静段。还有按着的音（nOpen>0）时不
+        // 画——手没停；全部松开后从最后一个事件（含松手）起向右生长，长满即冻
+        // 结（与服务端触发同口径）；冻结后定格为固定宽度的判定窗。
         if (L.t1 > 0 && L.nOpen === 0) {
           const s0 = Math.max(L.t1, L.t0);
           const s1 = L.live ? Math.max(now, s0) : s0 + rollAutoGapMs;
           const sx0 = Math.max(0, g.x(s0));
           const sx1 = Math.min(rollW, g.x(s1));
           if (sx1 - sx0 >= 1) {
-            ctx.fillStyle = 'rgba(' + rgb + ',' + (echoOn ? .17 : .13) + ')';
-            ctx.fillRect(sx0, 0, sx1 - sx0, rollH);
+            ctx.strokeStyle = 'rgba(' + rgb + ',' + (active ? .35 : .55) + ')';
+            ctx.lineWidth = 1;
+            ctx.setLineDash(active ? [3, 3] : [4, 3]);
+            ctx.strokeRect(sx0 + .5, .5, sx1 - sx0 - 1, rollH - 1);
+            ctx.setLineDash([]);
           }
         }
         ctx.strokeStyle = 'rgba(' + rgb + ',' + (active ? .35 : .55) + ')';
@@ -1291,8 +1320,8 @@ function drawRoll() {
     }
   }
   // 模型输出（**每批一份**，时刻由后端定死，见 rollBatchAdd）：实心紫条，
-  // 与用户音同一时间线、同一走带；整批时间范围用**听取框同款**的区域框
-  // （全高度淡底 + 虚线描边）圈出来，一眼看出“模型这一批”的起止。
+  // 与用户音同一时间线、同一走带；整批时间范围用**同款区域框**（全高度淡底
+  // + 虚线描边）圈出来，一眼看出"模型这一批"的起止。
   // 卷帘上可能同时叠着几批（旧批还没滑出窗、新批已经到了）——各画各的，
   // 每批一色，别把后一批画成"顶掉前一批"。
   for (const b of rollPreds) {
@@ -1320,7 +1349,7 @@ function drawRoll() {
       bx0 = Math.min(bx0, g.x(r.t0));
       bx1 = Math.max(bx1, g.x(end));
     }
-    if (bx1 > bx0) {                          // 整批区域框（听取框同款样式）
+    if (bx1 > bx0) {                          // 整批区域框（REC框同款样式）
       const x0 = Math.max(0, bx0), x1 = Math.min(rollW, bx1);
       if (x1 - x0 >= 1) {
         ctx.fillStyle = 'rgba(' + PR + ',.06)';
@@ -1374,7 +1403,7 @@ function drawRoll() {
     else ctx.rect(cx0, b.y, cx1 - cx0, b.h);
     ctx.fillStyle = fill;
     ctx.fill();
-    if (r.state === 'live' && r.t1 === null) {    // 在响：在“已发声到 now”处画亮帽（不靠生长表现）
+    if (r.state === 'live' && r.t1 === null) {    // 在响：在"已发声到 now"处画亮帽（不靠生长表现）
       const cxn = Math.min(rollW, g.x(now));
       if (cxn >= cx0 - 0.5) {
         ctx.fillStyle = 'rgba(255,255,255,.85)';
@@ -1820,7 +1849,7 @@ async function refreshVstList() {
     sel0.appendChild(o);
   }
   // USER 槽首次使用（没记住任何选择）默认选中第一个插件并真正加载，
-  // 而不是“跳过加载还显示绿勾”
+  // 而不是"跳过加载还显示绿勾"
   const choice = pickVst(lsGet(LS.vst, ''), plugins);
   if (choice && sel0.querySelector(`option[value="${CSS.escape(choice)}"]`)) {
     sel0.value = choice;
@@ -1899,14 +1928,14 @@ async function doMidiOpen(slot, auto) {
   if (!j.ok) { cardErr(cfg.card, 'MIDI 接入失败: ' + j.error); return false; }
   localStorage.setItem(cfg.lsIdx, idx);                   // 记住选择，刷新后自动恢复
   localStorage.setItem(cfg.lsName, j.midi.name || '');    // 名称优先：插拔后索引会变
-  midiOpenedSlots.add(slot);  // 接入成功后才允许该槽位“被释放/被接管”的判定
+  midiOpenedSlots.add(slot);  // 接入成功后才允许该槽位"被释放/被接管"的判定
   setCard(cfg.card, 'ok', 'MIDI: ' + j.midi.name);
   // 不再显式 refreshState()：midiopen/midiclose 在服务端的 _STATUS_CMDS 里，
   // 执行完会经 SSE 推状态帧（bootstrap 阶段也有 enterApp 的兜底快照）
   return true;
 }
 
-// ---------------- 下拉选项即操作：“关旧的、开新的” ----------------
+// ---------------- 下拉选项即操作："关旧的、开新的" ----------------
 // 设备：换设备 -> 服务端 open 内部先 close 旧驱动 -> 开新驱动+启动+恢复音源
 $('devices').onchange = async () => {
   const v = $('devices').value;
@@ -1966,7 +1995,7 @@ MIDI_SLOTS.forEach(({ slot, sel, lsIdx }) => {
 
 let programsFor = null;   // 音色下拉框是为哪个插件建的（path）；null = 还没建
 
-// 快照里发现“已加载的音源”（会话复用 / 随设备连接加载，本页没走过 doVstLoad）：
+// 快照里发现"已加载的音源"（会话复用 / 随设备连接加载，本页没走过 doVstLoad）：
 // 只有完整快照（/api/state）才带 programs 列表，SSE 状态帧没有，所以这里
 // 自然只会在拿到列表的那一帧建一次，不会每帧重建。
 function ensurePrograms(v) {
@@ -2010,9 +2039,9 @@ $('programs').onchange = async e => {
 };
 
 // ---------------- 电平（SSE） ----------------
-// 断流遮罩：电平/状态全靠 /api/stream 推，断了页面会“看着正常但什么都不动”，
+// 断流遮罩：电平/状态全靠 /api/stream 推，断了页面会"看着正常但什么都不动"，
 // 用户还在弹却没声。所以一旦判定断开就：主动关掉 EventSource（不让浏览器偷偷
-// 自动重连）、盖遮罩、只等用户点“重新连接”（整页重来，会话/音源会自动恢复）。
+// 自动重连）、盖遮罩、只等用户点"重新连接"（整页重来，会话/音源会自动恢复）。
 let netDown = false;     // 已判定断开：遮罩挂着的期间不做任何自动重连/探测
 let netES = null;        // 当前 EventSource（断了要 close，浏览器才会停止 retry）
 let srvSid = '';         // 服务端下发的会话标识（首帧带）
@@ -2056,13 +2085,13 @@ function connectSSE() {
     try { netES.close(); } catch (e) { /* ignore */ }
     netES = null;
   }
-  lastFrameAt = performance.now();     // 从“开始连”算起，超时同样算挂
+  lastFrameAt = performance.now();     // 从"开始连"算起，超时同样算挂
   const es = netES = new EventSource('/api/stream');
   es.onopen = () => { lastFrameAt = performance.now(); };
   es.onmessage = e => {
     streamStarted = true;
     const f = JSON.parse(e.data);
-    lastFrameAt = performance.now();   // 任何一帧（含 ping）都算“流还活着”
+    lastFrameAt = performance.now();   // 任何一帧（含 ping）都算"流还活着"
     if (f.session !== undefined) {      // 首帧带会话标识：换了 = 旧会话已被回收
       if (srvSid && f.session !== srvSid) {
         showNetMask('会话已结束（或服务已重启），请重新连接。');
@@ -2095,7 +2124,12 @@ function connectSSE() {
           const gs = $('echo-gap');
           if (gs && +gs.value !== st.cfg.auto_gap) gs.value = String(st.cfg.auto_gap);
         }
-        if (echoOn && st.cfg.seconds) rollListenMs = st.cfg.seconds * 1000;
+        if (echoOn && st.cfg.seconds) {
+          // REC框 = 服务端REC窗（= 模型输入窗，大小由 ckpt 定死，只能比它
+          // 小，见 echo_bridge._sync_seconds）。与卷帘长度（echo-sec，纯视图）
+          // 解耦：这里只养 rollListenMs，不碰 rollRightMs、不碰下拉
+          rollListenMs = st.cfg.seconds * 1000;
+        }
       }
       paintEchoCard(st);
       rollPrediction(st);
@@ -2204,8 +2238,9 @@ async function bootstrap() {
   $('velocity').value = lsGet(LS.vel, '100');
   $('velocity-val').textContent = $('velocity').value;
   applyKeySize(lsGet(LS.size, '61'), true);   // 恢复上次琴键数量（内部会 buildKeyboard）
-  // 复述参数也和力度/琴键一样记住选择（默认值见 HTML 里的 selected 项）；
-  // 存的值万一不在选项里（以后改过档位）就保持默认，别把下拉置空
+  // 复述参数（卷帘长度/停手判定）也和力度/琴键一样记住选择（默认值见
+  // HTML 里的 selected 项）；存的值万一不在选项里（以后改过档位）就保持
+  // 默认，别把下拉置空。卷帘长度是纯视图，不发服务端
   const secV = lsGet(LS.ecsec, '5'), gapV = lsGet(LS.gap, '0.7');
   if ($('echo-sec').querySelector('option[value="' + secV + '"]')) $('echo-sec').value = secV;
   if ($('echo-gap').querySelector('option[value="' + gapV + '"]')) $('echo-gap').value = gapV;
@@ -2466,6 +2501,7 @@ async function reconnect() {
   applyActive();
   rollListen.t0 = 0; rollListen.t1 = 0; rollListen.lastOn = 0;
   rollListen.live = false; rollListen.nOpen = 0; rollListen.notes.clear();
+  rollListen.submitT = 0; rollListen.freezeL = 0;
   rollSaveQ.length = 0;
   rollResetRange();
   rollTip.classList.remove('show');
@@ -2529,7 +2565,7 @@ function echoStamp(m) {
   return parts.join(' · ');
 }
 
-let echoHadResult = false;   // 已显示过“已复述”结果：后续空 last 帧不要回退成“等你弹”
+let echoHadResult = false;   // 已显示过"已复述"结果：后续空 last 帧不要回退成"等你弹"
 let echoPendingId = null;    // 手动触发在途的 request_id（响应/结果帧到达即消）
 let echoAppliedId = null;    // 已应用结果的 request_id：过期 busy 帧按此忽略
 let echoErrLogged = '';      // 已 console 过的错误文本（错误帧会反复推，按内容去重）
@@ -2580,7 +2616,7 @@ function paintAutoCtl(st, errText) {
   if (st.service_ok === false) { status.textContent = ''; return; }
   if (st.busy) {
     // 推理中是中间状态：只认带新 request_id 的帧。结果已应用（id 相同）的
-    // 过期 busy 帧直接忽略——修掉“快照在推理完成前构建、推送却晚于结果帧”
+    // 过期 busy 帧直接忽略——修掉"快照在推理完成前构建、推送却晚于结果帧"
     // 的竞态，推理完成必然消掉
     if (st.active_request_id && st.active_request_id === echoAppliedId) return;
     status.textContent = '推理中…';
@@ -2618,8 +2654,9 @@ function paintEchoCard(st, errText) {
 async function echoSet(on) {
   // auto_gap 与下拉框联动：复述开着时服务端的自动触发判定和本页监听窗的
   // mark 冻结判定永远是同一个值（判定方式不变，只是可调）
-  const body = { enabled: on, auto: on, seconds: +$('echo-sec').value,
-                 auto_gap: +$('echo-gap').value };
+  // seconds（REC窗 = 模型输入窗）不再由页面设置：大小由模型定死，只能比它小，
+  // 要更小走 API。这里只报开关与停手判定
+  const body = { enabled: on, auto: on, auto_gap: +$('echo-gap').value };
   localStorage.setItem(LS.auto, on ? '1' : '0');   // 开关本身也记住，刷新后恢复
   const j = await post('/api/echo/config', body);
   echoOn = !!(j && j.ok && j.state && j.state.enabled);
@@ -2656,7 +2693,8 @@ async function echoTriggerOnce() {
 }
 
 $('echo-sec').onchange = () => {
-  rollUpdateRight();     // 时间线右侧窗口 = 复述窗 + 0.5s 余量（整段预测一屏可见）
+  // 卷帘长度：纯视图。两侧各 (L+0.5)s，REC框仍按服务端REC窗画、不受影响
+  rollUpdateRight();
   localStorage.setItem(LS.ecsec, $('echo-sec').value);   // 记住选择，刷新后恢复
   if (echoOn) echoSet(true);
 };
