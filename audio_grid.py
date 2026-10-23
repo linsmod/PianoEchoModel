@@ -348,11 +348,46 @@ def _pack_write(pack_path, rows):
     return len(entries)
 
 
+def _feats_from_events(wav, hop_ms):
+    """缺 features.npz 时就地派生 pack 需要的其余 6 个数组。
+
+    适用 features=False 的渲染流程（render_to_pack.py / gen_ardour8_music.py
+    只产 out.wav + events.jsonl，不产 features.npz）。口径与
+    serialize.serialize_recording 完全一致：
+      note/onset/velocity/pedal ← serialize.midi_to_frames(events.jsonl)
+      mel_in/cqt_in             ← audio_feats.audio_features(out.wav)
+    （serialize 在没有 out_with_env.wav 时也正是退化为用 out.wav 算的）。
+    缺 events.jsonl 时返回 None（调用方跳过该段）。
+    """
+    evp = os.path.join(os.path.dirname(wav), "events.jsonl")
+    if not os.path.exists(evp):
+        return None
+    from audio_feats import audio_features      # noqa: E402
+    from serialize import midi_to_frames        # noqa: E402
+    events = []
+    with open(evp, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                events.append(json.loads(line))
+    x, sr = load_wav_mono(wav)
+    hop_samples = max(1, int(round(sr * hop_ms / 1000.0)))
+    mel, cqt = audio_features(x, sr, hop_ms=hop_ms,
+                              n_mels=128, n_cqt=128)
+    T = mel.shape[0]
+    note, onset, velocity, pedal = midi_to_frames(events, T, hop_samples)
+    return {"note": note, "onset": onset, "velocity": velocity,
+            "pedal": pedal, "mel_in": mel.astype(np.float16),
+            "cqt_in": cqt.astype(np.float16)}
+
+
 def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
                       hop_ms, report_sec):
     """pack 直出模式：worker 只算网格返回数组，主进程按提交顺序（=段序，
     保证 split 可复现）写 PACKv01 单文件，不落中间 npz。
-    note/onset/velocity/pedal/mel_in/cqt_in 从现成 features.npz 顺序补入。
+    note/onset/velocity/pedal/mel_in/cqt_in 优先从现成 features.npz 补入；
+    features.npz 缺失时（features=False 渲染流程）由 _feats_from_events
+    从同目录 events.jsonl + out.wav 就地派生，口径与 serialize 一致。
 
     断点续传（对齐 packio.pack_dataset 的双流模式）：
       数据写 <pack>.part，每段写完就 flush；清单逐行 append 到
@@ -451,12 +486,18 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
                 if r1 is not None:
                     s, ss, cnt = add_stats(s, ss, cnt, r1, r2, n)
                 fp = feats.get(rel)
-                if fp is None:
-                    skip += 1
-                    print("  %s 没配到 features.npz，跳过" % rel, flush=True)
+                if fp is not None:
+                    feat = np.load(fp)
                 else:
-                    f = np.load(fp)
-                    T = min(len(db), len(f["note"]))
+                    # 没配到 features.npz（features=False 渲染流程只产
+                    # out.wav + events.jsonl）：就地派生，派生不了才跳过
+                    feat = _feats_from_events(wav, hop_ms)
+                if feat is None:
+                    skip += 1
+                    print("  %s 没配到 features.npz/events.jsonl，跳过" % rel,
+                          flush=True)
+                else:
+                    T = min(len(db), len(feat["note"]))
                     blobs = []
                     for key, _dt, _tail in packio.ARRAYS:
                         if key == "db":
@@ -464,7 +505,7 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
                         elif key == "dbfs":
                             a = dbfs[:T]
                         else:
-                            a = f[key][:T]
+                            a = feat[key][:T]
                         blobs.append(np.ascontiguousarray(a).tobytes())
                     off = out.tell() - len(packio.MAGIC)
                     for b in blobs:
@@ -522,6 +563,7 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
         meta["gain"] = gain_config.GAIN
     except Exception:                                     # noqa: BLE001
         pass
+    os.makedirs(cache_dir, exist_ok=True)
     with open(os.path.join(cache_dir, "norm.json"), "w",
               encoding="utf-8") as f:
         json.dump(meta, f)

@@ -3,12 +3,15 @@
 aug_mids.py -- 把切好的 seg_*.mid 派生成大量「节奏相同、内容变体」的曲子
 
 思路：每段曲子照抄原始 onset 网格（节奏不变），每个音独立采样一个变体：
-  * 音高：八度 -4..+4  x  五度 {-5,0,+5} 半音  ->  27 种（0 = 原调）
-  * 力度：相对乘 {0.6, 0.8, 1.0, 1.25}，clip 到 1..127 -> 4 种
-  * 抖动：整体平移 {-60,-30,0,+30,+60} ms -> 5 种
-组合数 = 540^N，不可能枚举，所以每段随机采样 --per-seg 首落盘。
+  * 音高：八度 -1..+1（保持声学相似性，大幅偏移会破坏谐波结构）
+  * 力度：从 bins [(40,60), (60,80), (80,100), (100,127)] 随机采样
+  * 抖动：整体平移 {-15,-7,0,+7,+15} ms（缩小范围，保持时间对齐）
+  * 踏板：随机添加/移除（影响余音和谐波衰减）
+组合数 = 3*4*5*2 = 120^N，每段随机采样 --per-seg 首落盘。
 音高/抖动按「同一时刻的音组」（和弦）共享采样，和弦保持原位不散架；
 力度按音独立。全部在内存拼装，只有成品 .mid 写盘。
+
+说明：缩小了变体范围以保持声学相似性，让声学模型学到稳定的MIDI→CQT映射。
 
 用法：
   python aug_mids.py --src dataset/seoul_src --out dataset/seoul_aug_src \
@@ -24,10 +27,11 @@ import random
 
 import pretty_midi
 
-PITCH_OCTS = range(-4, 5)                 # 9 档八度
-PITCH_FIFTHS = (-5, 0, 5)                 # 上下五度 + 原调
-VEL_MULTS = (0.6, 0.8, 1.0, 1.25)         # 4 档相对力度
-JITTER_MS = (-60, -30, 0, 30, 60)         # 5 档整体平移
+PITCH_OCTS = (-1, 0, 1)                   # 3 档八度（缩小范围，保持声学相似性）
+PITCH_FIFTHS = (0,)                       # 移除五度偏移（声学价值低）
+VEL_BINS = [(40, 60), (60, 80), (80, 100), (100, 127)]  # 力度分段
+JITTER_MS = (-15, -7, 0, 7, 15)           # 5 档整体平移（缩小范围）
+PEDAL_PROB = (0.0, 0.3, 0.7, 1.0)         # 踏板存在概率（新增）
 PMIN, PMAX = 21, 108                      # 钢琴音域 (A0..C8)
 
 
@@ -60,21 +64,27 @@ def valid_shifts(group):
 def make_variant(meta, groups, pedal, rng):
     """拼一首变体：音组采样共享的 (shift, jitter)，力度按音独立采样。"""
     pm = pretty_midi.PrettyMIDI()
+    has_pedal = rng.choice(PEDAL_PROB) > 0.5  # 随机决定是否加踏板
+    
     for program, is_drum, name in meta:
         ins = pretty_midi.Instrument(program=program, is_drum=is_drum, name=name)
         for g in groups:
             shift = rng.choice(valid_shifts(g))
             jit = rng.choice(JITTER_MS) / 1000.0
             for n in g:
-                v = int(round(n.velocity * rng.choice(VEL_MULTS)))
+                # 力度采样：从bins中随机选一个范围，然后在范围内随机
+                vel_bin = rng.choice(VEL_BINS)
+                v = rng.randint(vel_bin[0], vel_bin[1])
                 start = max(0.0, n.start + jit)
                 end = max(start + 0.05, n.end + jit)
                 ins.notes.append(pretty_midi.Note(
                     velocity=max(1, min(127, v)),
                     pitch=n.pitch + shift, start=start, end=end))
-        for t, val in pedal:
-            ins.control_changes.append(pretty_midi.ControlChange(
-                number=64, value=val, time=t))
+        # 踏板变体
+        if has_pedal:
+            for t, val in pedal:
+                ins.control_changes.append(pretty_midi.ControlChange(
+                    number=64, value=val, time=t))
         pm.instruments.append(ins)
     return pm
 

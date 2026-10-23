@@ -1,0 +1,7298 @@
+{
+  "total_files": 1320,
+  "unique_patterns": 110,
+  "patterns": [
+    {
+      "pattern": "bIIIM-ii-bIIM-I",
+      "count": 12
+    },
+    {
+      "pattern": "I-bIIIM-bVIIM-IV",
+      "count": 12
+    },
+    {
+      "pattern": "I-bIIIM-bVIM-bVIIM",
+      "count": 12
+    },
+    {
+      "pattern": "I-bIIM-bIIIM-bIIM",
+      "count": 12
+    },
+    {
+      "pattern": "I-bIIM-I-iii",
+      "count": 12
+    },
+    {
+      "pattern": "I-bVIIM-bVIM-bIIM",
+      "count": 12
+    },
+    {
+      "pattern": "I-bVIIM-IV-I",
+      "count": 12
+    },
+    {
+      "pattern": "I-bVIM-I-bIIM",
+      "count": 12
+    },
+    {
+      "pattern": "I-I-IV-iii",
+      "count": 12
+    },
+    {
+      "pattern": "I-iii-IV-vi",
+      "count": 12
+    },
+    {
+      "pattern": "I-iii-vi-Isus4",
+      "count": 12
+    },
+    {
+      "pattern": "I-iii-vi-IV",
+      "count": 12
+    },
+    {
+      "pattern": "I-IIM-iii-V6",
+      "count": 12
+    },
+    {
+      "pattern": "I-IV-bIIIM-bVIM",
+      "count": 12
+    },
+    {
+      "pattern": "I-IV-bVIIM-IV",
+      "count": 12
+    },
+    {
+      "pattern": "I-IV-ii-V",
+      "count": 12
+    },
+    {
+      "pattern": "I-IV-Isus2-IV",
+      "count": 12
+    },
+    {
+      "pattern": "I-IV-V-bVIIM",
+      "count": 12
+    },
+    {
+      "pattern": "I-IV-V-IV",
+      "count": 12
+    },
+    {
+      "pattern": "I-IV-V-V",
+      "count": 12
+    },
+    {
+      "pattern": "I-IV-vi-V",
+      "count": 12
+    },
+    {
+      "pattern": "I-V-bVIIM-IV",
+      "count": 12
+    },
+    {
+      "pattern": "I-V-I-IV",
+      "count": 12
+    },
+    {
+      "pattern": "I-V-IV-vi",
+      "count": 12
+    },
+    {
+      "pattern": "I-V-vi-ii",
+      "count": 12
+    },
+    {
+      "pattern": "I-V-vi-iii-IV-I-IV-V",
+      "count": 12
+    },
+    {
+      "pattern": "I-V-vi-iii-IV",
+      "count": 12
+    },
+    {
+      "pattern": "I-V-vi-IV",
+      "count": 12
+    },
+    {
+      "pattern": "I-V-vi-V",
+      "count": 12
+    },
+    {
+      "pattern": "I-vi-I-IV",
+      "count": 12
+    },
+    {
+      "pattern": "I-vi-ii-IV",
+      "count": 12
+    },
+    {
+      "pattern": "I-vi-ii-V",
+      "count": 12
+    },
+    {
+      "pattern": "I-vi-IV-iii",
+      "count": 12
+    },
+    {
+      "pattern": "I-vi-IV-V",
+      "count": 12
+    },
+    {
+      "pattern": "I7-V7-vi9-IV7",
+      "count": 12
+    },
+    {
+      "pattern": "ii-bIIM-I-bVIIM",
+      "count": 12
+    },
+    {
+      "pattern": "ii-bVIIM7-I",
+      "count": 12
+    },
+    {
+      "pattern": "ii-IV-V-V",
+      "count": 12
+    },
+    {
+      "pattern": "ii-IV-vi-V",
+      "count": 12
+    },
+    {
+      "pattern": "ii-V-I-I",
+      "count": 12
+    },
+    {
+      "pattern": "ii-V-I-IV",
+      "count": 12
+    },
+    {
+      "pattern": "ii7-V9-I7-I7",
+      "count": 12
+    },
+    {
+      "pattern": "iii-vi-IV-I",
+      "count": 12
+    },
+    {
+      "pattern": "iim7-V7-iiim7-vi7-iim7-V7",
+      "count": 12
+    },
+    {
+      "pattern": "IV-I-ii-vi",
+      "count": 12
+    },
+    {
+      "pattern": "IV-I-iii-IV",
+      "count": 12
+    },
+    {
+      "pattern": "IV-I-V-vi",
+      "count": 12
+    },
+    {
+      "pattern": "IV-IV-I-V",
+      "count": 12
+    },
+    {
+      "pattern": "IV-vi-iii-I",
+      "count": 12
+    },
+    {
+      "pattern": "V-I-vi-V",
+      "count": 12
+    },
+    {
+      "pattern": "V-IV-vi-I",
+      "count": 12
+    },
+    {
+      "pattern": "V-vi-IV-I",
+      "count": 12
+    },
+    {
+      "pattern": "vi-bVIM-bVIIM-I",
+      "count": 12
+    },
+    {
+      "pattern": "vi-IV-I-V",
+      "count": 12
+    },
+    {
+      "pattern": "vi-V-IV-V-ii-V-I-I",
+      "count": 12
+    },
+    {
+      "pattern": "vi-V-IV-V",
+      "count": 12
+    },
+    {
+      "pattern": "vi-vii-V-vi-#IVdim-V",
+      "count": 12
+    },
+    {
+      "pattern": "i-bVIIM-bVIM-bVIIM",
+      "count": 12
+    },
+    {
+      "pattern": "i-bVIIM-VI-bii",
+      "count": 12
+    },
+    {
+      "pattern": "i-ii-v-i",
+      "count": 12
+    },
+    {
+      "pattern": "i-III-iv-VI",
+      "count": 12
+    },
+    {
+      "pattern": "i-III-VII-VI",
+      "count": 12
+    },
+    {
+      "pattern": "i-iv-III-VI",
+      "count": 12
+    },
+    {
+      "pattern": "i-iv-v-iv",
+      "count": 12
+    },
+    {
+      "pattern": "i-iv-v-v",
+      "count": 12
+    },
+    {
+      "pattern": "i-iv-VI-v",
+      "count": 12
+    },
+    {
+      "pattern": "i-iv-VII-i",
+      "count": 12
+    },
+    {
+      "pattern": "i-iv-VII-v-i-i-ii-V",
+      "count": 12
+    },
+    {
+      "pattern": "i-v-iv-VII",
+      "count": 12
+    },
+    {
+      "pattern": "i-VI-bi-v",
+      "count": 12
+    },
+    {
+      "pattern": "i-VI-III-bii",
+      "count": 12
+    },
+    {
+      "pattern": "i-VI-III-VII-i-VI69-III7-VII",
+      "count": 12
+    },
+    {
+      "pattern": "i-VI-III-VII",
+      "count": 12
+    },
+    {
+      "pattern": "i-VI-iv-ii",
+      "count": 12
+    },
+    {
+      "pattern": "i-VI-iv-III",
+      "count": 12
+    },
+    {
+      "pattern": "i-VI-iv-v",
+      "count": 12
+    },
+    {
+      "pattern": "i-VI-VII-v",
+      "count": 12
+    },
+    {
+      "pattern": "i-VI-VII-VII",
+      "count": 12
+    },
+    {
+      "pattern": "i-VII-i-v-III-VII-i-v-i",
+      "count": 12
+    },
+    {
+      "pattern": "i-VII-i-v",
+      "count": 12
+    },
+    {
+      "pattern": "i-VII-v-VI",
+      "count": 12
+    },
+    {
+      "pattern": "i-VII-VI-III-iv-VI-VII-i",
+      "count": 12
+    },
+    {
+      "pattern": "i-VII-VI-III",
+      "count": 12
+    },
+    {
+      "pattern": "i-VII-VI-VII",
+      "count": 12
+    },
+    {
+      "pattern": "i-VII-VI-VM",
+      "count": 12
+    },
+    {
+      "pattern": "i-viim-VI-VM",
+      "count": 12
+    },
+    {
+      "pattern": "i7-VI-III7-VII6-i-i7-III7-iv7",
+      "count": 12
+    },
+    {
+      "pattern": "ii-v-i-i",
+      "count": 12
+    },
+    {
+      "pattern": "ii-v-i-iv",
+      "count": 12
+    },
+    {
+      "pattern": "ii-VI-i-iv",
+      "count": 12
+    },
+    {
+      "pattern": "ii7-v9-i7",
+      "count": 12
+    },
+    {
+      "pattern": "iv-i-v-VI",
+      "count": 12
+    },
+    {
+      "pattern": "iv-III-VII-i",
+      "count": 12
+    },
+    {
+      "pattern": "iv-III-vsus4-VI-iv-i-III-VI",
+      "count": 12
+    },
+    {
+      "pattern": "iv-v-VI-VII",
+      "count": 12
+    },
+    {
+      "pattern": "iv-VI-VII-i",
+      "count": 12
+    },
+    {
+      "pattern": "v-i-iv-VII",
+      "count": 12
+    },
+    {
+      "pattern": "v-iv-i-i",
+      "count": 12
+    },
+    {
+      "pattern": "v-VI-III-i",
+      "count": 12
+    },
+    {
+      "pattern": "v-VI-v-i",
+      "count": 12
+    },
+    {
+      "pattern": "VI-bVI-i-VII",
+      "count": 12
+    },
+    {
+      "pattern": "VI-i-v-III",
+      "count": 12
+    },
+    {
+      "pattern": "VI-i-v-v",
+      "count": 12
+    },
+    {
+      "pattern": "VI-iv-i-v",
+      "count": 12
+    },
+    {
+      "pattern": "VI-VI-i-VII",
+      "count": 12
+    },
+    {
+      "pattern": "VI-VII-i-III",
+      "count": 12
+    },
+    {
+      "pattern": "VI-VII-v-III",
+      "count": 12
+    },
+    {
+      "pattern": "VI-VIm-i-VII",
+      "count": 12
+    },
+    {
+      "pattern": "VII-iv-v-i",
+      "count": 12
+    },
+    {
+      "pattern": "VII-iv-VII-i",
+      "count": 12
+    }
+  ],
+  "pattern_classes": [
+    {
+      "class": "other",
+      "count": 1104
+    },
+    {
+      "class": "half_cadence",
+      "count": 48
+    },
+    {
+      "class": "perfect_cadence",
+      "count": 48
+    },
+    {
+      "class": "plagal_cadence",
+      "count": 36
+    },
+    {
+      "class": "deceptive_cadence",
+      "count": 36
+    },
+    {
+      "class": "canon",
+      "count": 24
+    },
+    {
+      "class": "I_vi_IV_V",
+      "count": 24
+    }
+  ],
+  "pattern_details": {
+    "bIIIM-ii-bIIM-I": [
+      {
+        "file": "A - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - bIIIM ii bIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-bIIIM-bVIIM-IV": [
+      {
+        "file": "A - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I bIIIM bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-bIIIM-bVIM-bVIIM": [
+      {
+        "file": "A - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I bIIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-bIIM-bIIIM-bIIM": [
+      {
+        "file": "A - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I bIIM bIIIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-bIIM-I-iii": [
+      {
+        "file": "A - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I bIIM I iii.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-bVIIM-bVIM-bIIM": [
+      {
+        "file": "A - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I bVIIM bVIM bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-bVIIM-IV-I": [
+      {
+        "file": "A - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I bVIIM IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      }
+    ],
+    "I-bVIM-I-bIIM": [
+      {
+        "file": "A - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I bVIM I bIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-I-IV-iii": [
+      {
+        "file": "A - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I I IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-iii-IV-vi": [
+      {
+        "file": "A - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I iii IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-iii-vi-Isus4": [
+      {
+        "file": "A - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I iii vi Isus4.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-iii-vi-IV": [
+      {
+        "file": "A - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I iii vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-IIM-iii-V6": [
+      {
+        "file": "A - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I IIM iii V6.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-IV-bIIIM-bVIM": [
+      {
+        "file": "A - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I IV bIIIM bVIM.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-IV-bVIIM-IV": [
+      {
+        "file": "A - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I IV bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-IV-ii-V": [
+      {
+        "file": "A - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I IV ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-IV-Isus2-IV": [
+      {
+        "file": "A - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I IV Isus2 IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-IV-V-bVIIM": [
+      {
+        "file": "A - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I IV V bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-IV-V-IV": [
+      {
+        "file": "A - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I IV V IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-IV-V-V": [
+      {
+        "file": "A - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-IV-vi-V": [
+      {
+        "file": "A - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-V-bVIIM-IV": [
+      {
+        "file": "A - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I V bVIIM IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-V-I-IV": [
+      {
+        "file": "A - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-V-IV-vi": [
+      {
+        "file": "A - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I V IV vi.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-V-vi-ii": [
+      {
+        "file": "A - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I V vi ii.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-V-vi-iii-IV-I-IV-V": [
+      {
+        "file": "A - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I V vi iii IV I IV V.mid",
+        "class": "canon",
+        "mode": "Major"
+      }
+    ],
+    "I-V-vi-iii-IV": [
+      {
+        "file": "A - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I V vi iii IV.mid",
+        "class": "canon",
+        "mode": "Major"
+      }
+    ],
+    "I-V-vi-IV": [
+      {
+        "file": "A - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I V vi IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-V-vi-V": [
+      {
+        "file": "A - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I V vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-vi-I-IV": [
+      {
+        "file": "A - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I vi I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-vi-ii-IV": [
+      {
+        "file": "A - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I vi ii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-vi-ii-V": [
+      {
+        "file": "A - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I vi ii V.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-vi-IV-iii": [
+      {
+        "file": "A - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I vi IV iii.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "I-vi-IV-V": [
+      {
+        "file": "A - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I vi IV V.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Major"
+      }
+    ],
+    "I7-V7-vi9-IV7": [
+      {
+        "file": "A - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - I7 V7 vi9 IV7.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "ii-bIIM-I-bVIIM": [
+      {
+        "file": "A - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - ii bIIM I bVIIM.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "ii-bVIIM7-I": [
+      {
+        "file": "A - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - ii bVIIM7 I.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "ii-IV-V-V": [
+      {
+        "file": "A - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - ii IV V V.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "ii-IV-vi-V": [
+      {
+        "file": "A - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - ii IV vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "ii-V-I-I": [
+      {
+        "file": "A - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "ii-V-I-IV": [
+      {
+        "file": "A - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - ii V I IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "ii7-V9-I7-I7": [
+      {
+        "file": "A - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - ii7 V9 I7 I7.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "iii-vi-IV-I": [
+      {
+        "file": "A - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "B - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "C - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "D - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "E - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "F - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "G - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - iii vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      }
+    ],
+    "iim7-V7-iiim7-vi7-iim7-V7": [
+      {
+        "file": "A - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - iim7 V7 iiim7 vi7 iim7 V7.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "IV-I-ii-vi": [
+      {
+        "file": "A - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - IV I ii vi.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "IV-I-iii-IV": [
+      {
+        "file": "A - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - IV I iii IV.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "IV-I-V-vi": [
+      {
+        "file": "A - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "B - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "C - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "D - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "E - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "F - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "G - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - IV I V vi.mid",
+        "class": "deceptive_cadence",
+        "mode": "Major"
+      }
+    ],
+    "IV-IV-I-V": [
+      {
+        "file": "A - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "B - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "C - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "D - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "E - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "F - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "G - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - IV IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      }
+    ],
+    "IV-vi-iii-I": [
+      {
+        "file": "A - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - IV vi iii I.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "V-I-vi-V": [
+      {
+        "file": "A - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - V I vi V.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "V-IV-vi-I": [
+      {
+        "file": "A - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - V IV vi I.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "V-vi-IV-I": [
+      {
+        "file": "A - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "B - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "C - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "D - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "E - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "F - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "G - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - V vi IV I.mid",
+        "class": "plagal_cadence",
+        "mode": "Major"
+      }
+    ],
+    "vi-bVIM-bVIIM-I": [
+      {
+        "file": "A - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - vi bVIM bVIIM I.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "vi-IV-I-V": [
+      {
+        "file": "A - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "B - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "C - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "D - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "E - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "F - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "G - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - vi IV I V.mid",
+        "class": "half_cadence",
+        "mode": "Major"
+      }
+    ],
+    "vi-V-IV-V-ii-V-I-I": [
+      {
+        "file": "A - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - vi V IV V ii V I I.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "vi-V-IV-V": [
+      {
+        "file": "A - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - vi V IV V.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "vi-vii-V-vi-#IVdim-V": [
+      {
+        "file": "A - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Ab - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "B - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Bb - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "C - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "D - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Db - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "E - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Eb - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "F - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "G - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      },
+      {
+        "file": "Gb - vi vii V vi #IVdim V.mid",
+        "class": "other",
+        "mode": "Major"
+      }
+    ],
+    "i-bVIIM-bVIM-bVIIM": [
+      {
+        "file": "A - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i bVIIM bVIM bVIIM.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-bVIIM-VI-bii": [
+      {
+        "file": "A - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i bVIIM VI bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-ii-v-i": [
+      {
+        "file": "A - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i ii v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      }
+    ],
+    "i-III-iv-VI": [
+      {
+        "file": "A - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i III iv VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-III-VII-VI": [
+      {
+        "file": "A - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i III VII VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-iv-III-VI": [
+      {
+        "file": "A - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i iv III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-iv-v-iv": [
+      {
+        "file": "A - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i iv v iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-iv-v-v": [
+      {
+        "file": "A - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i iv v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-iv-VI-v": [
+      {
+        "file": "A - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i iv VI v.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-iv-VII-i": [
+      {
+        "file": "A - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-iv-VII-v-i-i-ii-V": [
+      {
+        "file": "A - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i iv VII v i i ii V.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-v-iv-VII": [
+      {
+        "file": "A - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i v iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VI-bi-v": [
+      {
+        "file": "A - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VI bi v.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VI-III-bii": [
+      {
+        "file": "A - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VI III bii.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VI-III-VII-i-VI69-III7-VII": [
+      {
+        "file": "A - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VI III VII i VI69 III7 VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VI-III-VII": [
+      {
+        "file": "A - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VI III VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VI-iv-ii": [
+      {
+        "file": "A - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VI iv ii.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VI-iv-III": [
+      {
+        "file": "A - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VI iv III.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VI-iv-v": [
+      {
+        "file": "A - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VI iv v.mid",
+        "class": "I_vi_IV_V",
+        "mode": "Minor"
+      }
+    ],
+    "i-VI-VII-v": [
+      {
+        "file": "A - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VI VII v.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VI-VII-VII": [
+      {
+        "file": "A - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VI VII VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VII-i-v-III-VII-i-v-i": [
+      {
+        "file": "A - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VII i v III VII i v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      }
+    ],
+    "i-VII-i-v": [
+      {
+        "file": "A - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VII i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      }
+    ],
+    "i-VII-v-VI": [
+      {
+        "file": "A - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VII v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      }
+    ],
+    "i-VII-VI-III-iv-VI-VII-i": [
+      {
+        "file": "A - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VII VI III iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VII-VI-III": [
+      {
+        "file": "A - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VII VI III.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VII-VI-VII": [
+      {
+        "file": "A - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VII VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-VII-VI-VM": [
+      {
+        "file": "A - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i VII VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i-viim-VI-VM": [
+      {
+        "file": "A - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i viim VI VM.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "i7-VI-III7-VII6-i-i7-III7-iv7": [
+      {
+        "file": "A - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - i7 VI III7 VII6 i i7 III7 iv7.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "ii-v-i-i": [
+      {
+        "file": "A - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - ii v i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "ii-v-i-iv": [
+      {
+        "file": "A - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - ii v i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "ii-VI-i-iv": [
+      {
+        "file": "A - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - ii VI i iv.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "ii7-v9-i7": [
+      {
+        "file": "A - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - ii7 v9 i7.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "iv-i-v-VI": [
+      {
+        "file": "A - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - iv i v VI.mid",
+        "class": "deceptive_cadence",
+        "mode": "Minor"
+      }
+    ],
+    "iv-III-VII-i": [
+      {
+        "file": "A - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - iv III VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "iv-III-vsus4-VI-iv-i-III-VI": [
+      {
+        "file": "A - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - iv III vsus4 VI iv i III VI.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "iv-v-VI-VII": [
+      {
+        "file": "A - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - iv v VI VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "iv-VI-VII-i": [
+      {
+        "file": "A - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - iv VI VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "v-i-iv-VII": [
+      {
+        "file": "A - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - v i iv VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "v-iv-i-i": [
+      {
+        "file": "A - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - v iv i i.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "v-VI-III-i": [
+      {
+        "file": "A - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - v VI III i.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "v-VI-v-i": [
+      {
+        "file": "A - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - v VI v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      }
+    ],
+    "VI-bVI-i-VII": [
+      {
+        "file": "A - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - VI bVI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "VI-i-v-III": [
+      {
+        "file": "A - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - VI i v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "VI-i-v-v": [
+      {
+        "file": "A - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - VI i v v.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "VI-iv-i-v": [
+      {
+        "file": "A - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - VI iv i v.mid",
+        "class": "half_cadence",
+        "mode": "Minor"
+      }
+    ],
+    "VI-VI-i-VII": [
+      {
+        "file": "A - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - VI VI i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "VI-VII-i-III": [
+      {
+        "file": "A - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - VI VII i III.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "VI-VII-v-III": [
+      {
+        "file": "A - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - VI VII v III.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "VI-VIm-i-VII": [
+      {
+        "file": "A - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - VI VIm i VII.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ],
+    "VII-iv-v-i": [
+      {
+        "file": "A - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - VII iv v i.mid",
+        "class": "perfect_cadence",
+        "mode": "Minor"
+      }
+    ],
+    "VII-iv-VII-i": [
+      {
+        "file": "A - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "B - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Bb - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "C# - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "D - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "E - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "Eb - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "F# - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      },
+      {
+        "file": "G# - VII iv VII i.mid",
+        "class": "other",
+        "mode": "Minor"
+      }
+    ]
+  }
+}
