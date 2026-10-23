@@ -18,6 +18,7 @@
 | 数据集（MIDI→音频→特征） | `dataset/ardour8/{chords,progressions}/<照搬源目录层级>/<曲名>/` | `out.wav` `events.jsonl` `meta.json` `features.npz` |
 | 数据集（单音） | `dataset/single/<段名>/` | `out.wav` `events.jsonl` `meta.json` `features.npz`；段名与内容无关（train/val 按段名排序切分，名字按音高排会让 val 全是最高音） |
 | 旧合成数据（保留作对照） | `dataset/chords/` | 同上 |
+| 组合生成音乐（主模型数据） | `dataset/music_composed/progressions/*.mid` → `dataset/music_composed/<composed_XXXX>/` | `out.wav` `events.jsonl` `meta.json`（**不产 features.npz**，pack 时由 events.jsonl 就地派生）；`cache/norm.json` |
 | 音频网格缓存 | `cache/grid_<数据集名>/` | 只存 `norm.json`；网格本身进 pack（`F:\packs\<数据集名>.pack`，PACKv01），**不再落每段 npz/npy** |
 | 实时采集 | `recordings/` | `recorder.py` 的产物 |
 | 渲染标定（项目级） | `gain_config.json` | 全局固定增益的标定记录（ref_peak/target_peak/gain/标定内容/VST/时间）；接口在 `gain_config.py` |
@@ -45,6 +46,11 @@
    不要用它们写正式产物。
 5. 评估结果（`baseline_test.json`、`echo_gap.json`、`grid_meta.json`）放在**对应
    ckpt/缓存的目录里**，不要另起目录。
+6. **pack 写入只走 `packio.PackWriter`**（`audio_grid --build-cache --pack` 与
+   `packio.pack_dataset` 都只是它的调用方）：续传对账（`.part` + `.idx.jsonl`）、
+   每段双 flush、trailer、结构自检只有这一份实现。不许再手写第二套——历史上
+   三套并存、flush 纪律不一致（只 flush 清单不 flush 数据），掉电后会把未落盘的
+   段误判为已完成，坏数据静默进 pack。
 
 ---
 
@@ -94,6 +100,12 @@ H:\Python\Python310\python.exe gain_config.py --calibrate
 # 音频网格缓存（已全面转向 pack 格式，--pack 必填）
 H:\Python\Python310\python.exe audio_grid.py --build-cache --cache cache/grid_<set> --root dataset/<set> --pack F:\packs\<set>.pack --hop_ms 5 --workers 12
 
+# 组合生成音乐（主模型数据，Ardour8 碎片 + 音乐理论组合）：分析 -> 组合 -> 渲染直出 pack
+H:\Python\Python310\python.exe chord_pattern_analyzer.py
+H:\Python\Python310\python.exe rhythm_pattern_analyzer.py
+H:\Python\Python310\python.exe fragment_combiner.py --num-pieces 50 --num-fragments 4
+H:\Python\Python310\python.exe render_to_pack.py --src dataset/music_composed/progressions --out dataset/music_composed --pack-path F:\packs\music_composed.pack --workers 32 --workers-pack 12
+
 # 单音数据集（模型学单音复述用）：造数 -> pack -> 训练
 H:\Python\Python310\python.exe gen_single_note_dataset.py --out dataset/single --workers 48 --build
 H:\Python\Python310\python.exe audio_grid.py --build-cache --root dataset/single --cache cache/grid_single --pack F:\packs\single.pack --hop_ms 6
@@ -132,11 +144,11 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `make_dataset.py` | 一键：渲染两套 → 重建 manifest/stats → 汇总（断点续跑、fail-fast） |
 | `build_dataset.py` | 递归扫录制目录 → `features.npz` + `manifest.json` + `dataset_stats.json` |
 | `serialize.py` | 单录制序列化（note/onset/velocity/pedal + mel/cqt） |
-| `slim_dataset.py` | `features.npz` 原地瘦身（去掉重复的 `*_out`） |
 | `make_subset.py` | 从大数据集抽 N 段做小根（快速判定实验） |
 | `audio_feats.py` | 纯 numpy 音频前端：`log_mel` / `log_cqt` |
 | `audio_grid.py` | 离线 CQT 网格（3 bin/半音）、`keyenv()` 逐键包络、`--build-cache` |
 | `cqt_spectrum.py` | CQT 频谱核心（常量 Q 核 + 分组矩阵 + 抽取），被 `audio_grid` 复用 |
+| `packio.py` | PACKv01 单文件读写：`PackWriter`（**唯一写入口**：续传对账/每段双 flush/结构自检）+ `PackReader`（mmap 视图）；`pack_dataset()` 是旧 cache 目录模式（npz+features.npz）的适配层 |
 | `dataset_torch.py` | torch Dataset（整段/滑窗、变长 collate、pad_mask） |
 | `model.py` | `PianoSoundLLM`：4 头 + 可选音频分支与 aux 头 |
 | `stageA_loss.py` | 掩码 + 4 头损失（`pos_weight`） |
@@ -180,6 +192,8 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `test_note_visual.py` | 旧的可视化自测 | 页面已重写，选择器/类名大概率对不上 |
 | `_conv_npy.py` | npz转npy转换工具 | 已删除（2026-10-23）：全面转向 pack 格式 |
 | `slim_dataset.py` | npz瘦身工具 | 已删除（2026-10-23）：全面转向 pack 格式 |
+| `_pack_dataset.py` | 旧 cache 目录模式（npz/npy + features.npz）打 pack 的 CLI | 现行链路走 `audio_grid --build-cache --pack` 从 wav 直出；仅保留给旧 cache 手工打包（内部即 `packio.PackWriter`） |
+| `_fix_pack_trailer.py` | 一次性把旧布局 trailer 的 pack 重写成新布局 | 已完成；现存 pack 均为新布局（[JSON][4B len]），除非再发现旧文件否则不用 |
 
 ### 4.3 使用规则
 
