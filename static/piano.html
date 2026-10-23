@@ -119,12 +119,13 @@
   /* 完整输出预览：模型整批预测加显示偏移渲染在右侧窗（与真实播放时刻解耦） */
   .roll-legend .sw.pred-full { background: rgba(197,146,255,.75); }
   /* 虚线框选：模型这次吃进去（复述推理输入）的音频区间（深色底 + 虚线描边）。
-     REC/待REC两种状态已合并为这一项——框的长度受 seconds（REC窗）限制，
-     吹满即封顶；淡虚线=还在弹（活动态），实一点的虚线=已冻结（真提交的段） */
+     右缘到最后一个音为止——之后的安静段是停手判定框（见图例 .stop），两个框
+     各是各、紧挨着不重叠；长度受 seconds（REC窗）限制，吹满即封顶；
+     淡虚线=还在弹（活动态），实一点的虚线=已冻结（真提交的段） */
   .roll-legend .sw.eat { width: 12px; height: 9px; background: rgba(255,170,60,.17);
                          border: 1px dashed rgba(255,170,60,.75);
                          border-radius: 2px; }
-  /* REC区尾段的虚线判定窗：停手判定区（不填色，只虚线） */
+  /* 停手判定区：REC区之外、右边紧挨着的安静段（不填色，只虚线） */
   .roll-legend .sw.stop { width: 12px; height: 9px;
                          border: 1px dashed rgba(255,170,60,.7); border-radius: 2px; }
   .roll-now { left: 50%; transform: translateX(-50%); color: #cfd6e4; }
@@ -360,7 +361,7 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
         <option value="8">8 秒</option>
       </select>
     </label>
-    <label class="chk" title="停手多久算一句：监听区到时空闲这么久就冻结标记；复述开着时同时也是自动复述的触发判定（同一个参数）">停手判定
+    <label class="chk" title="停手多久算一句：最后一个音（含松手）后空闲这么久就冻结标记；复述开着时同时也是自动复述的触发判定（同一个参数）">停手判定
       <select id="echo-gap" style="min-width:70px">
         <option value="0.3">0.3 秒</option>
         <option value="0.5">0.5 秒</option>
@@ -376,14 +377,14 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
     <span id="echo-status" title="自动复述状态与最近一次结果"></span>
   </div>
   <div class="roll-wrap" id="roll-wrap"
-       title="MIDI 时间线：渲染位置居中，所有音的位置都由服务端时钟定（远程桌面口径）；实心条 = 模型输出（一次复述结果 = 一批，每批一份状态、每批一色；琴键上正在响的模型音也用同一批的颜色；时刻是这一批实际发声的时刻，随走带自然左移，区域框=REC框同款，圈出整批起止）；橙色虚线框 = 监听区（从你的第一个音起，随音符向后滑——按着的音没抬起时右缘一直贴住现在，停手且音全抬起才固定；超过REC窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个；整带深色底 = 正在听，尾段虚线框 = 停手判定区，按着的音都松开、且最后一个音（含松手）后停满 auto_gap 才提交复述）；句子播完自动停止；发生复述的句子才存档到 recordings/roll_*.mid，模型每一批另存 recordings/echo_*.mid（1 个结果 1 个文件）。悬停某个音可看归属信息。">
+       title="MIDI 时间线：渲染位置居中，所有音的位置都由服务端时钟定（远程桌面口径）；实心条 = 模型输出（一次复述结果 = 一批，每批一份状态、每批一色；琴键上正在响的模型音也用同一批的颜色；时刻是这一批实际发声的时刻，随走带自然左移，区域框=REC框同款，圈出整批起止）；橙色虚线框 = 模型REC区（从你的第一个音起，随音符向后滑——按着的音没抬起时右缘一直贴住现在，最后一个音抬起后右缘停在那；超过REC窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个）；REC区右边紧挨着一个不填色的虚线框 = 停手判定区（两个框各是各、不重叠）：按着的音都松开后才出现，最后一个音（含松手）后停满 auto_gap 才提交复述；REC框+判定框 = 真正提交的整段；句子播完自动停止；发生复述的句子才存档到 recordings/roll_*.mid，模型每一批另存 recordings/echo_*.mid（1 个结果 1 个文件）。悬停某个音可看归属信息。">
     <canvas id="roll"></canvas>
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>WebUI</span>
       <span class="rl"><i class="sw midi"></i>MIDI 设备</span>
       <span class="rl"><i class="sw pred-full"></i>模型输出（每批一色）</span>
-      <span class="rl" title="模型REC区：你的音频里真正送进模型复述的那段，长度受 seconds（REC窗）限制，吹满即封顶；淡虚线 = 还在弹，实一点的虚线 = 已冻结（真提交）"><i class="sw eat"></i>模型REC</span>
-      <span class="rl"><i class="sw stop"></i>停手判定</span>
+      <span class="rl" title="模型REC区：你会送进模型复述的那段音频（右缘到最后一个音为止），长度受 seconds（REC窗）限制，吹满即封顶；淡虚线 = 还在弹，实一点的虚线 = 已冻结（真提交）"><i class="sw eat"></i>模型REC</span>
+      <span class="rl" title="停手判定区：REC区右边紧挨着的安静段（不填色、只虚线）——最后一个音（含松手）后停满 auto_gap 才提交复述；REC框 + 判定框 = 真正提交的整段"><i class="sw stop"></i>停手判定</span>
     </div>
     <div class="roll-now">▼ 渲染位置</div>
     <div class="roll-state" id="roll-state">弹一个音开始</div>
@@ -715,12 +716,15 @@ const rollRects = [];                    // 本句所有音 {note,t0,t1,vel,src,
 // → 没有新起音超过 auto_gap（与复述触发的同一判定，不变）即 mark 冻结 →
 // 下一个起音撤销上一个、开新窗。卷轴上同时只有一个：滑动的或上个冻结的。
 // 仅是标记：画不画由音符事件决定；是否真提交由 LLM 复述开没开决定。
+// 画出来是**两个紧挨的框**（见 drawRoll）：模型REC区 = [左缘, t1]（送进模型
+// 的那段，右缘到最后一个音为止）+ 停手判定区 = [t1, 提交点/now]（REC区之外
+// 右边紧挨的安静段）。两者拼接 = 真提交段 [提交点-seconds, 提交点]。
 // t0/t1 = 段内首/末用户音时刻（墙钟 ms）；notes = 段内音 "note|src" -> {t0,t1}
 // （t1=null 表示还没抬起）；nOpen = 窗内还没抬起（没收到 off）的音数——
-// 按着的音没抬起时右缘继续贴当前时刻，区域提示一直在（见 drawRoll）。
+// 按着的音没抬起时REC右缘继续贴当前时刻，区域提示一直在（见 drawRoll）。
 const rollListen = { t0: 0, t1: 0, lastOn: 0, live: false, nOpen: 0, notes: new Map(),
-                     submitT: 0,   // 提交点（冻结瞬间 ≈ 服务端触发点）：放走时框固定在这里
-                     freezeL: 0 };// 放走时的左缘 = 钉住那一刻的左缘（冻结后定格，不展开）
+                     submitT: 0,   // 提交点（冻结瞬间 ≈ 服务端触发点）：停手判定框右缘
+                     freezeL: 0 };// 冻结时REC框左缘 = 提交点-REC窗（= 真提交段左缘）
 const rollOpen = new Map();              // "note|src" -> 在响的那条
 let rollActive = false;                  // 传输是否在走
 let rollNow = 0;                         // 渲染位置（墙钟 ms；停止时冻结）
@@ -1000,13 +1004,14 @@ function rollLogEvent(e) {
 // ---- 监听区（滑动窗）：起音激活 → 随用户音符一直往后走 → 停手 auto_gap 冻结
 // → 下一个起音撤销上一个、开新窗。卷轴上同时只有一个：滑动的或上个冻结的。
 //
-// 宽度分两段（rollListenMs = 服务端 seconds = 模型输入窗 = max_seconds）：
-//  * **活动态**（还在弹、没停手、没提交）：框从**段首**起，随音符持续撑大，
-//    撑到模型输入窗那么宽就**保持**（左缘钉在段首，右缘封在 段首+窗宽）。
+// 提交段总宽受 rollListenMs（= 服务端 seconds = 模型输入窗 = max_seconds）
+// 限制，画成两个紧挨的框：
+//  * **活动态**（还在弹、没停手、没提交）：REC框从**段首**起，随音符持续
+//    撑大，撑到模型输入窗那么宽就**保持**（左缘钉在 now-窗宽，右缘贴 now）。
 //    中途被截头就是"超过最大就重置"——所以这里**不**截头。
-//  * **冻结态**（停手判定成立 = 即将提交）：这时才知道服务端真正听的是
-//    最后 seconds 秒（echo_audio(sec) 从触发点往回取），此时才截头保尾，
-//    框收成 [t1-seconds, t1]。
+//  * **冻结态**（停手判定成立 = 已提交）：提交段 = [提交点-seconds, 提交点]
+//    （echo_audio(sec) 从触发点往回取），拆成REC框 [左缘, t1] + 停手判定框
+//    [t1, 提交点] 两个紧挨的框画（见 drawRoll）。
 function rollListenOn(note, src, t) {
   const L = rollListen;
   if (!L.live) {                 // 上个窗已冻结（或从无）：撤销，开新窗
@@ -1228,9 +1233,9 @@ function drawRoll() {
   if (rollListen.live && rollListen.nOpen === 0 &&
       now - rollListen.t1 > rollAutoGapMs) {
     rollListen.live = false;
-    // 定格（脱手）：框就冻结在脱手这一刻的样子 [freezeL, now]，**不展开**
-    // 回段首——框到是啥就是啥。右缘钉在提交点（≈服务端触发点），两态在脱手
-    // 帧完全重合 → 零回闪；之后整框只跟着走带左漂。
+    // 定格（脱手）：REC框左缘钉在 提交点-REC窗（= 真提交段左缘）、右缘停在
+    // 最后一个音 t1；停手判定框 = [t1, 提交点]。两框在脱手那帧与活动态完全
+    // 重合 → 零回闪；之后整段只跟着走带左漂，不展开回段首。
     rollListen.submitT = now;
     rollListen.freezeL = Math.max(rollListen.t0, now - rollListenMs);
   }
@@ -1262,60 +1267,63 @@ function drawRoll() {
     ctx.moveTo(x, 0); ctx.lineTo(x, rollH);
   }
   ctx.stroke();
-  // 监听区（滑动窗，见 rollListenOn）：淡虚线 = 还在活动（滑动中、或还有
-  // 没抬起的音）；实一点的虚线 = 已冻结的段（复述开着时这就是真提交的段）。
-  // 整带深色底 = 正在听（见图例）；活动状态右缘贴住渲染位
-  // 置——按下的音没抬起，区域提示也一直在；左缘从段首起持续撑大，撑到模型输
-  // 入窗（max_seconds）那么宽就停在"右缘-窗宽"（屏幕上不动），不再随新音塌回
-  // 新音的跨度；窗内音全部闭合后才固定成 mark。
-  // 复述关着时整体降饱和——仅是标记，不提交。下一个起音会撤销它、开新窗。
-  // 尾段虚线框（不填色）= 停手判定区：最后一个起音之后、auto_gap 内没有新
-  // 起音的那段。滑动中从 lastOn 向右生长，长满 auto_gap 即冻结（与服务端触发
-  // 判定同口径）；冻结后定格为固定宽度的判定窗。
+  // 模型REC区 + 停手判定区：**两个独立的框，紧挨着、不重叠**（见图例）。
+  //  * REC区（深色底 + 虚线框）= 会送进模型复述的那段"你弹的音频"：右缘在
+  //    还有按着的音时贴住渲染位置（音还在响）；最后一个音抬起后右缘就停在
+  //    最后一个音符事件 t1——再往后是安静段，归停手判定框，各是各。左缘从
+  //    段首持续撑大，撑到模型输入窗（max_seconds）封顶（堵在 now-窗宽）；
+  //    冻结态定格在 提交点-窗宽。复述关着时整体降饱和——仅是标记，不提交。
+  //    下一个起音撤销上一个、开新窗。
+  //  * 停手判定区（不填色、只虚线框）= REC区**右边紧挨着**的安静段：最后一
+  //    个音符事件（含松手）之后、auto_gap 宽内没有新起音的那段。还有按着的
+  //    音（nOpen>0）时不画——手没停；全部松开后从最后一个事件起向右生长，
+  //    长满即冻结（与服务端触发同口径）；冻结后右缘钉在提交点。
+  //  REC框 + 判定框 = 真正提交服务端的整段（= 触发点往回 seconds）。
   {
     const L = rollListen;
     const active = L.live || L.nOpen > 0;          // 还按着没抬起的音也算活动
-    // 右缘：活动态=走带位置；冻结态=提交点（停手判定成立 ≈ 服务端触发点）
+    // 整段（REC+判定）右缘：活动态=走带位置；冻结态=提交点（≈服务端触发点）
     const tR = active ? Math.max(L.t1, now) : (L.submitT || L.t1);
     if (L.t1 > 0 && !(tR < now - rollRightMs - 300 || L.t0 > now + rollRightMs + 300)) {
-      // 左缘：
-      //   活动态 = max(段首, 右缘-REC窗) —— **3 秒线只在这里**：短句从段首
-      //     持续撑大；撑到模型输入窗（max_seconds）那么宽就堵在"右缘-窗宽"
-      //     （屏幕坐标恒定，吹到最大就吹不进了）；
-      //   脱手态 = 定格在 freezeL（脱手那帧的左缘）—— 不展开回段首，框到
-      //     是啥就是啥，尺寸定死只跟着走带左漂。
-      // 右缘：活动态=走带位置；脱手态=提交点（≈服务端触发点），两态在脱手
-      // 帧重合 → 零回闪。
-      const tL = active ? Math.max(L.t0, tR - rollListenMs) : L.freezeL;
-      const x0 = Math.max(0, g.x(tL));
-      const x1 = Math.min(rollW, g.x(tR));
+      const rgb = echoOn ? '255,170,60' : '140,146,158';   // 复述关着：灰，仅标记
+      // ---- REC区（送进模型的那段）：深色底 + 虚线框 ----
+      // 右缘：按着的音没抬起 = max(t1, now)（音还在响，贴住走带）；全抬起后
+      //   /冻结态 = t1（播放到此为止，之后是停手判定区）。
+      // 左缘：活动态 = max(段首, now-REC窗)——**3 秒线只在这里**：短句从段首
+      //   持续撑大；撑到模型输入窗（max_seconds）那么宽就堵在"now-窗宽"
+      //   （屏幕坐标恒定，吹到最大就吹不进了）；冻结态 = freezeL（提交点-
+      //   窗宽，脱手那帧钉住）——不展开回段首，尺寸定死只跟着走带左漂。
+      // 脱手帧REC右缘从 now 收回到 t1（最后一个事件，与 now 只差一个事件到
+      // 帧的时延），整段右缘仍由右边的判定框顶着 → 零回闪。
+      const recR = L.nOpen > 0 ? Math.max(L.t1, now) : L.t1;
+      const recL = Math.min(active ? Math.max(L.t0, now - rollListenMs) : L.freezeL, recR);
+      const x0 = Math.max(0, g.x(recL));
+      const x1 = Math.min(rollW, g.x(recR));
       if (x1 - x0 >= 1) {
-        const rgb = echoOn ? '255,170,60' : '140,146,158';   // 复述关着：灰，仅标记
-        // REC区底色（与停手判定区互换后取深色）：整条"正在听"的带
         ctx.fillStyle = 'rgba(' + rgb + ',' + (echoOn ? .17 : .13) + ')';
         ctx.fillRect(x0, 0, x1 - x0, rollH);
-        // 停手判定区（REC区尾段的虚线判定窗，不填色、只虚线，见图例）：最后
-        // 一个音符事件之后、auto_gap 宽的安静段。还有按着的音（nOpen>0）时不
-        // 画——手没停；全部松开后从最后一个事件（含松手）起向右生长，长满即冻
-        // 结（与服务端触发同口径）；冻结后定格为固定宽度的判定窗。
-        if (L.t1 > 0 && L.nOpen === 0) {
-          const s0 = Math.max(L.t1, L.t0);
-          const s1 = L.live ? Math.max(now, s0) : s0 + rollAutoGapMs;
-          const sx0 = Math.max(0, g.x(s0));
-          const sx1 = Math.min(rollW, g.x(s1));
-          if (sx1 - sx0 >= 1) {
-            ctx.strokeStyle = 'rgba(' + rgb + ',' + (active ? .35 : .55) + ')';
-            ctx.lineWidth = 1;
-            ctx.setLineDash(active ? [3, 3] : [4, 3]);
-            ctx.strokeRect(sx0 + .5, .5, sx1 - sx0 - 1, rollH - 1);
-            ctx.setLineDash([]);
-          }
-        }
         ctx.strokeStyle = 'rgba(' + rgb + ',' + (active ? .35 : .55) + ')';
         ctx.lineWidth = 1;
         ctx.setLineDash(active ? [3, 3] : [4, 3]);
         ctx.strokeRect(x0 + .5, .5, x1 - x0 - 1, rollH - 1);
         ctx.setLineDash([]);
+      }
+      // ---- 停手判定区（REC区之外、右边紧挨着，不填色只虚线）----
+      // 还有按着的音（nOpen>0）时不画——手没停；全部松开后从最后一个事件
+      // （含松手）起向右生长，长满 auto_gap 即冻结（与服务端触发同口径）；
+      // 冻结后右缘钉在提交点（≈服务端触发点）——与活动态在脱手帧重合，零回闪。
+      if (L.nOpen === 0) {
+        const s0 = Math.max(L.t1, L.t0);
+        const s1 = L.live ? Math.max(now, s0) : (L.submitT || s0 + rollAutoGapMs);
+        const sx0 = Math.max(0, g.x(s0));
+        const sx1 = Math.min(rollW, g.x(s1));
+        if (sx1 - sx0 >= 1) {
+          ctx.strokeStyle = 'rgba(' + rgb + ',' + (active ? .35 : .55) + ')';
+          ctx.lineWidth = 1;
+          ctx.setLineDash(active ? [3, 3] : [4, 3]);
+          ctx.strokeRect(sx0 + .5, .5, sx1 - sx0 - 1, rollH - 1);
+          ctx.setLineDash([]);
+        }
       }
     }
   }
