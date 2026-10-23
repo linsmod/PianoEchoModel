@@ -224,6 +224,38 @@ class Handler(BaseHTTPRequestHandler):
         # HTTP 访问日志关闭：控制台只留会话回收原因（sessions.py）与真正的错误
         pass
 
+    # 允许的静态资源扩展名（仅 STATIC_DIR 内，防目录穿越）
+    _EXT_CT = {
+        ".html": "text/html; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".map": "application/json; charset=utf-8",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".gif": "image/gif",
+        ".svg": "image/svg+xml",
+        ".ico": "image/x-icon",
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+    }
+
+    def _send_static(self, rel):
+        """分发 STATIC_DIR 下的静态资源（JS/CSS/图等），仅限已知扩展名。"""
+        rel = rel.lstrip("/")
+        base = os.path.normpath(STATIC_DIR)
+        full = os.path.normpath(os.path.join(STATIC_DIR, rel))
+        # 必须在 STATIC_DIR 之内：拒绝 ../ 这类目录穿越
+        if full != base and not full.startswith(base + os.sep):
+            self._json({"error": "forbidden"}, 403)
+            return
+        ext = os.path.splitext(full)[1].lower()
+        ct = self._EXT_CT.get(ext)
+        if ct is None or not os.path.isfile(full):
+            self._json({"error": "not found"}, 404)
+            return
+        self._send_file(full, ct)
+
     # ---------- GET ----------
     def do_GET(self):
         path = self.path.split("?", 1)[0]
@@ -283,7 +315,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/stream":
             self._sse(sess)
         else:
-            self._json({"error": "not found"}, 404)
+            # 未命中已知接口：尝试作为 static 目录下的静态资源分发（JS/CSS/图等）
+            self._send_static(path)
 
     def do_OPTIONS(self):
         self.send_response(204)

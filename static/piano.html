@@ -427,6 +427,7 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
   </div>
 </div>
 
+<script src="piano-roll.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const LS = { dev: 'piano_dev', vst: 'piano_vst', vst2: 'piano_vst2', oct: 'piano_octave',
@@ -704,7 +705,7 @@ const ROLL_IDLE_MS = 1500;       // 全部播完到停止的宽限
 const ROLL_MISS_MAX_MS = 60000;  // 挂音强制收尾（防 off 丢失永远挂在渲染线上）
 const ROLL_SRC_NAME = { local: 'MIDI2 · WebUI（本页）', midi: 'MIDI1 · 用户设备' };
 const rollCv = $('roll');
-const rollCtx = rollCv.getContext('2d');
+const rollRenderer = new RollRenderer(rollCv, { noteName });
 const rollTip = $('roll-tip');
 let rollW = 0, rollH = 0;
 let rollLo = 36, rollHi = 96;            // 音域：跟随琴键，越界音自动外扩
@@ -723,8 +724,12 @@ const rollRects = [];                    // 本句所有音 {note,t0,t1,vel,src,
 // （t1=null 表示还没抬起）；nOpen = 窗内还没抬起（没收到 off）的音数——
 // 按着的音没抬起时REC右缘继续贴当前时刻，区域提示一直在（见 drawRoll）。
 const rollListen = { t0: 0, t1: 0, lastOn: 0, live: false, nOpen: 0, notes: new Map(),
-                     submitT: 0,   // 提交点（冻结瞬间 ≈ 服务端触发点）：停手判定框右缘
-                     freezeL: 0 };// 冻结时REC框左缘 = 提交点-REC窗（= 真提交段左缘）
+                      submitT: 0,   // 提交点（冻结瞬间 ≈ 服务端触发点）：停手判定框右缘
+                      // 组合块：[REC区 + 停手判定区] 的固定总宽度（ms），相对于 t0 计算
+                      // 用于整体 SCROLL 时保持块的宽度不变
+                      comboW: 0,     // REC窗(seconds) + auto_gap 宽度，由服务端/配置定
+                      // 组合块左边相对于 t0 的基准位置，用于 SCROLL 计算
+                      comboLFromT0: 0 };// 冻结/活动态时组合块左边 = t0 + offsetFromT0
 const rollOpen = new Map();              // "note|src" -> 在响的那条
 let rollActive = false;                  // 传输是否在走
 let rollNow = 0;                         // 渲染位置（墙钟 ms；停止时冻结）
@@ -1019,7 +1024,10 @@ function rollListenOn(note, src, t) {
     L.nOpen = 0;
     L.t0 = t;
     L.submitT = 0;               // 上个窗的提交点作废
-    L.freezeL = 0;               // 上个窗的放走左缘作废
+    // 初始化组合块：总宽 = REC窗(seconds) + 停手判定(auto_gap)
+    L.comboW = (rollListenMs || 0) + (rollAutoGapMs || 0);
+    // 组合块左边相对于 t0 的偏移：初始 = -comboW（即整个块在 t0 左侧，SCROLL 进场）
+    L.comboLFromT0 = -L.comboW;
   }
   L.live = true;
   L.lastOn = t;
@@ -1178,32 +1186,11 @@ function rollBatchArchive(batch) {
   }).catch(e => { console.warn('[echo] 复述结果存档失败:', e); });
 }
 
-// ---- 几何 / 绘制 ----
-// 单一时间→像素映射：整屏横跨 [now-(1-f)*span, now+f*span]，f = rollNowFrac
-// 是渲染位置在画布上的占比（0.5=居中）。两侧同一比例尺，没有左右两套函数；
-// 想把"现在"放偏一点（多看历史/多看未来）只调这一个数。
-let rollNowFrac = 0.5;
-function rollGeom(now) {
-  const px = rollW / (2 * rollRightMs);        // 像素/毫秒
-  return {
-    x: t => rollW * rollNowFrac + (t - now) * px,
-    rowH: rollH / (rollHi - rollLo + 1),
-  };
-}
-function rollEnd(r, now) {
-  if (r.t1 !== null) return r.t1;
-  if (r.state !== 'live') return r.t0 + 400;
-  return now;                                   // 正在按的音：右端抵着渲染位置
-}
-function rollBox(r, g, now) {
-  const end = rollEnd(r, now);
-  return {
-    x0: g.x(r.t0),
-    x1: g.x(end),
-    y: (rollHi - r.note) * g.rowH,
-    h: Math.max(1.6, g.rowH - Math.min(1.2, g.rowH * 0.3)),
-  };
-}
+// ---- 几何 / 绘制：已移至 piano-roll.js 的 RollRenderer（面向对象封装）----
+// 时间→像素映射、渲染位置（now）、音符矩形、各 section 绘制与悬停命中
+// 都在 RollRenderer 内；本文件只保留「数据层 + 状态机」（rollSweep 等），
+// 每帧把状态以快照交给 rollRenderer.draw(state)。
+
 function rollSweep(now) {
   for (let i = rollRects.length - 1; i >= 0; i--) {
     const r = rollRects[i];
@@ -1225,227 +1212,34 @@ function rollSweep(now) {
 }
 function drawRoll() {
   if (!rollW || !rollH) return;
-  const ctx = rollCtx;
+  // —— 渲染位置（now）集中算一次；状态推进（冻结/走带/回收）留在控制层 ——
   const now = rollActive ? Date.now() : rollNow;
-  // 监听窗冻结：按着的音都松开、且最后一个音符事件（含松手）后安静满
-  // auto_gap 才 mark 固定（判定与服务端复述触发相同）。冻结这一刻才知道
-  // 服务端真正听的是最后 seconds 秒 → 此时才截头（活动态不许截）
+  // 监听窗冻结：按着的音都松开、且最后一个音符事件（含松手）后安静满 auto_gap
+  // 才 mark 固定（判定与服务端复述触发相同）。冻结这一刻才知道服务端真正听的是
+  // 最后 seconds 秒 → 此时才截头（活动态不许截）
   if (rollListen.live && rollListen.nOpen === 0 &&
       now - rollListen.t1 > rollAutoGapMs) {
     rollListen.live = false;
-    // 定格（脱手）：REC框左缘钉在 提交点-REC窗（= 真提交段左缘）、右缘停在
-    // 最后一个音 t1；停手判定框 = [t1, 提交点]。两框在脱手那帧与活动态完全
-    // 重合 → 零回闪；之后整段只跟着走带左漂，不展开回段首。
     rollListen.submitT = now;
-    rollListen.freezeL = Math.max(rollListen.t0, now - rollListenMs);
   }
   if (rollActive) { rollNow = now; rollSweep(now); rollUpdate(now); }
   rollPendingSweep(now);   // 过了边界还在等关联复述批的句子：宽限到期就丢弃
-  const g = rollGeom(now);
-  ctx.clearRect(0, 0, rollW, rollH);
-  // 音高行：黑键行加深，C 行略亮
-  for (let n = rollLo; n <= rollHi; n++) {
-    const pc = n % 12;
-    if (pc === 1 || pc === 3 || pc === 6 || pc === 8 || pc === 10) ctx.fillStyle = 'rgba(255,255,255,.030)';
-    else if (pc === 0) ctx.fillStyle = 'rgba(255,255,255,.055)';
-    else continue;
-    ctx.fillRect(0, (rollHi - n) * g.rowH, rollW, g.rowH);
-  }
-  // 右侧预测区淡淡的橙色底
-  ctx.fillStyle = 'rgba(255,170,60,.035)';
-  ctx.fillRect(rollW / 2, 0, rollW / 2, rollH);
-  // 时间网格（整秒）
-  ctx.strokeStyle = 'rgba(255,255,255,.07)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let k = 1; k * 1000 <= rollRightMs; k++) {
-    const x = Math.round(g.x(now - k * 1000)) + .5;
-    ctx.moveTo(x, 0); ctx.lineTo(x, rollH);
-  }
-  for (let k = 1; k * 1000 <= rollRightMs; k++) {
-    const x = Math.round(g.x(now + k * 1000)) + .5;
-    ctx.moveTo(x, 0); ctx.lineTo(x, rollH);
-  }
-  ctx.stroke();
-  // 模型REC区 + 停手判定区：**两个独立的框，紧挨着、不重叠**（见图例）。
-  //  * REC区（深色底 + 虚线框）= 会送进模型复述的那段"你弹的音频"：右缘在
-  //    还有按着的音时贴住渲染位置（音还在响）；最后一个音抬起后右缘就停在
-  //    最后一个音符事件 t1——再往后是安静段，归停手判定框，各是各。左缘从
-  //    段首持续撑大，撑到模型输入窗（max_seconds）封顶（堵在 now-窗宽）；
-  //    冻结态定格在 提交点-窗宽。复述关着时整体降饱和——仅是标记，不提交。
-  //    下一个起音撤销上一个、开新窗。
-  //  * 停手判定区（不填色、只虚线框）= REC区**右边紧挨着**的安静段：最后一
-  //    个音符事件（含松手）之后、auto_gap 宽内没有新起音的那段。还有按着的
-  //    音（nOpen>0）时不画——手没停；全部松开后从最后一个事件起向右生长，
-  //    长满即冻结（与服务端触发同口径）；冻结后右缘钉在提交点。
-  //  REC框 + 判定框 = 真正提交服务端的整段（= 触发点往回 seconds）。
-  {
-    const L = rollListen;
-    const active = L.live || L.nOpen > 0;          // 还按着没抬起的音也算活动
-    // 整段（REC+判定）右缘：活动态=走带位置；冻结态=提交点（≈服务端触发点）
-    const tR = active ? Math.max(L.t1, now) : (L.submitT || L.t1);
-    if (L.t1 > 0 && !(tR < now - rollRightMs - 300 || L.t0 > now + rollRightMs + 300)) {
-      const rgb = echoOn ? '255,170,60' : '140,146,158';   // 复述关着：灰，仅标记
-      // ---- REC区（送进模型的那段）：深色底 + 虚线框 ----
-      // 右缘：按着的音没抬起 = max(t1, now)（音还在响，贴住走带）；全抬起后
-      //   /冻结态 = t1（播放到此为止，之后是停手判定区）。
-      // 左缘：活动态 = max(段首, now-REC窗)——**3 秒线只在这里**：短句从段首
-      //   持续撑大；撑到模型输入窗（max_seconds）那么宽就堵在"now-窗宽"
-      //   （屏幕坐标恒定，吹到最大就吹不进了）；冻结态 = freezeL（提交点-
-      //   窗宽，脱手那帧钉住）——不展开回段首，尺寸定死只跟着走带左漂。
-      // 脱手帧REC右缘从 now 收回到 t1（最后一个事件，与 now 只差一个事件到
-      // 帧的时延），整段右缘仍由右边的判定框顶着 → 零回闪。
-      const recR = L.nOpen > 0 ? Math.max(L.t1, now) : L.t1;
-      const recL = Math.min(active ? Math.max(L.t0, now - rollListenMs) : L.freezeL, recR);
-      const x0 = Math.max(0, g.x(recL));
-      const x1 = Math.min(rollW, g.x(recR));
-      if (x1 - x0 >= 1) {
-        ctx.fillStyle = 'rgba(' + rgb + ',' + (echoOn ? .17 : .13) + ')';
-        ctx.fillRect(x0, 0, x1 - x0, rollH);
-        ctx.strokeStyle = 'rgba(' + rgb + ',' + (active ? .35 : .55) + ')';
-        ctx.lineWidth = 1;
-        ctx.setLineDash(active ? [3, 3] : [4, 3]);
-        ctx.strokeRect(x0 + .5, .5, x1 - x0 - 1, rollH - 1);
-        ctx.setLineDash([]);
-      }
-      // ---- 停手判定区（REC区之外、右边紧挨着，不填色只虚线）----
-      // 还有按着的音（nOpen>0）时不画——手没停；全部松开后从最后一个事件
-      // （含松手）起向右生长，长满 auto_gap 即冻结（与服务端触发同口径）；
-      // 冻结后右缘钉在提交点（≈服务端触发点）——与活动态在脱手帧重合，零回闪。
-      if (L.nOpen === 0) {
-        const s0 = Math.max(L.t1, L.t0);
-        const s1 = L.live ? Math.max(now, s0) : (L.submitT || s0 + rollAutoGapMs);
-        const sx0 = Math.max(0, g.x(s0));
-        const sx1 = Math.min(rollW, g.x(s1));
-        if (sx1 - sx0 >= 1) {
-          ctx.strokeStyle = 'rgba(' + rgb + ',' + (active ? .35 : .55) + ')';
-          ctx.lineWidth = 1;
-          ctx.setLineDash(active ? [3, 3] : [4, 3]);
-          ctx.strokeRect(sx0 + .5, .5, sx1 - sx0 - 1, rollH - 1);
-          ctx.setLineDash([]);
-        }
-      }
-    }
-  }
-  // 模型输出（**每批一份**，时刻由后端定死，见 rollBatchAdd）：实心紫条，
-  // 与用户音同一时间线、同一走带；整批时间范围用**同款区域框**（全高度淡底
-  // + 虚线描边）圈出来，一眼看出"模型这一批"的起止。
-  // 卷帘上可能同时叠着几批（旧批还没滑出窗、新批已经到了）——各画各的，
-  // 每批一色，别把后一批画成"顶掉前一批"。
-  for (const b of rollPreds) {
-    const PR = b.rgb;
-    let bx0 = Infinity, bx1 = -Infinity;      // 整批时间范围（区域框用）
-    for (const r of b.notes) {
-      const noOff = r.t1 === null;            // 模型没预测止音：画红（同实心样式）
-      const rgb = noOff ? '255,70,70' : PR;
-      const end = noOff ? r.t0 + 400 : r.t1;
-      if (end < now - rollRightMs - 300 || r.t0 > now + rollRightMs + 300) continue;
-      const x0 = Math.max(0, g.x(r.t0));
-      const x1 = Math.min(rollW, g.x(end));
-      if (x1 - x0 < 0.8) continue;
-      const vel = (r.vel || 100) / 127;
-      const y = (rollHi - r.note) * g.rowH;
-      const h = Math.max(1.6, g.rowH - Math.min(1.2, g.rowH * 0.3));
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(x0, y, x1 - x0, h, Math.min(2, h / 2));
-      else ctx.rect(x0, y, x1 - x0, h);
-      // 这一批复述的音：整块都在 now 右边（从 now+lead 开始），画的位置
-      // 就是它实际发声的位置
-      ctx.fillStyle = 'rgba(' + rgb + ',' + (0.34 + 0.36 * vel).toFixed(3) + ')';
-      ctx.fill();
-      // 红短桩（没预测止音、已标红并强制收尾）也算这批的输出：一并包进区域框
-      bx0 = Math.min(bx0, g.x(r.t0));
-      bx1 = Math.max(bx1, g.x(end));
-    }
-    if (bx1 > bx0) {                          // 整批区域框（REC框同款样式）
-      const x0 = Math.max(0, bx0), x1 = Math.min(rollW, bx1);
-      if (x1 - x0 >= 1) {
-        ctx.fillStyle = 'rgba(' + PR + ',.06)';
-        ctx.fillRect(x0, 0, x1 - x0, rollH);
-        ctx.strokeStyle = 'rgba(' + PR + ',.5)';
-        ctx.lineWidth = 1;
-        ctx.setLineDash([4, 3]);
-        ctx.strokeRect(x0 + .5, .5, x1 - x0 - 1, rollH - 1);
-        ctx.setLineDash([]);
-      }
-    }
-  }
-  // 时间刻度
-  ctx.font = '9px "Segoe UI", sans-serif';
-  ctx.fillStyle = 'rgba(255,255,255,.30)';
-  ctx.textBaseline = 'alphabetic';
-  for (let k = 1; k * 1000 <= rollRightMs; k++) {
-    ctx.textAlign = 'left';
-    ctx.fillText('-' + k + 's', g.x(now - k * 1000) + 2, rollH - 3);
-  }
-  const step = rollRightMs > 5500 ? 2 : 1;
-  for (let k = step; k * 1000 <= rollRightMs; k += step) {
-    ctx.textAlign = 'right';
-    ctx.fillText('+' + k + 's', g.x(now + k * 1000) - 2, rollH - 3);
-  }
-  // 音名（只标 C）
-  if (g.rowH >= 9) {
-    ctx.fillStyle = 'rgba(255,255,255,.35)';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    for (let n = rollLo; n <= rollHi; n++) {
-      if (n % 12 !== 0) continue;
-      ctx.fillText(noteName(n), 3, (rollHi - n) * g.rowH + g.rowH / 2);
-    }
-    ctx.textBaseline = 'alphabetic';
-  }
-  // 音符
-  for (const r of rollRects) {
-    const end = rollEnd(r, now);
-    if (end < now - rollRightMs - 300 || r.t0 > now + rollRightMs + 300) continue;
-    const b = rollBox(r, g, now);
-    const cx0 = Math.max(0, b.x0), cx1 = Math.min(rollW, b.x1);
-    if (cx1 - cx0 < 0.8) continue;
-    const vel = (r.vel || 100) / 127;
-    let fill = null;
-    if (r.src === 'local') fill = 'rgba(79,140,255,' + (0.40 + 0.45 * vel).toFixed(3) + ')';
-    else if (r.src === 'midi') fill = 'rgba(62,207,142,' + (0.40 + 0.40 * vel).toFixed(3) + ')';
-    else fill = 'rgba(255,170,60,' + (0.45 + 0.45 * vel).toFixed(3) + ')';
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(cx0, b.y, cx1 - cx0, b.h, Math.min(2, b.h / 2));
-    else ctx.rect(cx0, b.y, cx1 - cx0, b.h);
-    ctx.fillStyle = fill;
-    ctx.fill();
-    if (r.state === 'live' && r.t1 === null) {    // 在响：在"已发声到 now"处画亮帽（不靠生长表现）
-      const cxn = Math.min(rollW, g.x(now));
-      if (cxn >= cx0 - 0.5) {
-        ctx.fillStyle = 'rgba(255,255,255,.85)';
-        ctx.fillRect(cxn - 1.5, b.y, 1.5, b.h);
-      }
-    }
-  }
-  // 渲染位置（now）：居中亮线 + 两侧渐隐
-  const glow = ctx.createLinearGradient(rollW / 2 - 18, 0, rollW / 2 + 18, 0);
-  glow.addColorStop(0, 'rgba(120,170,255,0)');
-  glow.addColorStop(.5, 'rgba(120,170,255,.14)');
-  glow.addColorStop(1, 'rgba(120,170,255,0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(rollW / 2 - 18, 0, 36, rollH);
-  ctx.fillStyle = 'rgba(255,255,255,.92)';
-  ctx.fillRect(rollW / 2 - .75, 0, 1.5, rollH);
+  // —— 绘制委托给 RollRenderer（图例对应的 5 个 section 都在其内部）——
+  rollRenderer.draw({
+    now,
+    lo: rollLo, hi: rollHi,
+    rightMs: rollRightMs, nowFrac: 0.5,
+    echoOn, listenMs: rollListenMs, autoGapMs: rollAutoGapMs,
+    listen: rollListen, preds: rollPreds, rects: rollRects,
+  });
 }
 
-// ---- 悬停信息（确认每个音的归属） ----
-function rollHit(mx, my, now) {
-  const g = rollGeom(now);
-  for (let i = rollRects.length - 1; i >= 0; i--) {
-    const r = rollRects[i];
-    if (rollEnd(r, now) < now - rollRightMs || r.t0 > now + rollRightMs) continue;
-    const b = rollBox(r, g, now);
-    if (mx >= b.x0 && mx <= b.x1 && my >= b.y && my <= b.y + b.h) return r;
-  }
-  return null;
-}
+// ---- 悬停信息（确认每个音的归属）：命中检测已迁到 rollRenderer.hit ----
 rollCv.addEventListener('mousemove', e => {
   const rect = rollCv.getBoundingClientRect();
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
   const now = rollActive ? Date.now() : rollNow;
-  const r = rollHit(mx, my, now);
+  const r = rollRenderer.hit(mx, my, now);
   if (!r) { rollTip.classList.remove('show'); return; }
   const rel = ms => (ms >= 0 ? '+' : '') + (ms / 1000).toFixed(2) + 's';
   const st = r.state === 'live' ? '在响' : '已渲染';
@@ -1469,13 +1263,10 @@ rollCv.addEventListener('mouseleave', () => rollTip.classList.remove('show'));
 //   * 浏览器每 host 6 条连接池不再被轮询长期占用——弹奏的 note POST 不排队。
 
 function rollResize() {
-  const rect = rollCv.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-  rollW = Math.max(1, Math.round(rect.width));
-  rollH = Math.max(1, Math.round(rect.height));
-  rollCv.width = Math.round(rollW * dpr);
-  rollCv.height = Math.round(rollH * dpr);
-  rollCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // 尺寸缓存交给 RollRenderer；同步全局 rollW/rollH 供 tooltip 等旧代码使用
+  rollRenderer.resize();
+  rollW = rollRenderer.w;
+  rollH = rollRenderer.h;
 }
 window.addEventListener('resize', rollResize);
 rollUpdateRight();
