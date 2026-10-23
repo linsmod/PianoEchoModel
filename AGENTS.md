@@ -1,16 +1,14 @@
-# AGENTS.md — 给 AI/协作者的仓库约束
+# AGENTS.md
 
-本文件约束**产物放哪里**和**什么时候该提示清理**。违反这些规则的直接后果是：
-页面看不到模型、推理装不上 ckpt、监督信号时间错位、旧数据越积越乱。
+一些旧例或约束
 
 ---
 
 ## 1. 数据放哪
 
-声学模型 runs/acoustic/<tag>
+声学模型 runs/acoustic/<tag> 
 主模型 runs/bridge/<tag>
-输入数据或预处理后的输入数据 dataset/
-
+输入数据 dataset/ 也放预处理后的输入数据
 
 
 一切"训练/评估产生的文件"只允许落在下面这些位置，**不许散落到项目根目录**：
@@ -53,19 +51,19 @@
 
 ---
 
-### 如果只更改了日志或history格式，模型仍然兼容时如何迁移已有训练数据？
-举例：
-新 tag，从 music_a1/last.pt warm start
-cd "h:\迅雷下载\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\py-asio-sse" && Start-Process -FilePath "H:\Python\Python310\python.exe" -ArgumentList "train_acoustic.py","--pack","F:\packs\music_composed.pack","--cache","dataset/music_composed/cache","--root","dataset/music_composed","--tag","music_a2","--init","runs/acoustic/music_a1/last.pt","--epochs","20","--ft_lr","0.0002","--batch","8","--window","512","--d","256","--layers","4","--vel_mode","last_onset","--seed","1234","--workers","0" -WorkingDirectory "h:\迅雷下载\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\py-asio-sse" -WindowStyle Hidden; Start-Sleep -Seconds 180; Get-Content runs/acoustic/music_a2/train.log | Select-Object -Last 6
 
-该方法也用可于模型迁移/新tag再训练，但注意确保兼容性。
+
+该方法也用可于基于某个模型做新tag再训练，但注意确保模型格式兼容。
 
 ## 2. 先训练声学模型
 
-主模型依赖声学模型，如果声学模型的数据集变化，需要顺次训练，不依赖旧声学模型。
-允许存在多个配对的声学模型+主模型
+声学模型用于固化VST的声学特性，需要MIDI数据集配合
+主模型使用固化的声学模型，用于复述或续写。 模型的输入是MIDI+该MIDI经上述VST渲染后的音频（其一或Both）。
 
-## 3. 常用命令（写文档/回答时引用这些，别造新路径）
+主模型依赖声学模型，如果声学模型的数据集变化，需要顺次训练，一般不依赖旧声学模型。
+允许存在多个配对的声学模型+主模型，训练时给tags区分。
+
+## 3. 常用命令
 
 ```powershell
 # 数据生成（一对一，深度照搬源目录）
@@ -178,7 +176,7 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 
 ### 4.3 使用规则
 
-1. 回答里**只引用 4.1 的脚本**作为现行依据；要动 4.2 的脚本，先说明"可能过期了"并跑一次确认。
+1. 回答里**只引用 4.1 的脚本**作为现行依据；要动 4.2 的脚本，需要自行检查确认。
 2. 新建脚本一律进 4.1（写用途），并遵守第 1 节的落盘规则。
-3. 连续多会话未被引用的 4.2 脚本，在"模型变化提示清理"时**一并列出**（仍不主动删）。
+3. 临时脚本可以保留，下划线前缀，使用一眼能看出意义的命名
 
