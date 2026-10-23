@@ -128,6 +128,11 @@
   /* 停手判定区：REC区之外、右边紧挨着的安静段（不填色，只虚线） */
   .roll-legend .sw.stop { width: 12px; height: 9px;
                          border: 1px dashed rgba(255,170,60,.7); border-radius: 2px; }
+  /* 输入区：这次实际弹奏的音符占用宽度（含开放音符）——无填充、只虚线框；
+     模型 REC 窗是从它右端切出的最大 seconds 子窗（见 .eat）。比 .stop 略亮，
+     提示它是"装音符的容器"而非安静段 */
+  .roll-legend .sw.input { width: 12px; height: 9px;
+                         border: 1px dashed rgba(255,170,60,.75); border-radius: 2px; }
   .roll-now { left: 50%; transform: translateX(-50%); color: #cfd6e4; }
   .roll-state { right: 8px; max-width: 46%; overflow: hidden;
                text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -377,13 +382,14 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
     <span id="echo-status" title="自动复述状态与最近一次结果"></span>
   </div>
   <div class="roll-wrap" id="roll-wrap"
-       title="MIDI 时间线：渲染位置居中，所有音的位置都由服务端时钟定（远程桌面口径）；实心条 = 模型输出（一次复述结果 = 一批，每批一份状态、每批一色；琴键上正在响的模型音也用同一批的颜色；时刻是这一批实际发声的时刻，随走带自然左移，区域框=REC框同款，圈出整批起止）；橙色虚线框 = 模型REC区（从你的第一个音起，随音符向后滑——按着的音没抬起时右缘一直贴住现在，最后一个音抬起后右缘停在那；超过REC窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个）；REC区右边紧挨着一个不填色的虚线框 = 停手判定区（两个框各是各、不重叠）：按着的音都松开后才出现，最后一个音（含松手）后停满 auto_gap 才提交复述；REC框+判定框 = 真正提交的整段；句子播完自动停止；发生复述的句子才存档到 recordings/roll_*.mid，模型每一批另存 recordings/echo_*.mid（1 个结果 1 个文件）。悬停某个音可看归属信息。">
+       title="MIDI 时间线：渲染位置居中，所有音的位置都由服务端时钟定（远程桌面口径）；实心条 = 模型输出（一次复述结果 = 一批，每批一份状态、每批一色；琴键上正在响的模型音也用同一批的颜色；时刻是这一批实际发声的时刻，随走带自然左移，区域框=REC框同款，圈出整批起止）；虚线无填充外框 = 输入区（这次实际弹奏的音符占用宽度，含按住没抬起的开放音符，随你弹的多寡伸缩）；其内从右端切出、淡填充的虚线框 = 模型REC区（最大 seconds 宽、真正送进模型复述的那段——实际弹不够 seconds 时它就只等于已弹的那段，不会画一整段空 REC；按着的音没抬起时右缘一直贴住现在，最后一个音抬起后右缘停在那；超过REC窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个）；REC区右边紧挨着一个不填色的虚线框 = 停手判定区（两个框各是各、不重叠）：按着的音都松开后才出现，最后一个音（含松手）后停满 auto_gap 才提交复述；REC框+判定框 = 真正提交的整段；句子播完自动停止；发生复述的句子才存档到 recordings/roll_*.mid，模型每一批另存 recordings/echo_*.mid（1 个结果 1 个文件）。悬停某个音可看归属信息。">
     <canvas id="roll"></canvas>
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>WebUI</span>
       <span class="rl"><i class="sw midi"></i>MIDI 设备</span>
       <span class="rl"><i class="sw pred-full"></i>模型输出（每批一色）</span>
-      <span class="rl" title="模型REC区：你会送进模型复述的那段音频（右缘到最后一个音为止），长度受 seconds（REC窗）限制，吹满即封顶；淡虚线 = 还在弹，实一点的虚线 = 已冻结（真提交）"><i class="sw eat"></i>模型REC</span>
+      <span class="rl" title="输入区：这次实际弹奏的音符占用宽度（含按住没抬起的开放音符），无填充、只虚线——它随你弹的多寡伸缩；模型 REC 窗是从它右端切出的最大 seconds 子窗"><i class="sw input"></i>输入(实际弹奏)</span>
+      <span class="rl" title="模型REC区：从输入区右端切出的、最大 seconds 宽的窗口（淡填充 + 虚线）——真正送进模型复述的那段；实际弹不够 seconds 时它就只等于已弹的那段，不会画一整段空 REC；淡虚线 = 还在弹，实一点的虚线 = 已冻结（真提交）"><i class="sw eat"></i>模型REC</span>
       <span class="rl" title="停手判定区：REC区右边紧挨着的安静段（不填色、只虚线）——最后一个音（含松手）后停满 auto_gap 才提交复述；REC框 + 判定框 = 真正提交的整段"><i class="sw stop"></i>停手判定</span>
     </div>
     <div class="roll-now">▼ 渲染位置</div>
@@ -1033,10 +1039,17 @@ function rollListenOn(note, src, t) {
   L.lastOn = t;
   L.t1 = t;
   const key = note + '|' + src;
-  if (!L.notes.has(key)) {       // 同源同音已开着：只滑窗，不重复记（与卷轴同口径）
+  const n = L.notes.get(key);
+  if (!n) {                       // 首次出现：开新开放音（按着）
     L.notes.set(key, { t0: t, t1: null });
     L.nOpen++;
+  } else if (n.t1 !== null) {     // 同一音在窗内松过又按下：重新置为开放（按住），
+    // 否则 nOpen 不涨，停手判定会在"还有音按着"时误触发（判定触发没考虑开放音符）
+    n.t0 = t;
+    n.t1 = null;
+    L.nOpen++;
   }
+  // 同一音还按着（n.t1 === null）则不重复记——与卷轴口径一致
   // 活动态不截头：框要持续撑大到模型输入窗再保持，中途截就是"超窗即重置"。
   // 脱手后也不截——3 秒线钉在脱手那刻，冻结后定格不回段首（见 drawRoll 冻结分支）。
 }

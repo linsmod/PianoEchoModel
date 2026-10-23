@@ -136,38 +136,60 @@ class RollRenderer {
     ctx.stroke();
   }
 
-  // 图例: 模型REC（橙虚线框+淡橙底）+ 停手判定（橙虚线、无填充）
+  // 图例: 输入(实际弹奏) + 模型REC + 停手判定
+  //  INPUT 区：这次实际弹奏的音符占用宽度（含按住没抬起的开放音符）——无填充、只虚线。
+  //  REC  区：最大 seconds 窗口，从 INPUT 右端切出（必在 INPUT 内部）——虚线 + 淡填充。
+  //           实际弹不够 seconds 时 REC 就只等于已弹那段，不再画一整段空 REC。
+  //  停手判定区：REC 区右边紧挨着的安静段（不填色、只虚线）。
   _drawListen(L) {
-    if (!L) return;
+    if (!L || L.t1 <= 0) return;                  // 还没有任何音符：不画
     const ctx = this.ctx;
-    const active = L.live || L.nOpen > 0;          // 还按着没抬起的音也算活动
-    const tR = active ? Math.max(L.t1, this.now) : (L.submitT || L.t1);
-    if (L.t1 <= 0 || tR < this.now - this.rightMs - 300 || L.t0 > this.now + this.rightMs + 300) return;
+    const now = this.now;
+    const held = L.nOpen > 0;                     // 还有音按着（开放音符）：仍在响
+    const inR = held ? now : L.t1;                // INPUT 右缘 = 实际弹奏占用宽度（开放音符抵到走带）
+    if (inR <= L.t0) return;
+    if (inR < now - this.rightMs - 300 || L.t0 > now + this.rightMs + 300) return;
     const rgb = this.echoOn ? '255,170,60' : '140,146,158';   // 复述关着：灰，仅标记
-    // ---- REC 区（送进模型的那段）：深色底 + 虚线框 ----
-    const recR = L.nOpen > 0 ? Math.max(L.t1, this.now) : L.t1;
-    const recL = Math.max(0, recR - (this.listenMs || 0));
-    const x0 = Math.max(0, this.x(recL));
-    const x1 = Math.min(this.w, this.x(recR));
-    if (x1 - x0 >= 1) {
-      ctx.fillStyle = 'rgba(' + rgb + ',' + (this.echoOn ? .17 : .13) + ')';
-      ctx.fillRect(x0, 0, x1 - x0, this.h);
-      ctx.strokeStyle = 'rgba(' + rgb + ',' + (active ? .35 : .55) + ')';
-      ctx.lineWidth = 1;
-      ctx.setLineDash(active ? [3, 3] : [4, 3]);
-      ctx.strokeRect(x0 + .5, .5, x1 - x0 - 1, this.h - 1);
-      ctx.setLineDash([]);
+    // ---- INPUT 区：实际弹奏的音符占用宽度（含开放音符）——无填充、只虚线 ----
+    {
+      const x0 = Math.max(0, this.x(L.t0));
+      const x1 = Math.min(this.w, this.x(inR));
+      if (x1 - x0 >= 1) {
+        ctx.strokeStyle = 'rgba(' + rgb + ',' + (held ? .35 : .55) + ')';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 3]);
+        ctx.strokeRect(x0 + .5, .5, x1 - x0 - 1, this.h - 1);
+        ctx.setLineDash([]);
+      }
     }
-    // ---- 停手判定区（REC 区右边紧挨着，不填色只虚线）----
-    if (L.nOpen === 0) {
+    // ---- REC 区：最大 seconds 窗口，从 INPUT 右端切出（在 INPUT 内部）----
+    const recR = inR;
+    const recL = Math.max(L.t0, recR - (this.listenMs || 0));
+    {
+      const x0 = Math.max(0, this.x(recL));
+      const x1 = Math.min(this.w, this.x(recR));
+      if (x1 - x0 >= 1) {
+        ctx.fillStyle = 'rgba(' + rgb + ',' + (this.echoOn ? .17 : .13) + ')';
+        ctx.fillRect(x0, 0, x1 - x0, this.h);
+        ctx.strokeStyle = 'rgba(' + rgb + ',' + (held ? .35 : .55) + ')';
+        ctx.lineWidth = 1;
+        ctx.setLineDash(held ? [3, 3] : [4, 3]);
+        ctx.strokeRect(x0 + .5, .5, x1 - x0 - 1, this.h - 1);
+        ctx.setLineDash([]);
+      }
+    }
+    // ---- 停手判定区：REC 区右边紧挨着的安静段（不填色、只虚线）----
+    // 还有按着的音（held）时不画——手没停；全部松开后从最后一个音起向右生长，
+    // 长满 auto_gap 即冻结（与服务端触发同口径）；冻结后右缘钉在提交点。
+    if (!held) {
       const s0 = Math.max(L.t1, L.t0);
-      const s1 = L.live ? Math.max(this.now, s0) : (L.submitT || s0 + this.autoGapMs);
+      const s1 = L.live ? Math.max(now, s0) : (L.submitT || s0 + this.autoGapMs);
       const sx0 = Math.max(0, this.x(s0));
       const sx1 = Math.min(this.w, this.x(s1));
       if (sx1 - sx0 >= 1) {
-        ctx.strokeStyle = 'rgba(' + rgb + ',' + (active ? .35 : .55) + ')';
+        ctx.strokeStyle = 'rgba(' + rgb + ',' + (L.live ? .35 : .55) + ')';
         ctx.lineWidth = 1;
-        ctx.setLineDash(active ? [3, 3] : [4, 3]);
+        ctx.setLineDash(L.live ? [3, 3] : [4, 3]);
         ctx.strokeRect(sx0 + .5, .5, sx1 - sx0 - 1, this.h - 1);
         ctx.setLineDash([]);
       }
