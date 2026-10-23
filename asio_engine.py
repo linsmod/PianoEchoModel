@@ -2388,8 +2388,8 @@ class AsioEngine(object):
         except Exception:  # noqa: BLE001
             info["programs"] = []
         # 另一槽已有实例在跑：提醒双实例的 CPU 开销（Kontakt ×2 在小 buffer 下可能 xrun）
-        if self.vsts.get(SLOT_USER if slot == SLOT_MODEL else SLOT_MODEL) is not None:
-            info["warn"] = "另一槽位已有音源在跑，双实例会增加 CPU 负担"
+        # if self.vsts.get(SLOT_USER if slot == SLOT_MODEL else SLOT_MODEL) is not None:
+        #     info["warn"] = "另一槽位已有音源在跑，双实例会增加 CPU 负担"
         with self._vst_lock:   # 发布实例；音频回调从此刻起才会取到它
             self.vsts[slot] = vst
             self.vst_infos[slot] = info
