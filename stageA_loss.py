@@ -106,9 +106,16 @@ def compute_loss(logits, gt, masks, pad_mask, n_vel=32, weights=None,
     keep_v = masks["vel"] & (gt["onset"] == 1) & r3     # [B,T,88]
     vlog = logits["velocity"]                           # [B,T,88,n_vel]
     vgt = gt["velocity"].long()                         # [B,T,88]
-    cel = F.cross_entropy(vlog.reshape(-1, n_vel),
-                          vgt.reshape(-1), reduction="none").reshape(B, T, 88)
-    vel_loss = _wmean(cel, keep_v)
+    # 只在 onset 格上算 CE：旧实现先对**全部** B*T*88 个格子算交叉熵再用 keep_v
+    # 加权平均（权重非 0/1 之外的格子全扔掉），而 onset 只占 ~0.2%——等于每步
+    # 白算 99.8% 的 CE，还多背一份 [B*T*88,n_vel] 的 softmax 中间量（实测是
+    # bwd 的大头）。sel.mean() 与 _wmean(cel, keep_v) 数学上完全等价。
+    sel = keep_v.reshape(-1)
+    if bool(sel.any()):
+        vel_loss = F.cross_entropy(vlog.reshape(-1, n_vel)[sel],
+                                   vgt.reshape(-1)[sel])
+    else:
+        vel_loss = vlog.sum() * 0.0
 
     pedal_loss = _wmean(F.binary_cross_entropy_with_logits(
         logits["pedal"], gt["pedal"], reduction="none",

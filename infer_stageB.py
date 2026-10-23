@@ -233,36 +233,68 @@ def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKET
         rec.update(kw)
         evs.append(rec)
 
-    for k in range(N):
-        col = note[:, k]
-        on = onset[:, k]
-        du = dur[:, k] if dur is not None else None
-        for t in range(T):
-            prev = col[t - 1] if t > 0 else 0
-            if col[t] > 0.5 and (prev < 0.5 or (use_onset and on[t] > 0.5)):
-                b = int(round(float(vel[t, k])))
-                b = max(0, min(vel_buckets - 1, b))
-                v = int(round(b * 127.0 / (vel_buckets - 1)))
-                add(t, "note_on", note=k + NOTE_MIN, velocity=max(1, v))
-                if du is not None and off_from == "dur":
-                    # 时长头口径（旧）：off = 起音 + exp(dur)。
-                    # clamp 防早期 epoch/异常 logit 的 expm1 溢出
-                    d = float(np.expm1(np.clip(du[t], -10.0, 12.0)))
-                    off_t = t + max(1, int(round(d)))
-                    if off_t < T:
-                        add(off_t, "note_off", note=k + NOTE_MIN)
-            elif col[t] < 0.5 and prev > 0.5:
-                # 下降沿口径（默认）：note 列本身已过平滑 + 最短音清理，边界可直接用。
+    def add_on(t, k):
+        b = int(round(float(vel[t, k])))
+        b = max(0, min(vel_buckets - 1, b))
+        v = int(round(b * 127.0 / (vel_buckets - 1)))
+        add(t, "note_on", note=k + NOTE_MIN, velocity=max(1, v))
+
+    nb = note > 0.5
+    if use_onset:
+        # 旧路径（onset 头驱动重触发）：逐帧判断，慢但语义完整
+        for k in range(N):
+            col = nb[:, k].astype(np.int8)
+            on = onset[:, k]
+            du = dur[:, k] if dur is not None else None
+            for t in range(T):
+                prev = col[t - 1] if t > 0 else 0
+                if col[t] > 0 and (prev < 1 or on[t] > 0.5):
+                    add_on(t, k)
+                    if du is not None and off_from == "dur":
+                        d = float(np.expm1(np.clip(du[t], -10.0, 12.0)))
+                        off_t = t + max(1, int(round(d)))
+                        if off_t < T:
+                            add(off_t, "note_off", note=k + NOTE_MIN)
+                elif col[t] == 0 and prev > 0:
+                    add(t, "note_off", note=k + NOTE_MIN)
+    else:
+        # 向量化路径（默认）：所有键的升降沿一次求出来（每段 88×T 的 python
+        # 逐帧循环是推理 137ms/段的主要开销，换成 numpy 边沿后 ~1ms）
+        z = np.zeros((1, N), dtype=np.int8)
+        d = np.diff(np.vstack([z, nb.astype(np.int8), z]), axis=0)
+        st = np.nonzero(d == 1)                   # (t 数组, 键数组)
+        en = np.nonzero(d == -1)
+        os_ = np.lexsort((st[0], st[1]))          # 按键再按时间分组
+        oe_ = np.lexsort((en[0], en[1]))
+        ts, ks = st[0][os_], st[1][os_]
+        te, ke = en[0][oe_], en[1][oe_]
+        if len(ts) != len(te) or not np.array_equal(ks, ke):
+            # 清理后每列应 start/end 交替且配平；万一不配平（异常输入）就退快照
+            n = min(len(ts), len(te))
+            ts, ks, te = ts[:n], ks[:n], te[:n]
+        durs = None
+        if dur is not None and off_from == "dur":
+            # 时长头口径：off = 起音 + exp(dur)（clamp 防异常 logit 的 expm1 溢出）
+            durs = np.expm1(np.clip(np.asarray(dur)[ts, ks].astype(np.float64),
+                                    -10.0, 12.0))
+        for i in range(len(ts)):
+            k, t_on = int(ks[i]), int(ts[i])
+            add_on(t_on, k)
+            if durs is not None:
+                off_t = t_on + max(1, int(round(float(durs[i]))))
+                if off_t < T:
+                    add(off_t, "note_off", note=k + NOTE_MIN)
+            else:
+                # 下降沿口径（默认）：note 列已过平滑 + 最短音清理，边界可直接用。
                 # 实测 off F1：下降沿 0.887 / dur 派生 0.524（最小集 12 探针，thr=0.9）
-                add(t, "note_off", note=k + NOTE_MIN)
-    # 踏板（延音）上升/下降沿
-    sus = pedal[:, 0]
-    for t in range(T):
-        prev = sus[t - 1] if t > 0 else 0
-        if sus[t] > 0.5 and prev <= 0.5:
-            add(t, "cc", controller=64, value=127)
-        elif sus[t] <= 0.5 and prev > 0.5:
-            add(t, "cc", controller=64, value=0)
+                add(int(te[i]), "note_off", note=k + NOTE_MIN)
+    # 踏板（延音）上升/下降沿（向量化）
+    sus = (pedal[:, 0] > 0.5).astype(np.int8)
+    dsus = np.diff(np.concatenate([[0], sus, [0]]))
+    for t in np.nonzero(dsus == 1)[0]:
+        add(int(t), "cc", controller=64, value=127)
+    for t in np.nonzero(dsus == -1)[0]:
+        add(int(t), "cc", controller=64, value=0)
     evs.sort(key=lambda e: e["sample"])
     return evs
 

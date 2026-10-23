@@ -114,7 +114,7 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `vst_render.py` | 离线批量渲染 MIDI→WAV（数据集在用，写盘前清 NaN）；**固定增益**（不再是逐段峰值归一化） |
 | `gain_config.py` / `gain_config.json` | 全局渲染增益标定：py 是接口+标定入口（`--calibrate` 实测并写回 json），json 是标定数据（ref_peak/target_peak/gain/标定内容/VST/时间）。渲染统一乘 `gain_config.GAIN`；换 VST 或改插件参数后必须重标 |
 | `gen_chord_dataset.py` | 一对一数据生成：`--preset ardour8` 两套源目录，深度照搬命名 |
-| `gen_scale_dataset.py` | 最小可判定数据集（do re mi fa so la xi 七音短旋律 + 11 段探针）：`dataset/scale7` → `F:\packs\scale7.pack`；探针段名 p* 必落 test 划分，专测「输入敏感性」（复述是否听输入） |
+| `gen_scale_dataset.py` | 最小可判定数据集（do re mi fa so la xi 七音旋律 + 12 段探针）。`--profile v2`（默认）：音间留 60~120ms 空隙（同音连击可度量）、时值 0.18~0.42s、力度 4 档 —— **事件级/off/力度指标只有在 v2 上才有意义**；`v1`=旧口径（紧贴、固定力度）仅供复现。探针段名 p* 必落 test 划分。产物：`dataset/scale7b` → `F:\packs\scale7b.pack` |
 | `gen_single_note_dataset.py` | 单音训练集生成（每段一个音；音高 21..108 × 5 力度档 × 4 时长档全覆盖；**不归一化**渲染，否则力度标签被峰值归一化抹掉；前置静音随机，防位置捷径） |
 | `aug_mids.py` | seg mid 派生「节奏不变」的随机变体曲（音高八度×五度 / 力度 / 抖动），内存拼装只落盘成品 |
 | `split_midi_silence.py` | 按静音间隙把长 MIDI 切成小段（seoul 数据源的来源） |
@@ -141,11 +141,11 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `ckpt_meta.py` | ckpt 契约（阶段/架构/hop/统计指纹/**渲染标定指纹**）与校验 |
 | `model_index.py` | 扫 `runs/**/*.pt` 给页面列表（含兼容性判定） |
 | `check_ckpts.py` | CLI：按「能否直接用于复述」列出所有 ckpt |
-| `inference.py` | 复述推理（加载/热替换/`infer(pcm)`） |
-| `infer_stageB.py` | 迭代去噪 + 帧→MIDI 事件 |
-| `echo_bridge.py` | 复述桥：触发、播放回弹、gap 统计 |
+| `inference.py` | 复述推理（加载/热替换/`infer(pcm)`）。两个硬口径：① 特征先落 **float16** 再归一化（训练侧 pack 就是 f16；float32 直算会让 std 极小的 bin 放大千级噪声，实测把上行音阶全判成 C4）；② note 判决阈值跟随 `ckpt["thr_note"]`（train_bridge 在 val 上扫出来的），显式传 thr 才覆盖 |
+| `infer_stageB.py` | `denoise`（rounds=1 + commit=pos，见 4.3 第 4 条）+ `frames_to_events`（off 默认走 note 下降沿 `off_from="edge"`：实测 off F1 0.89 vs dur 派生 0.52；边沿求解已向量化，推理 137→42ms/段） |
+| `echo_bridge.py` | 复述桥：触发、播放回弹、gap 统计（默认 rounds=1 / init=zero / commit=pos / thr 跟随 ckpt） |
 | `eval_stageA.py` | 阶段A 三种掩码口径评估 |
-| `eval_echo_gap.py` | 离线量复述 gap（与页面同口径） |
+| `eval_echo_gap.py` | 离线量复述 gap（与页面同口径）：wav → `PianoInference.infer` → on/off 双侧事件指标（P/R/F1、Δt、力度 MAE、dur MAE、no_off）。默认 rounds=1/init=zero/commit=pos，阈值跟 ckpt |
 | `recorder.py` | 实时采集（RMS 触发、MIDI+音频同时钟） |
 | `midi_input.py` | MIDI 输入（会话+槽位、幂等） |
 | `sessions.py` | 会话/TTL 管理 |
@@ -192,6 +192,18 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
    上下文，模型据此把后续音符也判静音（真实模型帧 F1 0.746→0.037，且不同
    输入收敛成同一串音——这就是"复述不管输入都吐一样内容"的根因）。
    动这两个默认值之前先跑 `test_denoise_proto.py` 与 `_diag_fix.py`。
+
+5. **note 判决阈值必须从数据里扫（不是 0.5）**：自动 `pos_weight=(1-q)/q`
+   把正例概率压在 0.5 附近（贝叶斯最优 p*≈0.5），边界糊 → 0.5 直出大量误触发。
+   `train_bridge` 每个 epoch 在 val 上扫 `THR_SWEEP`，把事件级 F1 最优的阈值
+   写进 `ckpt["thr_note"]`，`inference`/`echo_bridge` 自动跟随（显式 thr 才覆盖）。
+   实测 scale7b：thr 0.5→0.98，事件级 on F1 0.65→0.92。
+
+6. **验收口径**（"一般水平"的线，2026-10-24 scale7b_b2 实测达到）：
+   `eval_echo_gap.py --limit 30`（18 随机旋律 + 12 探针，全 test 划分）→
+   on F1 0.920（P 0.933/R 0.930）、Δt 10.1ms、力度 MAE 9.4、off F1 0.829、
+   dur MAE 55.6ms、no_off 0/164、42ms/段。低于这条线先查
+   `thr_note`/特征 f16 对齐/off_from，再动模型。
 
 ## 协助用户处理模型问题
 - 要判定模型性能，不得偏信注释，需要用事实说话，

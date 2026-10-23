@@ -40,11 +40,14 @@ def load_gt(events_path):
             if not line:
                 continue
             e = json.loads(line)
-            if e.get("status") == "note_on":
+            st = e.get("status")
+            # note_off 也必须收：_gap 的 off 侧指标（off_f1 / dur_mae / no_off）
+            # 全靠它，只收 note_on 会让 off 指标恒为 0（看起来像模型不会止音）
+            if st in ("note_on", "note_off"):
                 user.append({"sample": int(e.get("sample", 0)),
                              "note": int(e["note"]),
-                             "velocity": int(e.get("velocity", 100)),
-                             "on": True})
+                             "velocity": int(e.get("velocity", 0)),
+                             "on": st == "note_on"})
     return user
 
 
