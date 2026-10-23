@@ -16,6 +16,11 @@ ckpt_meta.py -- ckpt 契约：保证「训练保存的 pt」「model.py 的架�
   data_root   训练数据根（提示用）
   gain_sig    渲染标定指纹（gain_config.json：gain/ref_peak/标定内容/插件）
   render_gain 标定参数明细（溯源：gain / ref_peak / 插件 / 标定时间）
+  train_hparams 训练口径超参摘要（掩码课程/损失权重/vel_mode 等，见
+               HPARAM_KEYS）——「同架构同数据不同课程」训出来的模型也不可
+               直接对比（如 tail_prob 0 与 0.3），这个摘要让 ckpt 单独被
+               拷走时也答得上「什么条件训的」
+  hparams_sig 上面摘要的 md5 指纹（run 列表/A-B 对比用）
 
 校验发生在两处：
   * inference._build()  —— 加载前，不通过就保留旧模型并报错；
@@ -31,6 +36,15 @@ FORMAT = 1
 ECHO_STAGE = "B"          # 复述只接受「音频条件」模型
 ECHO_HOP_MS = 5.0
 ECHO_N_VEL = 32
+
+# 训练口径超参：这些键「变了 = 同架构同数据训出来的模型也不可直接对比/
+# 复用」。掩码课程（mask_*/tail_prob）改变输入分布；损失权重与 vel_mode
+# 改变监督语义；window/stride 改变样本切分；lr/batch 影响收敛。只作摘要
+# 记录与指纹，不参与兼容性硬校验（硬校验只针对架构/hop/stats/标定）。
+HPARAM_KEYS = ("mask_rate", "mask_min", "tail_prob", "note_pw", "onset_pw",
+               "pw_clip", "vel_mode", "lam", "aux_w", "aux_pw",
+               "audio_dropout", "window", "stride", "batch", "lr",
+               "hop_ms", "n_vel", "dropout", "audio_dim", "seed")
 
 _REF_CACHE = {}
 
@@ -78,11 +92,37 @@ def gain_info():
         return "", {}
 
 
+def hparams_from_args(args):
+    """从训练 args 里挑「口径相关」超参（定义模型学到了什么）。
+
+    只收 args 里实际出现的键（不同脚本参数集不同），缺键不补默认值；
+    旧脚本/旧 ckpt 没有这些键时返回空 dict。浮点 round 到 1e-6 保证
+    同一意图两次运行指纹一致（如 lr=0.0002 不会因序列化抖动变指纹）。
+    """
+    args = args or {}
+    hp = {}
+    for k in HPARAM_KEYS:
+        v = args.get(k)
+        if v is None:
+            continue
+        hp[k] = round(v, 6) if isinstance(v, float) else v
+    return hp
+
+
+def hparams_sig(hp):
+    """训练口径超参摘要 -> md5 指纹（空摘要返回空串）。"""
+    if not hp:
+        return ""
+    blob = json.dumps(hp, sort_keys=True, ensure_ascii=False)
+    return hashlib.md5(blob.encode("utf-8")).hexdigest()
+
+
 def make_contract(stage, model, args=None, stats_path=None, preset=None,
                   model_cfg=None, hop_ms=ECHO_HOP_MS, extra=None):
     """训练侧调用：生成要写进 ckpt 的契约。"""
     sd = model.state_dict() if hasattr(model, "state_dict") else {}
     gsig, ginfo = gain_info()
+    hp = hparams_from_args(args)
     c = {
         "format": FORMAT,
         "stage": stage,
@@ -101,6 +141,10 @@ def make_contract(stage, model, args=None, stats_path=None, preset=None,
         # 必须重训（不重训时靠这个指纹发现）。
         "gain_sig": gsig,
         "render_gain": ginfo,
+        # 训练口径超参摘要 + 指纹（见 HPARAM_KEYS）：ckpt 单独被拷走时
+        # 也答得上「什么条件训的」；同指纹 = 同口径，可直接对比指标
+        "train_hparams": hp,
+        "hparams_sig": hparams_sig(hp),
         "trained_at": round(time.time(), 3),
     }
     if extra:
@@ -224,6 +268,16 @@ def verify(ck, stats_path=None, expect_stage=ECHO_STAGE, need_torch=True):
 
     if not con:
         warnings.append("旧 ckpt 没有契约字段，只能按架构判断（建议重训）")
+
+    # 7) 训练口径超参（信息项，不参与硬校验）：有指纹 = 可与同指纹 run 直接
+    #    对比；没有 = 旧 ckpt，只能靠 train.log 人肉核对条件
+    hsig = con.get("hparams_sig") or ""
+    info["hparams_sig"] = hsig[:8]
+    if con.get("train_hparams"):
+        info["train_hparams"] = con["train_hparams"]
+    elif con:
+        warnings.append("旧 ckpt 没记录训练口径超参（train_hparams），"
+                        "无法确认与其它 run 是否同条件（掩码课程/损失权重）")
 
     return {"ok": not errors, "errors": errors, "warnings": warnings,
             "info": info}

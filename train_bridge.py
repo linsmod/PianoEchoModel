@@ -27,6 +27,7 @@ import argparse
 import glob
 import json
 import os
+import random
 import sys
 import time
 
@@ -43,6 +44,17 @@ from ckpt_meta import make_contract             # noqa: E402
 from metrics_stageA import MaskSampler          # noqa: E402
 from model import build_model                   # noqa: E402
 from stageA_loss import _wmean, compute_loss    # noqa: E402
+
+
+def set_seed(seed):
+    """全局种子：掩码课程/初始化/DataLoader 全部可复现（seed 记进 args ->
+    ckpt 契约的 train_hparams，换 seed 的 run 指纹会不同）。"""
+    seed = int(seed)
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 from train_acoustic import AcousticProxy, masked_db_loss    # noqa: E402
 
 # 音频输入维度：mel(128) + cqt(128) + flux(128)。flux 是 log-CQT 的半波
@@ -56,6 +68,14 @@ def sample_masks(B, T, device, rate, seed=None):
     if seed is None:
         seed = int(torch.randint(0, 10 ** 6, (1,)).item())
     return MaskSampler("random", rate=rate, seed=seed)(B, T, 88, 3, device)
+
+
+def sample_tail_masks(B, T, device):
+    """tail 课程：后半段全掩（过去可见、未来要补），与 eval 的
+    MaskSampler("tail") 同口径。随机 rate 掩码只覆盖「随机填空」，
+    推理里的续写/回声尾部是「前缀可见 + 后续全掩」，不把这个条件
+    纳入训练分布，模型在 tail 场景下没有见过，续写质量没保障。"""
+    return MaskSampler("tail")(B, T, 88, 3, device)
 
 
 def _norm(x, mean, std, eps=1e-6):
@@ -324,6 +344,13 @@ def main():
     ap.add_argument("--mask_min", type=float, default=0.6,
                     help="mask 下限：每批在 [mask_min, mask_rate] 随机采样，"
                          "让训练覆盖推理的填空条件（旧行为 mask_min=mask_rate=0.6）")
+    ap.add_argument("--tail_prob", type=float, default=0.0,
+                    help="每批以该概率改用 tail 掩码（后半段全掩：过去可见、"
+                         "未来要补），把续写/回声尾部条件纳入训练分布；"
+                         "0=关闭（旧行为，纯随机率课程）")
+    ap.add_argument("--seed", type=int, default=1234,
+                    help="全局种子（掩码课程/初始化/DataLoader 可复现）；"
+                         "换 seed = 换训练口径，契约指纹会不同")
     ap.add_argument("--tag", default="bridge1")
     ap.add_argument("--out", default="runs/bridge")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -339,6 +366,7 @@ def main():
     ap.add_argument("--pack", required=True,
                     help="单文件打包数据（packio PACKv01，必填）")
     args = ap.parse_args()
+    set_seed(args.seed)
 
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     pck = args.proxy if os.path.isabs(args.proxy) else os.path.join(HERE, args.proxy)
@@ -493,9 +521,14 @@ def main():
             # mask 课程：每批随机 [mask_min, mask_rate]，让"全遮蔽纯音频填空"
             # （推理协议的实际条件）进入训练分布；固定 0.6 时模型永远有 40%
             # 真值可抄，fill 模式分布外，复述时输出系统性偏低（实测 0 输出）
-            rate = float(np.random.uniform(args.mask_min, args.mask_rate))
-            masks = {k: v.to(device) for k, v in
-                     sample_masks(B, T, device, rate).items()}
+            if args.tail_prob > 0 and np.random.random() < args.tail_prob:
+                # tail 课程：前缀可见、后半段全掩（续写/回声尾部的推理条件）
+                masks = {k: v.to(device) for k, v in
+                         sample_tail_masks(B, T, device).items()}
+            else:
+                rate = float(np.random.uniform(args.mask_min, args.mask_rate))
+                masks = {k: v.to(device) for k, v in
+                         sample_masks(B, T, device, rate).items()}
             # pos_weight 自动推导（每个 batch 按实际监督格统计）：
             # w*=(1-q)/q 使贝叶斯最优概率落在 0.5 阈值上，换数据不用重调
             cell = masks["note"] & pad.bool().unsqueeze(-1)

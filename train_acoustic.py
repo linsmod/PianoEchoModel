@@ -24,6 +24,7 @@ import argparse
 import glob
 import json
 import os
+import random
 import sys
 import time
 
@@ -41,6 +42,17 @@ from ckpt_meta import make_contract      # noqa: E402
 
 N_KEYS = 88
 NOTE_MIN = 21
+
+
+def set_seed(seed):
+    """全局种子：初始化/DataLoader/窗口采样可复现（seed 记进 args ->
+    ckpt 契约的 train_hparams，换 seed 的 run 指纹会不同）。"""
+    seed = int(seed)
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 
 # ---------------------------------------------------------------- 数据
@@ -318,6 +330,9 @@ def main():
                     choices=["cummax", "last_onset"],
                     help="vel_now 口径：last_onset=最近一次 onset 前向填充"
                          "（修抬键后轻触重触的信息丢失）；cummax=历史最大（旧口径，仅对照）")
+    ap.add_argument("--seed", type=int, default=1234,
+                    help="全局种子（初始化/DataLoader 可复现）；"
+                         "换 seed = 换训练口径，契约指纹会不同")
     ap.add_argument("--init", default="",
                     help="warm start：加载 ckpt 的模型权重（特征口径变更后的微调；"
                          "不恢复 opt/best/history，best 重置，按 --ft_lr 重建调度）")
@@ -327,6 +342,7 @@ def main():
                     help="单文件打包数据（packio PACKv01，必填）")
     ap.add_argument("--log_every", type=int, default=20, help="每多少 step 报一次进度")
     args = ap.parse_args()
+    set_seed(args.seed)
 
     cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
@@ -478,6 +494,7 @@ def main():
             acfg = {"n_bins": n_bins, "d": args.d,
                     "n_layers": args.layers, "window": args.window}
             ck = {"model": model.state_dict(), "cfg": acfg,
+                  "args": vars(args),
                   "vel_mode": args.vel_mode,
                   "contract": make_contract(
                       "acoustic", model, args=vars(args),
