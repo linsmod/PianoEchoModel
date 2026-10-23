@@ -1,5 +1,6 @@
 # PianoSoundLLM
 
+
  - 声学模型（acoustic）用于固化VST的声学特性，需要MIDI数据集配合
  - 主模型（bridge）使用固化的声学模型，用于复述或续写。 模型的输入是MIDI+该MIDI经上述VST渲染后的音频（其一或Both）。
  - 主模型依赖声学模型，如果声学模型的数据集变化，需要顺次训练，一般不依赖旧声学模型。
@@ -17,9 +18,8 @@ cd "h:\迅雷下载\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\free
 一阶段，采样框架基础，
 界面：server.py + static/piano.html
 
-二阶段 PianoSoundLLM.md
+二阶段 训练 PianoSoundLLM
 训练数据集：MIDI -> 数据量少时用脚本衍生 -> vst渲染 -> 训练数据（PACK格式）
-
 
 ## 环境
 torch：pytorch.bat
@@ -27,6 +27,9 @@ torch：pytorch.bat
 ## 默认VST
 Pianoteq 6
 
+
+## 一个包含模型定位和数据要求的讨论
+[text](<diray/2026-10-23 QA1.md>)
 
 
 
