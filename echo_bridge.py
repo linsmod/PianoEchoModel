@@ -18,6 +18,8 @@ import time
 import traceback
 import uuid
 
+import math
+
 import numpy as np
 
 from inference import PianoInference
@@ -79,6 +81,10 @@ class EchoBridge(object):
             device=self.cfg.get("device"), rounds=int(self.cfg["rounds"]),
             init=self.cfg["init"], thr=float(self.cfg["thr"]),
             min_on=int(self.cfg["min_on"]), min_off=int(self.cfg["min_off"]))
+        # 用户/默认的复述窗（秒）。模型就绪后 _sync_seconds 把它收到模型
+        # 训练窗以内；记着这个"用户值"，热替换到更大训练窗的模型时按它恢复。
+        self._secs_user = float(self.cfg["seconds"])
+        self._warned_no_window = False
         # 自动触发 + 状态推送线程：构造时常驻。以前由 configure() 懒启动——
         # 页面不点复述就永远没有推送，echo 卡片会冻结在加载初值。空转成本只是
         # 每 0.2s 一次状态签名比对，有变化才经 SSE 推帧（页面不再轮询
@@ -106,6 +112,12 @@ class EchoBridge(object):
                 self.enabled = bool(v)
             elif k == "auto":
                 self.auto = bool(v)
+            elif k == "seconds":
+                # 记住用户显式设的窗：_sync_seconds 在此基础上与模型训练窗
+                # 取小，热替换到支持更长窗的模型时按它恢复。cfg 里放的仍是
+                # 裁剪后的值（页面听取范围读的就是它）。
+                self._secs_user = float(v)
+                self.cfg["seconds"] = self._clamp_seconds(float(v))
             elif k in self.cfg:
                 base = DEFAULTS[k]
                 if isinstance(base, int):
@@ -120,6 +132,46 @@ class EchoBridge(object):
         else:
             self._last_use = time.monotonic()
         return self.state()
+
+    # ---------------- 复述窗 ↔ 模型训练窗 ----------------
+    def _clamp_seconds(self, sec):
+        """秒数裁剪到模型训练窗：训练窗帧数 × hop 折合秒数，向下取整到
+        整秒（512 帧 × 6ms = 3.072s → 3.0s，实际约 497 帧，留足余量）。
+        模型没记录训练窗（旧 ckpt 无 args.window）时原样返回。"""
+        mx = getattr(self.infer, "max_seconds", None)
+        if mx:
+            sec = min(sec, max(1.0, math.floor(mx)))
+        return sec
+
+    def _sync_seconds(self):
+        """模型就绪后把复述窗收进训练窗（_auto_loop 每 0.2s 巡检 + trigger
+        入口各调一次）。
+
+        位置嵌入与因果注意力只在训练窗 [0, window) 内训过（bridge 默认
+        window=512 帧）：5s 窗 @6ms ≈ 830 帧，超出的帧 pos_emb 是随机
+        初始化、从未拿到梯度，纯分布外。前端听取范围直接读
+        state().cfg.seconds（piano.html 的 rollListenMs），所以这里改
+        cfg 即改前端；热替换到更大训练窗的模型时按 _secs_user 恢复。
+        """
+        mx = getattr(self.infer, "max_seconds", None)
+        if not mx:
+            if self.infer.ready and not self._warned_no_window:
+                self._warned_no_window = True
+                _perr("ckpt 没有记录训练窗（args.window），复述窗不做裁剪："
+                      "长窗可能走在位置嵌入分布外")
+            return
+        target = self._clamp_seconds(self._secs_user)
+        if abs(target - float(self.cfg["seconds"])) > 1e-9:
+            self.cfg["seconds"] = target
+            try:
+                self._push_state()
+            except Exception as e:      # noqa: BLE001
+                _perr("推送复述状态失败: %s: %s" % (type(e).__name__, e))
+
+    def _eff_seconds(self):
+        """实际听取秒数：cfg 值，但不超模型训练窗。防「模型刚就绪、
+        _auto_loop 还没巡检到」这一拍用长窗去推理。"""
+        return self._clamp_seconds(float(self.cfg["seconds"]))
 
     def state(self, since_t=None):
         m = self.model_status()
@@ -186,6 +238,7 @@ class EchoBridge(object):
         m = s.get("model") or {}
         last = s.get("last") or {}
         svc = s.get("service") or {}
+        cfg = s.get("cfg") or {}
         w = m.get("watch") or {}
         # 模型身份字段（epoch/ckpt_time/watch.reloads…）必须进签名：训练脚本热
         # 替换同一个 best.pt 时路径不变、ready 仍是 True，少了它们签名不变，
@@ -197,6 +250,7 @@ class EchoBridge(object):
                 m.get("ready"), m.get("error"), last.get("t"),
                 m.get("epoch"), m.get("ckpt_time"), m.get("load_sec"),
                 m.get("device"),
+                cfg.get("seconds"),
                 w.get("reloads"), w.get("error"), w.get("loaded_mtime"))
 
     # ---------------- 播放（每批一套） ----------------
@@ -455,7 +509,8 @@ class EchoBridge(object):
         self._push_state()
         t_start = time.monotonic()
         try:
-            sec = float(self.cfg["seconds"])
+            self._sync_seconds()   # 模型就绪/热替换后把复述窗收进训练窗
+            sec = self._eff_seconds()
             pcm, s0, sr = self.engine.echo_audio(sec)
             if pcm.size < sr * 0.5:
                 self._err_req = rid
@@ -586,6 +641,7 @@ class EchoBridge(object):
         while True:
             time.sleep(0.2)
             try:
+                self._sync_seconds()   # 模型就绪后把复述窗收进训练窗
                 # 复述状态变化经 SSE 推送（页面不再轮询 /api/echo/state）：模型
                 # 加载完成/出错、开关切换、忙碌变化都在 0.2s 内到达卡片。推理
                 # 结果（last.t）另在 trigger() 里即时推过，这里兜底补推。

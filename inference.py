@@ -50,6 +50,9 @@ class PianoInference(object):
         self.chunk = int(chunk)
 
         self.model = None
+        self.max_frames = None       # 训练窗帧数（ckpt args.window，就绪后可知）
+        self.max_seconds = None      # 训练窗折合秒数：推理序列超过即分布外
+                                     # （位置嵌入/注意力只在 [0,window) 内训过）
         self._torch = None
         self._denoise = None
         self._frames_to_events = None
@@ -88,6 +91,9 @@ class PianoInference(object):
                 "ckpt_time": self.ckpt_time,
                 "epoch": self.epoch,
                 "hop_ms": self.hop_ms,
+                "max_frames": self.max_frames,
+                "max_seconds": (round(self.max_seconds, 3)
+                                if self.max_seconds else None),
                 "compat": self.compat,
                 "watch": self.watch_status()}
 
@@ -165,11 +171,20 @@ class PianoInference(object):
         model.eval()
         ep = ck_cpu.get("epoch")
         hop = float((ck_cpu.get("contract") or {}).get("hop_ms") or 0) or None
+        # 训练窗（ckpt args.window）：位置嵌入与因果注意力只在 [0, window) 内
+        # 训过，推理序列超过它就是分布外（pos_emb[window:] 是随机初始化、
+        # 从未拿到梯度）。按 ckpt 的 hop 折算秒数；hop 缺失（旧 ckpt）时按
+        # 当前 hop 口径折算。契约里没有 window，只在 args 里。
+        _win = (ck_cpu.get("args") or {}).get("window")
+        max_frames = int(_win) if _win else None
+        max_seconds = (max_frames * (hop or self.hop_ms) / 1000.0
+                       if max_frames else None)
         del ck_cpu
         return {"torch": torch, "model": model, "device": dev,
                 "denoise": denoise, "frames_to_events": frames_to_events,
                 "stats": stats, "sec": time.time() - t0, "epoch": ep,
-                "hop_ms": hop}
+                "hop_ms": hop, "max_frames": max_frames,
+                "max_seconds": max_seconds}
 
     def _swap(self, new):
         """把新模型换上去（锁内）：正在跑的推理用旧模型跑完，之后的请求用新的。"""
@@ -186,6 +201,14 @@ class PianoInference(object):
             self.error = ""
             self._loaded_sig = self._file_sig()
             self.epoch = new["epoch"]
+            self.max_frames = new.get("max_frames")
+            self.max_seconds = new.get("max_seconds")
+            # 去噪分块也收进训练窗：块内位置 0..window-1 才全在训练分布内
+            # （旧 chunk=1024 > 512 训练窗时，块内后半段的位置嵌入没训过；
+            # 块长=训练窗时每块就是一个完整的训练条件）
+            mf = self.max_frames
+            if mf:
+                self.chunk = min(self.chunk, int(mf))
             if self._hop_override is None:      # hop 跟随 ckpt 契约自适应
                 self.hop_ms = float(new.get("hop_ms") or HOP_MS)
             try:
