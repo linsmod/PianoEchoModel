@@ -55,16 +55,22 @@ class EchoBridge(object):
         self.auto = False
         self.busy = False
         self.last = None          # 最近一次结果（给页面显示）
+        # 最近几批结果（新的在前）。**一批 = 一次复述结果 = 一份独立状态**：
+        # 页面卷帘上可能同时叠着两批（旧批还没滑出窗、新批已经到了），单一
+        # last 槽只给"最新那批"，旧批的音符/播放进度/存档状态全丢——它们会
+        # 落到新批头上（后批的音符被当成已播，前批的还在响）。
+        self.batches = []
+        self._batch_max = 8
         self._active_id = None    # 正在推理的请求 id（状态帧关联用）
         self._err_req = None      # 最近一次失败的请求 id（错误帧关联用）
         self.count = 0
         self.error = ""
         self._cancel = threading.Event()
         self._echoed_to = 0        # 已复述到的绝对采样点（游标，防重复播放）
-        self._play_thread = None   # 当前播放线程（互斥用）
-        self._play_gen = 0         # 播放代次：旧线程即使迟醒也不会再发声
-        self._play_t0 = None       # 最近一批回弹的起点（单调钟；页面换算预测位置用）
-        self._echo_held = {}       # 回声正按着的音 -> 起音时刻（跨窗放行 off 用）
+        self._plays = {}          # 批次 id -> {"cancel": Event, "thread": Thread}
+                                  # 每批自己一套播放状态：新批次**不打断**旧批次
+        self._echo_held = {}       # 回声正按着的音 -> {"t": 起音时刻, "batch": 批次 id}
+                                  # （跨窗放行 off 用；批次 id 记清是谁按着的）
         self._last_fire = 0.0
         self._last_use = 0.0
         self._thread = None
@@ -118,10 +124,27 @@ class EchoBridge(object):
     def state(self, since_t=None):
         m = self.model_status()
         last = self.last
-        if since_t is not None and last is not None \
-                and float(last.get("t") or 0.0) <= float(since_t):
-            # 页面已经见过这一次结果：整批预测不必反复重传
-            last = {k: v for k, v in last.items() if k != "all_events"}
+        if last is not None:
+            # 事件本体在 batches 里（每批一份），last 只留摘要——状态帧每 0.2s
+            # 推一次，整批事件塞进来就是白烧带宽
+            last = {k: v for k, v in last.items()
+                    if k not in ("all_events", "_sent")}
+        # 批次列表：页面要同时看几批（卷帘右半屏可能叠着两批）。事件本体
+        # 只在"还没送出去"的那批里带——送过就不再重复（页面按 request_id
+        # 去重，自己攒着这一份）。
+        batches = []
+        newest = self.batches[0] if self.batches else None
+        for b in self.batches:
+            e = {k: v for k, v in b.items()
+                 if k not in ("all_events", "_sent")}
+            seen = since_t is not None \
+                and float(b.get("t") or 0.0) <= float(since_t)
+            # 最新那批永远带着事件：页面重连时靠它把卷帘上的模型输出重建
+            # 出来（旧实现靠 last.all_events 同理）。其余批次只在"还没送出"
+            # 时带一次。
+            if (not b.get("_sent") or b is newest) and not seen:
+                e["all_events"] = b.get("all_events") or []
+            batches.append(e)
         return {"enabled": self.enabled, "auto": self.auto, "busy": self.busy,
                 "count": self.count, "error": self.error,
                 "active_request_id": (self._active_id if self.busy else None),
@@ -137,7 +160,8 @@ class EchoBridge(object):
                 "cfg": {k: self.cfg[k] for k in
                         ("seconds", "rounds", "init", "lead_ms", "tol_ms",
                          "max_notes", "auto_gap", "cooldown")},
-                "last": last}
+                "last": last,
+                "batches": batches}
 
     def _push_state(self):
         """把复述状态广播给所有 SSE 订阅者（页面卡片/预测刷新用）。
@@ -148,6 +172,10 @@ class EchoBridge(object):
         """
         try:
             self.engine._broadcast({"kind": "echo", "state": self.state()})  # noqa: SLF001
+            # 送出去的批次不再重复带事件（帧小；页面按 request_id 去重）
+            for b in self.batches:
+                if not b.get("_sent"):
+                    b["_sent"] = True
         except Exception as e:      # noqa: BLE001
             _perr("推送复述状态失败: %s: %s" % (type(e).__name__, e))
 
@@ -171,46 +199,59 @@ class EchoBridge(object):
                 m.get("device"),
                 w.get("reloads"), w.get("error"), w.get("loaded_mtime"))
 
-    # ---------------- 播放 ----------------
+    # ---------------- 播放（每批一套） ----------------
     def _stop_play(self):
-        """停掉正在播放的线程（join 有超时；迟醒的旧线程靠代次检查拦住）。"""
+        """停掉所有正在播放的批次（panic 用）。
+
+        停完顺手清掉"还按着的音"：模型挂着的音必须补 off，否则引擎里一直
+        亮着、页面卷轴上留着无结尾的条。
+        """
         self._cancel.set()
-        th = self._play_thread
-        if th is not None:
-            th.join(timeout=0.3)
-        self._play_thread = None
+        for p in list(self._plays.values()):
+            p["cancel"].set()
+        for p in list(self._plays.values()):
+            th = p.get("thread")
+            if th is not None:
+                th.join(timeout=0.3)
+        self._plays.clear()
 
-    def _alive(self, gen):
-        """本轮播放是否还有效：没被 panic/停止，且没有被更新的播放取代。"""
-        return not self._cancel.is_set() and self._play_gen == gen
-
-    def _play(self, events, sr):
+    def _play(self, events, sr, rid=None, t0=None):
         """按事件时间重新弹一遍（port=PORT_ECHO 即 MIDI3，不计进 gap 的
         ground truth）。
 
+        **每批自己一套播放状态**（cancel + 线程），新批次**不打断**旧批次：
+        以前"来一批就掐掉上一批"，上一批还没轮到的音就此永远不响。两批的
+        输出允许盖在一起同时播——用户自己控制输入时机。
+
+        排期基准 = now+lead（每批都一样，和第一批同一套逻辑）：整批输出
+        从 now+lead 起按批内相对时序回弹。t0 由调用方算好传进来——**显示
+        和发声必须是同一个基准**，页面上画的位置 = 实际发声的位置。
+        返回 t0（单调钟），trigger() 换算成墙钟给页面画位置。
+
         播放期间把引擎回写音频静音（set_echo_mute），否则模型下一轮会把自己
         上轮回弹的声音当输入再转写一遍，auto 模式下形成回声反馈。
-        互斥用「代次」：join 有超时，迟醒的旧线程靠 _alive 保证不会再发声。
         """
-        # 先升代次再停旧播放：旧线程哪怕正在 finally 里也会立刻失效，
-        # 不会跟着 all_notes_off 把新一轮还要用的挂音杀掉的竞态
-        self._play_gen += 1
-        gen = self._play_gen
-        self._stop_play()
-        self._cancel.clear()
         notes = [e for e in events if e.get("status") == "note_on"]
         if len(notes) > int(self.cfg["max_notes"]):
             keep = {id(e) for e in notes[:int(self.cfg["max_notes"])]}
             events = [e for e in events
                       if e.get("status") != "note_on" or id(e) in keep]
-        lead = float(self.cfg["lead_ms"]) / 1000.0
-        t0 = time.monotonic() + lead
-        self._play_t0 = t0          # 供 trigger() 换算成墙钟（页面 MIDI 时间线的预测基准）
+        self._cancel.clear()        # panic 之后又来一批：解除全局停止标记
+        rid = rid or ("p" + uuid.uuid4().hex[:8])
+        if t0 is None:
+            t0 = time.monotonic() + float(self.cfg["lead_ms"]) / 1000.0
         hold_max = float(self.cfg["seconds"])   # 一个复述窗内没有 off 就强释
-        # 起音就登记（同步，不等播放线程）：游标过滤要据此放行"跨窗迟来的 off"
+        cancel = threading.Event()
+        # 起音就登记（同步，不等播放线程）：这一批挂着的音要记清是谁按着的，
+        # 止音迟到（下一批才来）时按它放行
         for e in events:
             if e.get("status") == "note_on":
-                self._echo_held[int(e["note"])] = time.monotonic()
+                self._echo_held[int(e["note"])] = {"t": time.monotonic(),
+                                                  "batch": rid}
+
+        def alive():
+            """本批播放是否还有效：没被 panic/停止。"""
+            return not cancel.is_set() and not self._cancel.is_set()
 
         def run():
             try:
@@ -220,22 +261,28 @@ class EchoBridge(object):
                     _perr("set_echo_mute(True) 失败: %s: %s"
                           % (type(e).__name__, e))
                 for e in events:
-                    if not self._alive(gen):
+                    if not alive():
                         break
                     due = t0 + float(e.get("t_sec", 0.0))
                     dt = due - time.monotonic()
-                    if dt > 0:
-                        time.sleep(dt)
-                    if not self._alive(gen):
+                    while dt > 0 and alive():
+                        # 分片睡：取消时能及时醒（一次睡到底的话 panic 要等
+                        # 整段睡完才生效）
+                        time.sleep(min(0.05, dt))
+                        dt = due - time.monotonic()
+                    if not alive():
                         break
                     st = e.get("status")
                     if st == "note_on":
                         n = int(e["note"])
-                        self._echo_held[n] = time.monotonic()   # 起音时刻起算
+                        self._echo_held[n] = {"t": time.monotonic(),
+                                              "batch": rid}   # 起音时刻起算
                         self.engine.note_on(n, int(e.get("velocity", 100)),
                                             port=PORT_ECHO)
                     elif st == "note_off":
                         n = int(e["note"])
+                        # 无条件摘掉：off 可能来自**下一批**（起音在上一批、
+                        # 止音跨窗才到），这个音到这里就该结束
                         self._echo_held.pop(n, None)
                         self.engine.note_off(n, port=PORT_ECHO)
                 # 还挂着的音（本批没给 off）：等它真正的 off 在后续窗口出现
@@ -243,14 +290,16 @@ class EchoBridge(object):
                 # 一个 off——那会把"模型没预测止音"的缺陷盖掉。
                 # 只有挂超一个复述窗还没有 off 的才强释，并打出来让人看见。
                 stuck = []
-                for n, t_start in list(self._echo_held.items()):
-                    if not self._alive(gen):
+                for n, info in list(self._echo_held.items()):
+                    if not alive():
                         break
+                    t_start = float(info.get("t") or 0.0)
                     dt = t_start + hold_max - time.monotonic()
-                    while dt > 0 and self._alive(gen):
+                    while dt > 0 and alive():
                         time.sleep(min(0.05, dt))
                         dt = t_start + hold_max - time.monotonic()
-                    if self._alive(gen) and self._echo_held.get(n) == t_start:
+                    if alive() and \
+                            self._echo_held.get(n, {}).get("t") == t_start:
                         self._echo_held.pop(n, None)
                         self.engine.note_off(n, port=PORT_ECHO)
                         stuck.append(n)
@@ -264,20 +313,14 @@ class EchoBridge(object):
                 except Exception as e:     # noqa: BLE001
                     _perr("set_echo_mute(False) 失败: %s: %s"
                           % (type(e).__name__, e))
-                # 只有「真的被停」（panic：代次没变）才全歇。被新一轮播放取代时
-                # （代次已变）不能 all_notes_off——那会杀掉还在合法等待跨窗
-                # off 的挂音，声音归属权已经交给新一轮了。
-                if self._cancel.is_set() and self._play_gen == gen:
-                    try:
-                        self.engine.all_notes_off(0)
-                    except Exception as e:     # noqa: BLE001
-                        _perr("播放结束 all_notes_off 失败: %s: %s"
-                              % (type(e).__name__, e))
+                # 这里不做 all_notes_off：被 panic 掐掉时 panic() 自己会全歇；
+                # 单批自然放完时更不能碰——会把用户正按着的音一起掐掉。
+                self._plays.pop(rid, None)     # 放完就注销（别让 _plays 无限长）
 
         th = threading.Thread(target=run, daemon=True, name="echo-play")
-        self._play_thread = th
+        self._plays[rid] = {"cancel": cancel, "thread": th}
         th.start()
-        return th
+        return t0
 
     # ---------------- gap ----------------
     def _gap(self, pred, user, sr, tol_ms=None):
@@ -433,65 +476,56 @@ class EchoBridge(object):
             s1 = s0 + int(pcm.size)
             user = self.engine.echo_notes(s0, s1)
             gap = self._gap(events, user, sr)   # gap 仍按整窗算，评估口径不变
-            new_events = []
+            # 一批 = 一个 pair：这一批输入（音频窗口）↔ 这一批输出（整窗转写）。
+            # **每批独立，不去关心前面那些批次**：输出就是模型对这一段输入的
+            # 完整转写，整批从 now+lead 起回弹、整块画在时间线右边——和第一
+            # 批完全同一套逻辑。前面那批还在响就让它响（允许多批叠着同时播），
+            # 用户自己控制输入时机。
+            # 游标 _echoed_to 只管 auto 触发判定（游标之后有没有新的用户键），
+            # 不再切分输出。
+            t0 = time.monotonic() + float(self.cfg["lead_ms"]) / 1000.0
+            play_t0 = round(time.time() + (t0 - time.monotonic()), 3)
             if play and events:
-                # 游标：只播「已复述到的位置」之后的新起音。没有它时每次触发
-                # 都把整个窗口重弹，auto 模式下历史音被反复播（"按三遍"）。
-                # note_off 只随本批新起音放行（旧音的 off 重发是空操作，还可能
-                # 误杀用户重弹的同名音）；批尾配对负责兜底补 off。
-                cut = max(self._echoed_to, s0)
-                new_events, on_keys = [], set()
-                for e in events:
-                    st = e.get("status")
-                    if st == "note_on":
-                        if s0 + float(e.get("t_sec", 0.0)) * sr >= cut:
-                            new_events.append(e)
-                            on_keys.add(int(e["note"]))
-                    elif st == "note_off":
-                        # 本批新起音的 off，或回声还挂着的音的 off（止音可能
-                        # 迟到后续窗口：跨窗/用户后才松开）。后者放行，回声的
-                        # 时长才等于模型/用户给出的真实时长，而不是被我们截断
-                        if int(e["note"]) in on_keys \
-                                or int(e["note"]) in self._echo_held:
-                            new_events.append(e)
-                    else:
-                        new_events.append(e)           # cc 踏板原样
-                if new_events:
-                    self._play(new_events, sr)
+                # 这一批自己播：新批次不打断旧批次（见 _play）
+                self._play(events, sr, rid, t0=t0)
             self._echoed_to = s1
             self.count += 1
             self._last_fire = time.monotonic()
             self.error = ""
-            # 给页面 MIDI 时间线：回弹起点的墙钟时刻 + 整批预测。
-            # 页面把 all_events（整批，不受回放游标过滤）按 play_t0 + t_sec 加
-            # 显示偏移画到渲染位置右侧（"模型这批到底输出了什么"）；实际回弹
-            # 的音由按键日志（port 3）随流画出，不再拆增量单独推一遍。
-            play_t0 = None
-            if self._play_t0 is not None:
-                play_t0 = round(time.time() + (self._play_t0 - time.monotonic()), 3)
-            self.last = {"ok": True, "t": round(time.time(), 2),
-                         "request_id": rid,
-                         "seconds": sec, "n_events": len(events),
-                         "play_t0": play_t0,
-                         "all_events": [{"status": e.get("status"),
-                                        "note": int(e["note"]),
-                                        "velocity": int(e.get("velocity", 100)),
-                                        "t_sec": round(float(e.get("t_sec", 0.0)), 4)}
-                                       for e in events
-                                       if e.get("status") in ("note_on", "note_off")],
-                         "infer_ms": js.get("latency_ms"),
-                         "roundtrip_ms": round(
-                             (time.monotonic() - t_start) * 1000.0, 1),
-                         "gap": gap, "sr": sr, "peak": round(peak, 4),
-                         "total_ms": round(
-                             (time.monotonic() - t_start) * 1000.0, 1)}
+            # 给页面 MIDI 时间线：**这一批**的时间基（墙钟）+ 它的完整输出。
+            # 实际回弹的音由按键日志（port 3）随流画出，不再拆增量单独推一遍。
+            # 一批 = 一份完整状态（自己的 play_t0 / 事件），进 batches；
+            # last 只是最新那批的摘要（兼容旧字段）。
+            # all_events = 这一批的输出（= 显示 = 存档 = 发声，四者同一把尺子）。
+            batch = {"ok": True, "t": round(time.time(), 3),
+                     "request_id": rid,
+                     "seconds": sec, "n_events": len(events),
+                     "play_t0": play_t0,
+                     "n_played": sum(1 for e in events
+                                     if e.get("status") == "note_on"),
+                     "all_events": [{"status": e.get("status"),
+                                     "note": int(e["note"]),
+                                     "velocity": int(e.get("velocity", 100)),
+                                     "t_sec": round(float(e.get("t_sec", 0.0)), 4)}
+                                    for e in events
+                                    if e.get("status") in ("note_on", "note_off")],
+                     "infer_ms": js.get("latency_ms"),
+                     "roundtrip_ms": round(
+                         (time.monotonic() - t_start) * 1000.0, 1),
+                     "gap": gap, "sr": sr, "peak": round(peak, 4),
+                     "total_ms": round(
+                         (time.monotonic() - t_start) * 1000.0, 1)}
+            self.batches.insert(0, batch)
+            del self.batches[self._batch_max:]
+            self.last = batch
             # 即时推送：预测批要赶在 lead_ms 后的回弹播放之前画到时间线右侧
             # （等 _auto_loop 的 0.2s 签名比对就晚了）
             self._push_state()
-            # last 保留在状态里（不清空）：结果帧只推一次，前端若恰在此刻
-            # 断线错过，0.2s 签名比对无变化就永远不会再推——状态卡会停在
-            # "推理中…"。留着重连初值帧可恢复；页面按 last.t 去重，不会画两遍。
-            return dict(self.last)
+            # last/batches 保留在状态里（不清空）：结果帧只推一次，前端若恰
+            # 在此刻断线错过，0.2s 签名比对无变化就永远不会再推——状态卡会停
+            # 在"推理中…"。留着重连初值帧可恢复；页面按 request_id 去重，不会
+            # 画两遍。
+            return dict(batch)
         except Exception as e:      # noqa: BLE001
             self.error = "%s: %s" % (type(e).__name__, e)
             self._err_req = rid
@@ -503,7 +537,7 @@ class EchoBridge(object):
             self._active_id = None
 
     def panic(self):
-        self._cancel.set()
+        self._stop_play()           # 停掉所有批次（每批一套播放状态）
         self._echo_held.clear()      # 全部息音，挂音状态一并作废
         try:
             self.engine.all_notes_off(0)
@@ -513,13 +547,14 @@ class EchoBridge(object):
     def soft_clean(self):
         """断开/会话回收时的软清理（引擎的 soft_clean 管不到这里的状态）：
 
-        * 停掉正在回弹的线程（panic：代次失效，迟醒也不会再发声）；
-        * 清掉预测批缓存 last（下一个连上来的页面初值帧不带旧结果）；
+        * 停掉正在回弹的批次（panic：代次失效，迟醒也不会再发声）；
+        * 清掉预测批缓存（last / batches——下一个连上来的页面初值帧不带旧结果）；
         * 清掉上一次的 error（旧页面的失败不该挂在状态卡上）。
         配置（enabled/auto/cfg）保留：刷新后的新页面会按原配置继续。
         """
         self.panic()
         self.last = None
+        self.batches = []
         self.error = ""
         return {"ok": True}
 

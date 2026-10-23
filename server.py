@@ -58,6 +58,9 @@ SESSION_TTL = float(os.environ.get("ASIO_SESSION_TTL", "10"))
 # format 0 单轨、PPQ 480、120BPM（1s = 960 tick），时间相对本句第一个音。
 _ROLL_CH = {"local": 0, "midi": 1, "echo": 2}
 _ROLL_PPQ = 480
+# 已落盘的复述结果：request_id -> 文件路径。同一个结果重复送（页面重连后重放
+# 状态帧）不重复落盘——"1 个结果 - 1 个文件"。
+_ECHO_SAVED = {}
 
 
 def _vlq(n):
@@ -429,6 +432,42 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False,
                             "error": "%s: %s" % (type(e).__name__, e)})
                 return
+            self._json({"ok": True, "path": out, "n": len(notes)})
+        elif path == "/api/echo/save":
+            # 一次复述结果 = 一个文件（1 个结果 - 1 个文件）：模型这一批的完整
+            # 输出单独落盘（echo_*.mid，通道 2 = PianoModel），不再混进"句"的
+            # roll_*.mid——句是用户弹的音的边界，模型结果有自己的边界，两者
+            # 对不上（一句可能没有复述，一批也可能跨句）。
+            notes = body.get("notes")
+            if not isinstance(notes, list) or not notes:
+                self._json({"ok": False, "error": "没有音符"}, 400)
+                return
+            rid = str(body.get("request_id") or "")
+            if rid and rid in _ECHO_SAVED:
+                # 同一个结果重复送（页面重连后重放状态帧）：还是原来那个文件，
+                # 别再落一份
+                self._json({"ok": True, "path": _ECHO_SAVED[rid],
+                            "n": len(notes), "dup": True})
+                return
+            os.makedirs(RECORDINGS_DIR, exist_ok=True)
+            out = os.path.join(RECORDINGS_DIR,
+                               "echo_%s.mid" % time.strftime("%Y%m%d_%H%M%S"))
+            n = 1
+            while os.path.exists(out):      # 同一秒内多批：加序号别覆盖
+                out = os.path.join(RECORDINGS_DIR, "echo_%s_%d.mid"
+                                   % (time.strftime("%Y%m%d_%H%M%S"), n))
+                n += 1
+            try:
+                write_roll_mid(notes, out, meta=body.get("meta") or "")
+            except Exception as e:      # noqa: BLE001
+                self._json({"ok": False,
+                            "error": "%s: %s" % (type(e).__name__, e)})
+                return
+            if rid:
+                _ECHO_SAVED[rid] = out
+                if len(_ECHO_SAVED) > 200:
+                    for k in list(_ECHO_SAVED)[:100]:
+                        _ECHO_SAVED.pop(k, None)
             self._json({"ok": True, "path": out, "n": len(notes)})
         elif path == "/api/record/start":
             # 监听输入 RMS 超阈值自动录制训练数据（见 recorder.SessionRecorder）

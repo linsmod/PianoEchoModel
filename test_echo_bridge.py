@@ -49,11 +49,11 @@ class FakeEngine(object):
         return out
 
     def note_on(self, note, velocity=100, channel=0, port=PORT_WEB):
-        self.played.append(("on", note, velocity, port))
+        self.played.append(("on", note, velocity, port, time.time()))
         return {"ok": True}
 
     def note_off(self, note, channel=0, port=PORT_WEB):
-        self.played.append(("off", note, port))
+        self.played.append(("off", note, port, time.time()))
         return {"ok": True}
 
     def all_notes_off(self, channel=0):
@@ -207,8 +207,13 @@ def test_silence_rejected():
     print("test_silence_rejected OK", flush=True)
 
 
-def test_trigger_cursor_no_replay():
-    """游标回归：同一窗口触发两次，第二次不应重播已复述过的音。"""
+def test_repeat_trigger_replays_whole_batch():
+    """同一窗口触发两次：两批各自**完整**回放，互不打断。
+
+    一批 = 一个 pair（这一段输入 ↔ 它的完整输出）。后续批次不再关心前面
+    的批次：输出盖在前一批上同时播，用户自己控制输入时机。以前有"回放
+    游标"把已复述过的部分切掉（避免"按三遍"），现在按需求取消。
+    """
     sr = 48000
     pcm = np.zeros(int(5 * sr), dtype=np.float32)
     pcm[int(0.2 * sr):int(0.6 * sr)] = 0.2
@@ -225,12 +230,13 @@ def test_trigger_cursor_no_replay():
     n_on = len([p for p in eng.played if p[0] == "on"])
     assert n_on == 1, eng.played
     assert not eng.echo_mute, "播放结束后应解除静音"
-    r2 = br.trigger(play=True)                 # 同一窗口：游标后无新起音
+    r2 = br.trigger(play=True)                 # 同一窗口：第二批照旧完整回放
     assert r2["ok"], r2
-    time.sleep(0.5)
+    time.sleep(0.9)
     n_on2 = len([p for p in eng.played if p[0] == "on"])
-    assert n_on2 == 1, "第二次触发重播了旧音: %s" % (eng.played,)
-    print("test_trigger_cursor_no_replay OK played=%s" % (eng.played,), flush=True)
+    assert n_on2 == 2, "第二批应整批回放: %s" % (eng.played,)
+    print("test_repeat_trigger_replays_whole_batch OK played=%s" % (eng.played,),
+          flush=True)
 
 
 def test_auto_only_note_off_no_crash():
@@ -420,19 +426,78 @@ def test_note_log_uses_wallclock_not_sample_clock():
           flush=True)
 
 
+def test_batches_independent_and_not_cancelled():
+    """批次化：一批 = 一个 pair = 一份独立状态；**新批次不打断旧批次的播放**。
+
+    以前"来一批就掐掉上一批的播放线程"，上一批还没轮到的音就此永远不响；
+    而游标（_echoed_to）已经把它们划进"已复述"区，下一批也不会再补——那段
+    音符两头都丢了（后一批的 head 就是这么没的）。
+
+    现在每批都用同一套逻辑（和第一批一样）：整批输出从 now+lead 起回弹、
+    整块画在时间线右边；后续批次不关心前面的批次，输出可以盖上去同时播。
+    """
+    sr = 48000
+    pcm = np.zeros(int(5 * sr), dtype=np.float32)
+    pcm[int(0.2 * sr):int(0.6 * sr)] = 0.2
+    eng = FakeEngine(pcm, sr)
+    br = EchoBridge(eng)
+    ev1 = [{"t_sec": 0.5, "status": "note_on", "note": 60, "velocity": 90},
+           {"t_sec": 1.0, "status": "note_off", "note": 60},
+           {"t_sec": 2.0, "status": "note_on", "note":  64, "velocity": 90},
+           {"t_sec": 2.5, "status": "note_off", "note": 64}]
+    br.infer = ScriptInfer([
+        ev1,
+        ev1 + [{"t_sec": 4.5, "status": "note_on", "note": 67, "velocity": 90},
+               {"t_sec": 4.9, "status": "note_off", "note": 67}]])
+    br.cfg["lead_ms"] = 30
+    t0 = time.time()
+    r1 = br.trigger(play=True)
+    assert r1["ok"], r1
+    # 排期基准 = now+lead（每批都一样）
+    assert abs((r1["play_t0"] - t0) - 0.03) < 0.15, r1
+    time.sleep(1.0)                                  # 用户又弹了一句
+    eng._echo_samples += int(sr)                     # 窗口往前走 1s
+    t1 = time.time()
+    r2 = br.trigger(play=True)
+    assert r2["ok"], r2
+    assert abs((r2["play_t0"] - t1) - 0.03) < 0.15, r2    # 同一套逻辑
+    assert r2["n_played"] == 3, r2                  # 整批都复述（不切头）
+    time.sleep(5.0)
+    ons = [p for p in eng.played if p[0] == "on"]
+    # 批1 的 60/64 照响（没被批2 取消），批2 再整批来一遍 + 67
+    assert sorted(p[1] for p in ons) == [60, 60, 64, 64, 67], eng.played
+    t67 = [p[4] for p in ons if p[1] == 67][0]
+    # 批内相对时序保留：67 在批内 4.5s 处 → 从批的起点(lead)起 4.5s
+    assert abs((t67 - t1) - (0.03 + 4.5)) < 0.3, (t67 - t1)
+    # 批次列表：每批一份状态（新的在前）
+    st = br.state()
+    assert len(st["batches"]) == 2, st["batches"]
+    assert st["batches"][0]["request_id"] == r2["request_id"], st["batches"]
+    assert st["batches"][1]["request_id"] == r1["request_id"], st["batches"]
+    # 每批整块都在 now 右边（不横跨 now）：显示时刻 = 发声时刻 = play_t0+t_sec
+    for b in br.batches:
+        assert b["all_events"], b
+        ons_b = [e["t_sec"] for e in b["all_events"] if e["status"] == "note_on"]
+        assert ons_b, b
+        assert b["play_t0"] + min(ons_b) >= b["t"] - 1.0, b
+    print("test_batches_independent_and_not_cancelled OK played=%s"
+          % (eng.played,), flush=True)
+
+
 if __name__ == "__main__":
     test_gap_perfect()
     test_gap_miss_and_extra()
     test_gap_no_off_detected()
     test_trigger_plays()
     test_silence_rejected()
-    test_trigger_cursor_no_replay()
+    test_repeat_trigger_replays_whole_batch()
     test_auto_only_note_off_no_crash()
     test_auto_fires_on_new_note_after_cursor()
     test_auto_blocked_while_holding()
     test_overlap_plays_even_when_user_acting()
     test_play_held_force_release()
     test_trigger_off_passthrough_for_held()
+    test_batches_independent_and_not_cancelled()
     test_midi_notes_logged_for_echo()
     test_note_log_uses_wallclock_not_sample_clock()
     print("\n全部通过")
