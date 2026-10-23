@@ -58,7 +58,7 @@
 新 tag，从 music_a1/last.pt warm start
 cd "h:\迅雷下载\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\py-asio-sse" && Start-Process -FilePath "H:\Python\Python310\python.exe" -ArgumentList "train_acoustic.py","--pack","F:\packs\music_composed.pack","--cache","dataset/music_composed/cache","--root","dataset/music_composed","--tag","music_a2","--init","runs/acoustic/music_a1/last.pt","--epochs","20","--ft_lr","0.0002","--batch","8","--window","512","--d","256","--layers","4","--vel_mode","last_onset","--seed","1234","--workers","0" -WorkingDirectory "h:\迅雷下载\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\py-asio-sse" -WindowStyle Hidden; Start-Sleep -Seconds 180; Get-Content runs/acoustic/music_a2/train.log | Select-Object -Last 6
 
-该方法也用可于兼容模型迁移/升级。
+该方法也用可于模型迁移/新tag再训练，但注意确保兼容性。
 
 ## 2. 先训练声学模型
 
