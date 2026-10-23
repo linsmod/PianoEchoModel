@@ -33,8 +33,13 @@ def _perr(msg):
 DEFAULTS = {
     "seconds": 5.0,           # REC窗（REC范围）= 模型输入窗；模型就绪前
                               # 的占位，_sync_seconds 就绪后按 ckpt 窗改写
-    "rounds": 6,
+    # rounds=1：真实数据实测，迭代去噪（>1 轮）会在已确定的音符上继续加正例，
+    # 反而过触发/吃掉音符（帧 F1 0.746 -> 0.037，且各输入收敛到同一串音）
+    "rounds": 1,
     "init": "zero",
+    # 提交口径：pos=只提交正例（默认，负例不写进可见上下文）；
+    # all=旧口径按 |p-0.5| 提交 0/1（"不管输入都吐同样内容"的成因）
+    "commit": "pos",
     "thr": 0.5,
     "min_on": 6,
     "min_off": 3,
@@ -81,7 +86,8 @@ class EchoBridge(object):
             ckpt=self.cfg.get("ckpt"), stats=self.cfg.get("stats"),
             device=self.cfg.get("device"), rounds=int(self.cfg["rounds"]),
             init=self.cfg["init"], thr=float(self.cfg["thr"]),
-            min_on=int(self.cfg["min_on"]), min_off=int(self.cfg["min_off"]))
+            min_on=int(self.cfg["min_on"]), min_off=int(self.cfg["min_off"]),
+            commit=self.cfg.get("commit") or "pos")
         # API 显式设过的REC窗（秒）；None = 没设过 -> 跟随模型整窗。
         # REC窗 = 模型输入窗（ckpt args.window × hop）：大小由模型定死，
         # 只能比它小（LLM 上下文同一个语义）。
@@ -213,8 +219,8 @@ class EchoBridge(object):
                             "last_ms": m.get("last_ms")},
                 "model": m,
                 "cfg": {k: self.cfg[k] for k in
-                        ("seconds", "rounds", "init", "lead_ms", "tol_ms",
-                         "max_notes", "auto_gap", "cooldown")},
+                        ("seconds", "rounds", "init", "commit", "lead_ms",
+                         "tol_ms", "max_notes", "auto_gap", "cooldown")},
                 "last": last,
                 "batches": batches}
 

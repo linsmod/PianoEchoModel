@@ -29,15 +29,20 @@ HOP_MS = 5.0
 
 
 class PianoInference(object):
-    def __init__(self, ckpt=None, stats=None, device=None, rounds=6, init="aux",
-                 thr=0.5, min_on=6, min_off=3, hop_ms=None, chunk=1024):
+    def __init__(self, ckpt=None, stats=None, device=None, rounds=1, init="zero",
+                 thr=0.5, min_on=6, min_off=3, hop_ms=None, chunk=1024,
+                 commit="pos"):
         self.ckpt = ckpt or os.path.join(
             "runs", "stageB", "prog_audio2", "best.pt")
         self.stats = stats or os.path.join(
             "dataset", "ardour8", "progressions", "dataset_stats.json")
         self.device = device
+        # rounds=1 + commit="pos"（2026-10-24 实测）：迭代去噪里"先提交负例"
+        # 会把可见上下文变成一片静音，模型据此把后面的音符也判静音，
+        # 不同输入最终收敛到同一串音（真实模型帧 F1 0.746 -> 0.037）。
         self.rounds = int(rounds)
         self.init = init
+        self.commit = commit
         self.thr = float(thr)
         self.min_on = int(min_on)
         self.min_off = int(min_off)
@@ -429,7 +434,8 @@ class PianoInference(object):
                 if T <= self.chunk:
                     note, onset, dur, vel, pedal = self._denoise(
                         self.model, audio, T, rounds=r, thr_note=thr,
-                        init=init or self.init, thr_init=0.5, B=1)
+                        init=init or self.init, thr_init=0.5, B=1,
+                        commit=self.commit)
                 else:
                     parts = []
                     t0f = 0
@@ -438,7 +444,8 @@ class PianoInference(object):
                         parts.append(self._denoise(
                             self.model, audio[:, t0f:t1f], t1f - t0f,
                             rounds=r, thr_note=thr,
-                            init=init or self.init, thr_init=0.5, B=1))
+                            init=init or self.init, thr_init=0.5, B=1,
+                            commit=self.commit))
                         t0f = t1f
                     note = torch.cat([p[0] for p in parts], dim=1)
                     onset = torch.cat([p[1] for p in parts], dim=1)

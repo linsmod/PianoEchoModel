@@ -114,6 +114,7 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `vst_render.py` | 离线批量渲染 MIDI→WAV（数据集在用，写盘前清 NaN）；**固定增益**（不再是逐段峰值归一化） |
 | `gain_config.py` / `gain_config.json` | 全局渲染增益标定：py 是接口+标定入口（`--calibrate` 实测并写回 json），json 是标定数据（ref_peak/target_peak/gain/标定内容/VST/时间）。渲染统一乘 `gain_config.GAIN`；换 VST 或改插件参数后必须重标 |
 | `gen_chord_dataset.py` | 一对一数据生成：`--preset ardour8` 两套源目录，深度照搬命名 |
+| `gen_scale_dataset.py` | 最小可判定数据集（do re mi fa so la xi 七音短旋律 + 11 段探针）：`dataset/scale7` → `F:\packs\scale7.pack`；探针段名 p* 必落 test 划分，专测「输入敏感性」（复述是否听输入） |
 | `gen_single_note_dataset.py` | 单音训练集生成（每段一个音；音高 21..108 × 5 力度档 × 4 时长档全覆盖；**不归一化**渲染，否则力度标签被峰值归一化抹掉；前置静音随机，防位置捷径） |
 | `aug_mids.py` | seg mid 派生「节奏不变」的随机变体曲（音高八度×五度 / 力度 / 抖动），内存拼装只落盘成品 |
 | `split_midi_silence.py` | 按静音间隙把长 MIDI 切成小段（seoul 数据源的来源） |
@@ -149,6 +150,7 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `midi_input.py` | MIDI 输入（会话+槽位、幂等） |
 | `sessions.py` | 会话/TTL 管理 |
 | `test_echo_bridge.py` | 复述桥自测（无硬件） |
+| `test_denoise_proto.py` | `denoise` 提交口径单测（无数据/无硬件）：pos 不写负例、aux 不写可见 MIDI、rounds=1 前向次数 |
 | `test_fake_vst.py` | 伪造 AEffect，自测 `vst_host` 代码路径 |
 | `test_fake_vtable.py` | 伪造 IASIO 虚表，自测 `asio_engine` 分发与回调 |
 
@@ -179,6 +181,17 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 1. 回答里**只引用 4.1 的脚本**作为现行依据；要动 4.2 的脚本，需要自行检查确认。
 2. 新建脚本一律进 4.1（写用途），并遵守第 1 节的落盘规则。
 3. 临时脚本如果后续有用建议保留，下划线前缀，使用一眼能看出意义的命名。可以登记到清单。
+
+   已保留的下划线脚本（2026-10-24）：
+   * `_diag_fix.py`：推理协议对照（P0 单次前向 / P1 denoise×6 / P2 只提交正例 /
+     P3 init=aux），度量帧 F1 + 「不同输入输出序列去重数」。跑 scale7 系 ckpt。
+   * `_diag_real2.py`：同一对照用在真实模型/真实 pack 上（music_composed，512 帧分块）。
+
+4. **复述协议固定为 `rounds=1` + `commit="pos"`**（2026-10-24 定，见
+   `infer_stageB.denoise` 的 docstring）：迭代提交负例会造出「可见全 0」的
+   上下文，模型据此把后续音符也判静音（真实模型帧 F1 0.746→0.037，且不同
+   输入收敛成同一串音——这就是"复述不管输入都吐一样内容"的根因）。
+   动这两个默认值之前先跑 `test_denoise_proto.py` 与 `_diag_fix.py`。
 
 ## 协助用户处理模型问题
 - 要判定模型性能，不得偏信注释，需要用事实说话，

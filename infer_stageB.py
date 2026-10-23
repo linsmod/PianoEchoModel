@@ -40,13 +40,36 @@ NOTE_MIN = 21
 # 迭代去噪
 # ----------------------------------------------------------------------------
 @torch.no_grad()
-def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
-            thr_pedal=0.5, temperature=1.0, B=1, init="zero", thr_init=0.5):
+def denoise(model, audio, T, rounds=1, thr_note=0.5, thr_onset=0.5,
+            thr_pedal=0.5, temperature=1.0, B=1, init="zero", thr_init=0.5,
+            commit="pos", aux_boost=2.0):
     """返回 (note, onset, dur, velocity, pedal) 帧张量 [B,T,*]（全部已解除掩码）。
 
     dur 是 log1p 域的时长预测（连续值，不阈值化）：note_off 时刻由
     frames_to_events 按 onset + exp(dur) 派生。下降沿正样本率 ~0.02%，
     逐帧 BCE 永远不开火（实测概率 max 0.23），必须走时长回归。
+
+    commit（提交口径）——2026-10-24 实测，这是复述「不管输入都吐同一串音」
+    的根因所在：
+      "pos"（默认）每轮只把 p>thr 的**正例**定下来，负例永远留在掩码里，
+             最后才按 0 补。训练课程里被掩格的习惯是「看可见邻居」，一旦
+             把阈值化的 0 写进可见上下文，模型立刻以"这里静音"为准、把
+             后面的音符也判成静音，形成死亡螺旋。
+      "all" 旧口径：按 |p-0.5| 排序提交 0/1。负例天然更"自信"
+             （p≈0.02 → |p-0.5|≈0.48，音符 p 常在 0.6~0.8），所以几千个
+             0 永远排在前面先被写死。
+    实测（最小 7 音集 11 段探针 / music_c2 三段 test）：
+      单次前向 pos rounds=1  帧F1 0.985 / 0.746   ← 现默认
+      pos 迭代 rounds=6      帧F1 0.986 / 0.303
+      all 迭代 rounds=6      帧F1 0.217 / 0.037（且各段输出收敛到同一串音）
+
+    rounds 默认 1：rounds>1 会在"已确定的音符"上继续前向、继续加正例，
+    真实数据上反而过触发（0.303 < 0.746）。需要多轮时显式给 rounds。
+
+    init="aux"：用 aux 头（音频 -> 哪些键在响）的**正例**给 note logit 加
+    aux_boost 的先验，不再把 aux 的 0/1 灌成可见 MIDI。旧实现把 aux 结果
+    写进 note/onset/vel 并解掩，可见区变成"全 0 + 掩码恰好落在音符位置"
+    ——训练分布里不存在的条件，最小集实测 11 段探针输出全空（去重=1）。
     """
     model.eval()
     device = next(model.parameters()).device
@@ -63,7 +86,7 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
     pedal = torch.zeros(B, T, P, device=device)
     m_note = torch.ones(B, T, N, dtype=torch.bool, device=device)
     m_pedal = torch.ones(B, T, P, dtype=torch.bool, device=device)
-    seeded = None                       # aux 初始填充的格子（收尾要复议）
+    prior = None                        # aux 正例的 logit 先验（不占可见上下文）
 
     if init == "aux" and audio is not None:
         ones = torch.ones(B, T, N, dtype=torch.bool, device=device)
@@ -72,12 +95,10 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
                    masks={"note": ones, "onset": ones,
                           "vel": ones, "pedal": op}, audio=audio)
         if "aux_note" in lg:
-            p = torch.sigmoid(lg["aux_note"])
-            fill = p > thr_init
-            note = fill.to(note.dtype)
-            onset = fill.to(onset.dtype)      # 粗预测当作"帧内起音"
-            seeded = fill                     # 收尾复议用
-            m_note = ~fill
+            # 只取 aux 的**正例**当先验：解掩/写负例都会造出训练分布外的
+            # 「可见全 0」条件（旧实现就是这么把输出变成空/恒定的）
+            prior = (torch.sigmoid(lg["aux_note"]) > thr_init
+                     ).to(note.dtype) * float(aux_boost)
 
     total = T * N
     for r in range(rounds):
@@ -85,15 +106,31 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
                  "pedal": m_pedal}
         logits = model(note, onset, vel, pedal, masks=masks, audio=audio)
 
-        p_note = torch.sigmoid(logits["note"] / temperature)
+        lg_note = logits["note"] / temperature
+        if prior is not None:
+            lg_note = lg_note + prior
+        p_note = torch.sigmoid(lg_note)
         p_on = torch.sigmoid(logits["onset"] / temperature)
         p_ped = torch.sigmoid(logits["pedal"] / temperature)
 
-        # 本轮解锁多少：平均分摊，最后一轮把剩余的解锁光
         left = int(m_note.sum().item())
-        k = left if r == rounds - 1 else min(left, max(1, int(round(total / rounds))))
-        conf = (p_note - 0.5).abs().masked_fill(~m_note, -1.0).view(-1)
-        idx = conf.topk(k).indices
+        if commit == "pos":
+            # 只提交正例：负例永远留在掩码里（可见的 0 会把后续格子闷死）
+            cand = (p_note > thr_note) & m_note
+            n_pos = int(cand.sum().item())
+            if n_pos == 0:
+                break
+            # 每轮提交一部分正例（最后一轮提交干净），别一轮灌满错音
+            k = n_pos if r == rounds - 1 else max(
+                1, int(np.ceil(n_pos / float(max(1, rounds - r)))))
+            conf = p_note.masked_fill(~cand, -1.0).view(-1)
+            idx = conf.topk(k).indices
+        else:
+            # 旧口径（对照用）：按 |p-0.5| 提交 0/1，负例会先被写死
+            k = left if r == rounds - 1 else min(
+                left, max(1, int(round(total / rounds))))
+            conf = (p_note - 0.5).abs().masked_fill(~m_note, -1.0).view(-1)
+            idx = conf.topk(k).indices
 
         note.view(-1)[idx] = (p_note.view(-1)[idx] > thr_note).to(note.dtype)
         onset.view(-1)[idx] = (p_on.view(-1)[idx] > thr_onset).to(onset.dtype)
@@ -103,7 +140,7 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
         vel.view(-1)[idx] = vel_bucket.to(vel.dtype)
         m_note.view(-1)[idx] = False
 
-        # 踏板：按同样的节奏解锁（按置信度）
+        # 踏板：未提交的格子保持掩码，按同样的节奏解锁（按置信度）
         left_p = int(m_pedal.sum().item())
         if left_p > 0:
             kp = left_p if r == rounds - 1 else min(
@@ -115,17 +152,6 @@ def denoise(model, audio, T, rounds=6, thr_note=0.5, thr_onset=0.5,
 
     # 一致性后处理：onset 必须落在 note=1 的位置
     onset = onset * note
-
-    # aux 种子复议：把 aux 初始填充的格子重新 mask 掉再前向一次，模型有权
-    # 把它推翻（旧协议种子锁死，aux 过触发的错误一路直达输出）。条件
-    # 「这些格子遮蔽、其余可见」与训练分布一致（mask 课程覆盖）。
-    if seeded is not None and bool(seeded.any()):
-        lg = model(note, onset, vel, pedal,
-                   masks={"note": seeded, "onset": seeded,
-                          "vel": seeded, "pedal": m_pedal}, audio=audio)
-        rev = (torch.sigmoid(lg["note"]) > thr_note).to(note.dtype)
-        note = torch.where(seeded, rev, note)
-        onset = onset * note
 
     # 收尾精修：MIDI 已全部确定，再前向一次取力度与时长（此时模型看到的是
     # 完整上下文，否则初始 MIDI 填进来的格子力度会停在 0）
@@ -284,7 +310,8 @@ def write_midi(events, path, tempo=120.0, end_sec=None):
 @torch.no_grad()
 def run(model, loader, device, rounds, use_audio=True, thr_note=0.5,
         hop_ms=5.0, save_midi=None, max_items=0, chunk=2000,
-        init="zero", thr_init=0.5, onset_from_note=True, min_on=6, min_off=3):
+        init="zero", thr_init=0.5, onset_from_note=True, min_on=6, min_off=3,
+        commit="pos"):
     """逐条推理（长片段按 chunk 切块分别去噪再拼接，避免注意力爆显存）。"""
     acc = MetricAccumulator(hop_ms=hop_ms, thr=0.5)
     n = 0
@@ -310,7 +337,8 @@ def run(model, loader, device, rounds, use_audio=True, thr_note=0.5,
                 a = audio_full[:, t0:t1] if audio_full is not None else None
                 parts.append(denoise(model, a, t1 - t0, rounds=rounds,
                                      thr_note=thr_note, B=1,
-                                     init=init, thr_init=thr_init))
+                                     init=init, thr_init=thr_init,
+                                     commit=commit))
                 t0 = t1
             note = torch.cat([p[0] for p in parts], dim=1)
             onset = torch.cat([p[1] for p in parts], dim=1)
@@ -387,11 +415,18 @@ def main():
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--root", default="runs/probe_prog60")
     ap.add_argument("--split", default="test")
-    ap.add_argument("--rounds", type=int, default=6)
+    ap.add_argument("--rounds", type=int, default=1,
+                    help="去噪轮数（默认 1=单次全掩前向；>1 会在已定音符上继续"
+                         "加正例，真实数据实测反而过触发）")
+    ap.add_argument("--commit", default="pos", choices=["pos", "all"],
+                    help="提交口径：pos=只提交正例（默认）；all=旧口径按 |p-0.5| "
+                         "提交 0/1（负例先被写死，实测把输出吃掉）")
     ap.add_argument("--thr_note", type=float, default=0.5)
-    ap.add_argument("--init", default="aux", choices=["zero", "aux"],
-                    help="初始 MIDI：zero=全掩码；aux=用音频辅助头粗预测（§6）")
-    ap.add_argument("--thr_init", type=float, default=0.5)
+    ap.add_argument("--init", default="zero", choices=["zero", "aux"],
+                    help="初始 MIDI：zero=全掩码（默认）；aux=用音频辅助头"
+                         "正例给 note logit 加先验（不再写死可见 MIDI）")
+    ap.add_argument("--thr_init", type=float, default=0.5,
+                    help="init=aux 时 aux 头的正例阈值")
     ap.add_argument("--min_on", type=int, default=6,
                     help="最短音符帧数（5ms/帧，6=30ms），用于去抖")
     ap.add_argument("--min_off", type=int, default=3, help="最短断音帧数")
@@ -432,9 +467,10 @@ def main():
                        thr_note=args.thr_note, hop_ms=hop_ms, save_midi=save,
                        init=args.init, thr_init=args.thr_init,
                        onset_from_note=args.onset_from_note,
-                       min_on=args.min_on, min_off=args.min_off)
-        print(format_metrics(m, tag="音频条件 + 迭代去噪（%d 轮）" % args.rounds),
-              flush=True)
+                       min_on=args.min_on, min_off=args.min_off,
+                       commit=args.commit)
+        print(format_metrics(m, tag="音频条件 + 去噪（%d 轮, commit=%s）"
+                             % (args.rounds, args.commit)), flush=True)
         if names:
             print("已写 %d 个 .mid 到 %s" % (len(names), save), flush=True)
 

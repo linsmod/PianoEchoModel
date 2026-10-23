@@ -418,7 +418,8 @@ class Handler(BaseHTTPRequestHandler):
                 lead_ms=body.get("lead_ms"),
                 service=body.get("service"),
                 max_notes=body.get("max_notes"),
-                init=body.get("init"))})
+                init=body.get("init"),
+                commit=body.get("commit"))})
         elif path == "/api/echo/model":
             # 手动管理模型（仿 VST 的加载/卸载）：action=load|unload|reload
             # 带 path 时切换到指定 ckpt（前端「选择模型」）
