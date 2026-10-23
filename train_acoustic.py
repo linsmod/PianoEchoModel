@@ -13,10 +13,10 @@ train_acoustic.py -- 声学代理：MIDI 帧 -> CQT dB 网格（295 bin，3 bin/
       并在 dB 域比较（不是归一化域），这样 1dB 就是 1dB。
 
 用法：
-  # 1) 先缓存网格（audio_grid.py --build-cache）
+  # 1) 先缓存网格（audio_grid.py --build-cache --pack）
   # 2) 训练
   H:\\Python\\Python310\\python.exe train_acoustic.py --cache cache/grid_prog \
-      --root dataset/ardour8/progressions --epochs 30 --batch 8
+      --pack F:\\packs\\prog.pack --root dataset/ardour8/progressions --epochs 30 --batch 8
   # 只验证
   ... --eval_only runs/acoustic/best.pt
 """
@@ -49,75 +49,34 @@ def _rel_to_key(rel):
 
 
 class GridDataset(torch.utils.data.Dataset):
-    """配对：cache/*.npz（音频网格）+ dataset/**/features.npz（MIDI 帧）。"""
+    """PACKv01 单文件（音频网格 + MIDI 帧）。"""
 
     def __init__(self, cache_dir, root, split="train", window=512, stride=256,
                  seed=0, ratios=(0.9, 0.05, 0.05), preload=True,
                  vel_mode="last_onset", pack=None):
+        if not pack:
+            raise RuntimeError("--pack 参数必填（已全面转向 pack 格式）")
         self.cache_dir = cache_dir
         self.root = root
         self.window = int(window)
         self.stride = int(stride)
         self.split = split
         self.vel_mode = vel_mode
-        self.pack = packio.PackReader(pack) if pack else None
-        feats = {}
-        for p in glob.glob(os.path.join(root, "**", "features.npz"), recursive=True):
-            rel = os.path.relpath(os.path.dirname(p), root)
-            feats[_rel_to_key(rel)] = p
-        if self.pack is not None:
-            # pack 是显式数据源：段名一律取自 pack 索引。不要先枚举 cache 里的
-            # npz——历史遗留的残留 npz 会把数据量截成零头（踩过：65/1100 段）
-            files = [s + ".npz" for s in sorted(self.pack.segs)]
-        else:
-            files = sorted(glob.glob(os.path.join(cache_dir, "*.npz")))
-            if not files:  # npz 已删（npy 化后）：按 .db.npy 枚举，stem 口径不变
-                files = [p[:-len(".db.npy")] + ".npz"
-                         for p in sorted(glob.glob(os.path.join(cache_dir, "*.db.npy")))]
-        pairs = []
-        for p in files:
-            stem = os.path.splitext(os.path.basename(p))[0]
-            fp = feats.get(stem)
-            if fp:
-                pairs.append((p, fp))
-        if not pairs:
-            raise RuntimeError("缓存与 features.npz 没配上（%s / %s）"
-                               % (cache_dir, root))
-        n = len(pairs)
+        self.pack = packio.PackReader(pack)
+        # pack 是显式数据源：段名一律取自 pack 索引
+        segs = sorted(self.pack.segs.keys())
+        n = len(segs)
         n_tr = int(round(n * ratios[0]))
         n_va = int(round(n * ratios[1]))
-        sl = {"train": pairs[:n_tr],
-              "val": pairs[n_tr:n_tr + n_va],
-              "test": pairs[n_tr + n_va:]}[split]
-        self.pairs = sl
-        # 数据源优先级：pack 单文件（packio）> .npy（mmap 直读）> .npz。
-        # 三者内容逐字节一致，只是读取路径不同；文件枚举顺序不变，划分不变。
-        self.src = []
-        n_pack = n_npy = 0
-        for cp, _fp in self.pairs:
-            stem = os.path.splitext(os.path.basename(cp))[0]
-            if self.pack is not None and stem in self.pack:
-                self.src.append(("pack", stem, None))
-                n_pack += 1
-                continue
-            dbn = cp[:-4] + ".db.npy"
-            if os.path.exists(dbn):
-                self.src.append(("npy", dbn, cp[:-4] + ".dbfs.npy"))
-                n_npy += 1
-            else:
-                self.src.append(("npz", cp, None))
-        print("数据源：pack=%d npy=%d npz=%d"
-              % (n_pack, n_npy, len(self.pairs) - n_pack - n_npy), flush=True)
+        sl = {"train": segs[:n_tr],
+              "val": segs[n_tr:n_tr + n_va],
+              "test": segs[n_tr + n_va:]}[split]
+        self.segs = sl
+        print("数据源：pack=%d 段" % n, flush=True)
         # 窗口索引（先在 __init__ 里读一遍长度，避免 __getitem__ 反复打开）
         self.idx = []
-        for i, (cp, fp) in enumerate(self.pairs):
-            kind, p1, _p2 = self.src[i]
-            if kind == "pack":
-                T = self.pack.segs[p1][1]          # 索引里直接有帧数，零 I/O
-            elif kind == "npy":
-                T = int(np.load(p1, mmap_mode="r").shape[0])
-            else:
-                T = int(np.load(cp, mmap_mode="r")["db"].shape[0])
+        for i, seg in enumerate(self.segs):
+            T = self.pack.segs[seg][1]          # 索引里直接有帧数，零 I/O
             if T <= self.window:
                 self.idx.append((i, 0, T))
             else:
@@ -129,9 +88,7 @@ class GridDataset(torch.utils.data.Dataset):
         self.rng = np.random.RandomState(seed)
         self.preload = bool(preload)
         if self.preload:
-            # npz 解压是训练里最大的固定开销（每段 1.5MB，随机取样几乎必 miss），
-            # 段数不多时直接全量读进内存；db 保持 float16，切片时再转 float32
-            for i in range(len(self.pairs)):
+            for i in range(len(self.segs)):
                 self._cache[i] = self._load_raw(i)
 
     def __len__(self):
@@ -149,24 +106,12 @@ class GridDataset(torch.utils.data.Dataset):
         return item
 
     def _load_raw(self, i):
-        cp, fp = self.pairs[i]
-        kind, p1, p2 = self.src[i]
-        if kind == "pack":               # 单文件：按段取视图，零解压零打开
-            a = self.pack.arrays(p1)
-            db, dbfs = a["db"], a["dbfs"]
-            note, onset = a["note"], a["onset"]
-            velocity, pedal = a["velocity"], a["pedal"]
-        else:
-            if kind == "npy":            # mmap 直读，无解压开销
-                db = np.load(p1, mmap_mode="r")
-                dbfs = np.load(p2, mmap_mode="r")
-            else:
-                g = np.load(p1)
-                db = g["db"]             # [T,295] float16
-                dbfs = g["dbfs"]
-            f = np.load(fp)
-            note, onset = f["note"], f["onset"]
-            velocity, pedal = f["velocity"], f["pedal"]
+        seg = self.segs[i]
+        # pack 单文件：按段取视图，零解压零打开
+        a = self.pack.arrays(seg)
+        db, dbfs = a["db"], a["dbfs"]
+        note, onset = a["note"], a["onset"]
+        velocity, pedal = a["velocity"], a["pedal"]
         T = min(len(db), len(note))
         note = note[:T].astype(np.float32)
         onset = onset[:T].astype(np.float32)
@@ -378,9 +323,8 @@ def main():
                          "不恢复 opt/best/history，best 重置，按 --ft_lr 重建调度）")
     ap.add_argument("--ft_lr", type=float, default=0.0,
                     help="warm start 时 OneCycle 的峰值 lr（0=用 --lr）")
-    ap.add_argument("--pack", default="",
-                    help="单文件打包数据（packio PACKv01，_pack_dataset.py 生成）；"
-                         "给了就优先走它（零解压、单次 mmap），段不在包里则退回 npy/npz")
+    ap.add_argument("--pack", required=True,
+                    help="单文件打包数据（packio PACKv01，必填）")
     ap.add_argument("--log_every", type=int, default=20, help="每多少 step 报一次进度")
     args = ap.parse_args()
 

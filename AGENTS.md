@@ -91,17 +91,17 @@ H:\Python\Python310\python.exe make_dataset.py --workers 64
 # 渲染增益标定（换 VST / 改插件默认参数后必跑；写回 gain_config.json）
 H:\Python\Python310\python.exe gain_config.py --calibrate
 
-# 音频网格缓存（hop 必须 5ms）
-H:\Python\Python310\python.exe audio_grid.py --build-cache --hop_ms 5 --workers 12
+# 音频网格缓存（已全面转向 pack 格式，--pack 必填）
+H:\Python\Python310\python.exe audio_grid.py --build-cache --cache cache/grid_<set> --root dataset/<set> --pack F:\packs\<set>.pack --hop_ms 5 --workers 12
 
 # 单音数据集（模型学单音复述用）：造数 -> pack -> 训练
 H:\Python\Python310\python.exe gen_single_note_dataset.py --out dataset/single --workers 48 --build
 H:\Python\Python310\python.exe audio_grid.py --build-cache --root dataset/single --cache cache/grid_single --pack F:\packs\single.pack --hop_ms 6
 H:\Python\Python310\python.exe train_bridge.py --cache cache/grid_single --root dataset/single --pack F:\packs\single.pack --proxy runs/acoustic/<tag>/best.pt --tag single_b1
 
-# 声学代理 / 主模型 + 声学桥接
-H:\Python\Python310\python.exe train_acoustic.py --cache cache/grid_<set> ...
-H:\Python\Python310\python.exe train_bridge.py --cache cache/grid_<set> --proxy runs/acoustic/<tag>/best.pt ...
+# 声学代理 / 主模型 + 声学桥接（已全面转向 pack 格式，--pack 必填）
+H:\Python\Python310\python.exe train_acoustic.py --cache cache/grid_<set> --pack F:\packs\<set>.pack ...
+H:\Python\Python310\python.exe train_bridge.py --cache cache/grid_<set> --pack F:\packs\<set>.pack --proxy runs/acoustic/<tag>/best.pt ...
 
 # 复述 gap（页面同口径）
 H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt --limit 8
@@ -178,6 +178,8 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `test_concurrent_load.py` `test_parallel_init.py` `test_stress_concurrency.py` | 并发加载压测 | 结论形成于旧的加载路径；并发策略已变 |
 | `test_resource_lifecycle.py` | 资源生命周期 | 同上 |
 | `test_note_visual.py` | 旧的可视化自测 | 页面已重写，选择器/类名大概率对不上 |
+| `_conv_npy.py` | npz转npy转换工具 | 已删除（2026-10-23）：全面转向 pack 格式 |
+| `slim_dataset.py` | npz瘦身工具 | 已删除（2026-10-23）：全面转向 pack 格式 |
 
 ### 4.3 使用规则
 

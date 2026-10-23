@@ -184,7 +184,7 @@ def octave_table(freqs):
     return oct_idx
 
 
-def report(root, limit, bpo, fmax, hop_ms, save_dir=None, seed=0):
+def report(root, limit, bpo, fmax, hop_ms, seed=0):
     grid = AudioGrid(bpo=bpo, fmax=fmax, hop_ms=hop_ms)
     print("CQT: bpo=%d  半音 %.1f bin  bin 数=%d  范围 %.2f-%.0fHz  "
           "窗口 %.0fms(抽取后 %d 样点)  hop=%.1fms"
@@ -232,15 +232,6 @@ def report(root, limit, bpo, fmax, hop_ms, save_dir=None, seed=0):
         act_all.append(d["act"])
         rows.append({"wav": p, "T": int(db.shape[0]),
                      "dur": round(len(x) / float(sr), 2)})
-        if save_dir:
-            rec = os.path.relpath(os.path.dirname(p), root).replace(os.sep, "__")
-            np.savez_compressed(
-                os.path.join(save_dir, rec + ".npz"),
-                db=db.astype(np.float16), dbfs=d["dbfs"], flat=d["flat"],
-                cent=d["cent"], act=d["act"],
-                freqs=grid.freqs.astype(np.float32),
-                hop_ms=np.float32(hop_ms), bpo=np.int16(bpo),
-                fmax=np.float32(fmax))
         if i % 20 == 0 or i == len(wavs):
             el = time.time() - t0
             print("  [%d/%d] %.2fs/段  已用 %.1fmin" %
@@ -290,46 +281,7 @@ def report(root, limit, bpo, fmax, hop_ms, save_dir=None, seed=0):
               % (k, f_lo, f_hi, nb, e, dd, actr), flush=True)
     print("\n提示: 相邻bin|ΔdB| 很小(<1dB) 说明该八度两个 bin 基本重复，"
           "该段 3bin/半音没带来新信息", flush=True)
-    if save_dir:
-        with open(os.path.join(save_dir, "grid_meta.json"), "w",
-                  encoding="utf-8") as f:
-            json.dump({"bpo": bpo, "fmax": fmax, "hop_ms": hop_ms,
-                       "n_bins": grid.n_bins, "sample_rate": grid.fs,
-                       "window_ms": 1000.0 * grid.spec.window / grid.fs,
-                       "window_clamped": bool(grid.spec.window_clamped),
-                       "n_clips": len(wavs), "rows": rows},
-                      f, ensure_ascii=False, indent=2)
     return 0
-
-
-def _cache_one(task):
-    """子进程：一段 out.wav -> grid npz（+ 归一化统计）。"""
-    wav, out_path, root, bpo, fmax, hop_ms = task
-    try:
-        x, sr = load_wav_mono(wav)
-        if sr != 48000:
-            return (wav, "sr=%d" % sr, None, None, 0)
-        g = AudioGrid(fs=sr, bpo=bpo, fmax=fmax, hop_ms=hop_ms)
-        d = g.analyze(x)
-        rel = os.path.relpath(os.path.dirname(wav), root).replace(os.sep, "__")
-        os.makedirs(os.path.dirname(out_path), exist_ok=True)
-        tmp = out_path + ".tmp.npz"
-        np.savez_compressed(
-            tmp, db=d["db"].astype(np.float16), dbfs=d["dbfs"],
-            flat=d["flat"], cent=d["cent"], act=d["act"],
-            freqs=g.freqs.astype(np.float32), hop_ms=np.float32(hop_ms),
-            bpo=np.int16(bpo), fmax=np.float32(fmax), rel=np.array([rel]))
-        os.replace(tmp, out_path)
-        # 归一化统计：只在“有声帧”上统计（dBFS > -50）
-        sel = d["dbfs"] > -50.0
-        db = d["db"][sel].astype(np.float64)
-        if db.size:
-            return (wav, "ok", db.sum(axis=0), (db * db).sum(axis=0), db.shape[0])
-        return (wav, "silent", None, None, 0)
-    except Exception as e:  # noqa: BLE001
-        import traceback
-        return (wav, "err:%s: %s" % (type(e).__name__, e), None,
-                traceback.format_exc(), 0)
 
 
 def _grid_one(task):
@@ -580,85 +532,12 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
 
 def build_cache(root, cache_dir, limit=0, workers=8, bpo=36, fmax=8000.0,
                 hop_ms=5.0, seed=0, report_sec=5.0, pack_path=""):
-    """并行把每段的 CQT 网格缓存：--pack 给了就直出单文件，否则写 npz。"""
-    import multiprocessing as mp
-    wavs = find_wavs(root, limit, shuffle_seed=seed)
-    if not wavs:
-        print("没找到 out.wav", flush=True)
-        return 1
-    os.makedirs(cache_dir, exist_ok=True)
-    if pack_path:
-        return _build_cache_pack(root, cache_dir, pack_path, wavs, workers,
-                                 bpo, fmax, hop_ms, report_sec)
-    tasks = []
-    for w in wavs:
-        rel = os.path.relpath(os.path.dirname(w), root).replace(os.sep, "__")
-        tasks.append((w, os.path.join(cache_dir, rel + ".npz"), root,
-                      bpo, fmax, hop_ms))
-    todo = [t for t in tasks if not os.path.exists(t[1])]
-    print("共 %d 段，待算 %d（workers=%d bpo=%d hop=%.1fms）"
-          % (len(tasks), len(todo), workers, bpo, hop_ms), flush=True)
-    ok = err = 0
-    t0 = last = time.time()
-    done = 0
-    if todo:
-        with mp.Pool(processes=workers) as pool:
-            for wav, status, a, b, n in pool.imap_unordered(_cache_one, todo,
-                                                            chunksize=1):
-                done += 1
-                if status.startswith("err"):
-                    err += 1
-                    print("  %s 失败: %s\n%s" % (wav, status, b), flush=True)
-                elif status == "ok":
-                    ok += 1
-                now = time.time()
-                if done % 20 == 0 or done == len(todo) or (now - last) >= report_sec:
-                    last = now
-                    el = now - t0
-                    print("  [%d/%d %.0f%%] ok=%d err=%d  %.2fs/段  已用 %.1fmin  "
-                          "剩余 %.1fmin" % (done, len(todo),
-                                            100.0 * done / len(todo), ok, err,
-                                            el / max(1, done), el / 60.0,
-                                            (len(todo) - done) * el / max(1, done) / 60.0),
-                          flush=True)
-    # 汇总：per-bin 均值/标准差。总是扫全部缓存文件（含之前跑的），
-    # 这样断点续算后统计口径仍然一致。
-    files = sorted(glob.glob(os.path.join(cache_dir, "*.npz")))
-    s = ss = None
-    cnt = 0
-    for p in files:
-        d = np.load(p)
-        db = d["db"].astype(np.float32)
-        sub = db[d["dbfs"] > -50.0]
-        if sub.size == 0:
-            continue
-        if s is None:
-            s = np.zeros(db.shape[1])
-            ss = np.zeros(db.shape[1])
-        s += sub.sum(axis=0)
-        ss += (sub.astype(np.float64) ** 2).sum(axis=0)
-        cnt += sub.shape[0]
-    if cnt == 0:
-        print("没有有声帧，无法统计归一化参数", flush=True)
-        return 1
-    mean = s / cnt
-    var = np.maximum(ss / cnt - mean * mean, 1e-6)
-    meta = {"n_bins": int(len(mean)), "bpo": bpo, "fmax": fmax,
-            "hop_ms": hop_ms, "sample_rate": 48000, "frames": int(cnt),
-            "clips": len(files), "mean": mean.tolist(),
-            "std": np.sqrt(var).tolist()}
-    # 渲染标定（这批网格是从哪套 gain 渲的音频算出来的 → 溯源/兼容校验）
-    try:
-        import gain_config
-        meta["gain_sig"] = gain_config.sig()
-        meta["gain"] = gain_config.GAIN
-    except Exception:                                     # noqa: BLE001
-        pass
-    with open(os.path.join(cache_dir, "norm.json"), "w", encoding="utf-8") as f:
-        json.dump(meta, f)
-    print("完成：缓存 %d 段，有声帧 %d，per-bin 统计已写入 norm.json"
-          % (len(files), cnt), flush=True)
-    return 0
+    """并行把每段的 CQT 网格缓存：必须用 --pack 直出单文件（已全面转向 pack 格式）。"""
+    if not pack_path:
+        print("!! --pack 参数必填（已全面转向 pack 格式，不再支持 npz 模式）", flush=True)
+        return 2
+    return _build_cache_pack(root, cache_dir, pack_path, find_wavs(root, limit, shuffle_seed=seed),
+                             workers, bpo, fmax, hop_ms, report_sec)
 
 
 def keyenv_check(root, limit, bpo, fmax, hop_ms, seed=0):
@@ -801,18 +680,16 @@ def main():
     # 否则监督信号在时间上被拉伸（10ms 缓存配 5ms 特征 = 整体错位一倍）
     ap.add_argument("--hop_ms", type=float, default=5.0)
     ap.add_argument("--seed", type=int, default=0, help="抽样打乱种子（0=按路径顺序）")
-    ap.add_argument("--save", default="", help="把每段的网格缓存到该目录")
     ap.add_argument("--align", action="store_true",
                     help="只做帧对齐检查（dBFS 上升沿 vs note_on）")
     ap.add_argument("--keyenv", action="store_true",
                     help="S1 验收：逐键能量包络的键归属与时间锚点")
     ap.add_argument("--build-cache", action="store_true",
-                    help="批量缓存网格 npz（+ norm.json）")
+                    help="批量缓存网格到 pack（必须配合 --pack）")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--cache", default="cache/grid_prog")
     ap.add_argument("--pack", default="",
-                    help="直出 PACKv01 单文件（无压缩，放 SSD 上训练 mmap 快）；"
-                         "给了就不写每段 npz，norm.json 仍写 --cache 目录")
+                    help="直出 PACKv01 单文件（--build-cache 时必填）")
     args = ap.parse_args()
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     if args.align:
@@ -822,16 +699,14 @@ def main():
         return keyenv_check(root, args.limit, args.bpo, args.fmax, args.hop_ms,
                             seed=args.seed)
     if args.build_cache:
+        if not args.pack:
+            print("!! --build-cache 需要 --pack 参数", flush=True)
+            return 2
         cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
         return build_cache(root, cache, limit=args.limit, workers=args.workers,
                            bpo=args.bpo, fmax=args.fmax, hop_ms=args.hop_ms,
                            seed=args.seed, pack_path=args.pack)
-    save_dir = ""
-    if args.save:
-        save_dir = args.save if os.path.isabs(args.save) else os.path.join(HERE, args.save)
-        os.makedirs(save_dir, exist_ok=True)
-    return report(root, args.limit, args.bpo, args.fmax, args.hop_ms,
-                  save_dir=save_dir or None, seed=args.seed)
+    return report(root, args.limit, args.bpo, args.fmax, args.hop_ms, seed=args.seed)
 
 
 if __name__ == "__main__":

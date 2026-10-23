@@ -19,7 +19,8 @@ train_bridge.py -- 主模型 <-> 声学代理 的端到端拉通（阶段 B + �
 
 用法：
   H:\\Python\\Python310\\python.exe train_bridge.py --cache cache/grid_prog \\
-      --root dataset/ardour8/progressions --proxy runs/acoustic/prog3_30/best.pt \\
+      --root dataset/ardour8/progressions --pack F:\\packs\\prog.pack \\
+      --proxy runs/acoustic/prog3_30/best.pt \\
       --epochs 3 --batch 4 --window 512 --lam 0.1 --tag bridge1
 """
 import argparse
@@ -62,65 +63,27 @@ def _norm(x, mean, std, eps=1e-6):
 
 
 class BridgeDataset(torch.utils.data.Dataset):
-    """cache/grid_prog/*.npz（音频网格）+ features.npz（MIDI + mel/cqt）。"""
+    """PACKv01 单文件（音频网格 + MIDI + mel/cqt）。"""
 
     def __init__(self, cache_dir, root, split="train", window=512, stride=256,
                  ratios=(0.9, 0.05, 0.05), preload=True, pack=None):
+        if not pack:
+            raise RuntimeError("--pack 参数必填（已全面转向 pack 格式）")
         with open(os.path.join(root, "dataset_stats.json"), encoding="utf-8") as f:
             self.stats = json.load(f)
-        feats = {}
-        for p in glob.glob(os.path.join(root, "**", "features.npz"), recursive=True):
-            rel = os.path.relpath(os.path.dirname(p), root)
-            feats[rel.replace(os.sep, "__")] = p
-        pairs = []
-        self.pack = packio.PackReader(pack) if pack else None
-        if self.pack is not None:
-            # pack 是显式数据源：段名一律取自 pack 索引。不要先枚举 cache 里的
-            # npz——历史遗留的残留 npz 会把数据量截成零头（踩过：65/1100 段）
-            npz_list = [s + ".npz" for s in sorted(self.pack.segs)]
-        else:
-            npz_list = sorted(glob.glob(os.path.join(cache_dir, "*.npz")))
-            if not npz_list:   # npz 已删（npy 化后）：按 .db.npy 枚举，stem 口径不变
-                npz_list = [p[:-len(".db.npy")] + ".npz"
-                            for p in sorted(glob.glob(os.path.join(cache_dir, "*.db.npy")))]
-        for p in npz_list:
-            fp = feats.get(os.path.splitext(os.path.basename(p))[0])
-            if fp:
-                pairs.append((p, fp))
-        if not pairs:
-            raise RuntimeError("缓存与 features.npz 没配上")
-        n = len(pairs)
+        self.pack = packio.PackReader(pack)
+        # pack 是显式数据源：段名一律取自 pack 索引
+        segs = sorted(self.pack.segs.keys())
+        n = len(segs)
         n_tr = int(round(n * ratios[0]))
         n_va = int(round(n * ratios[1]))
-        self.pairs = {"train": pairs[:n_tr],
-                      "val": pairs[n_tr:n_tr + n_va]}[split]
+        self.segs = {"train": segs[:n_tr],
+                     "val": segs[n_tr:n_tr + n_va]}[split]
         self.window, self.stride, self.split = window, stride, split
-        # 数据源优先级：pack 单文件（packio）> .npy（mmap 直读）> .npz
-        self.src = []
-        n_pack = n_npy = 0
-        for cp, _fp in self.pairs:
-            stem = os.path.splitext(os.path.basename(cp))[0]
-            if self.pack is not None and stem in self.pack:
-                self.src.append(("pack", stem, None))
-                n_pack += 1
-                continue
-            dbn = cp[:-4] + ".db.npy"
-            if os.path.exists(dbn):
-                self.src.append(("npy", dbn, cp[:-4] + ".dbfs.npy"))
-                n_npy += 1
-            else:
-                self.src.append(("npz", cp, None))
-        print("数据源：pack=%d npy=%d npz=%d"
-              % (n_pack, n_npy, len(self.pairs) - n_pack - n_npy), flush=True)
+        print("数据源：pack=%d 段" % n, flush=True)
         self.idx = []
-        for i, (cp, _) in enumerate(self.pairs):
-            kind, p1, _p2 = self.src[i]
-            if kind == "pack":
-                T = self.pack.segs[p1][1]          # 索引里直接有帧数，零 I/O
-            elif kind == "npy":
-                T = int(np.load(p1, mmap_mode="r").shape[0])
-            else:
-                T = int(np.load(cp, mmap_mode="r")["db"].shape[0])
+        for i, seg in enumerate(self.segs):
+            T = self.pack.segs[seg][1]          # 索引里直接有帧数，零 I/O
             if T <= window:
                 self.idx.append((i, 0, T))
             else:
@@ -130,7 +93,7 @@ class BridgeDataset(torch.utils.data.Dataset):
         self._cache, self._order = {}, []
         self.preload = bool(preload)
         if self.preload:
-            for i in range(len(self.pairs)):
+            for i in range(len(self.segs)):
                 self._cache[i] = self._load_raw(i)
 
     def __len__(self):
@@ -148,25 +111,13 @@ class BridgeDataset(torch.utils.data.Dataset):
         return item
 
     def _load_raw(self, i):
-        cp, fp = self.pairs[i]
-        kind, p1, p2 = self.src[i]
-        if kind == "pack":               # 单文件：按段取视图，零解压零打开
-            a = self.pack.arrays(p1)
-            db, dbfs = a["db"], a["dbfs"]
-            note, onset = a["note"], a["onset"]
-            velocity, pedal = a["velocity"], a["pedal"]
-            mel, cqt = a["mel_in"], a["cqt_in"]
-        else:
-            if kind == "npy":            # mmap 直读，无解压开销
-                db = np.load(p1, mmap_mode="r")
-                dbfs = np.load(p2, mmap_mode="r")
-            else:
-                g = np.load(p1)
-                db, dbfs = g["db"], g["dbfs"]
-            f = np.load(fp)
-            note, onset = f["note"], f["onset"]
-            velocity, pedal = f["velocity"], f["pedal"]
-            mel, cqt = f["mel_in"], f["cqt_in"]
+        seg = self.segs[i]
+        # pack 单文件：按段取视图，零解压零打开
+        a = self.pack.arrays(seg)
+        db, dbfs = a["db"], a["dbfs"]
+        note, onset = a["note"], a["onset"]
+        velocity, pedal = a["velocity"], a["pedal"]
+        mel, cqt = a["mel_in"], a["cqt_in"]
         st = self.stats
         cqt_raw = cqt.astype(np.float32)      # 归一化前的原始 log-CQT
         mel = _norm(mel.astype(np.float32), st["mel_in_mean"], st["mel_in_std"])
@@ -385,24 +336,23 @@ def main():
     ap.add_argument("--vel_mode", default="last_onset",
                     choices=["cummax", "last_onset"],
                     help="soft_midi 的 vel_now 口径，必须与代理 ckpt 训练时一致")
-    ap.add_argument("--pack", default="",
-                    help="单文件打包数据（packio PACKv01，_pack_dataset.py 生成）；"
-                         "给了就优先走它（零解压、单次 mmap），段不在包里则退回 npy/npz")
+    ap.add_argument("--pack", required=True,
+                    help="单文件打包数据（packio PACKv01，必填）")
     args = ap.parse_args()
 
-    cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     pck = args.proxy if os.path.isabs(args.proxy) else os.path.join(HERE, args.proxy)
+    cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
     _normp = os.path.join(cache, "norm.json")
-    if os.path.exists(_normp):           # hop 以 norm.json 为准（pack/npy 化后不依赖 npz）
+    if os.path.exists(_normp):
         with open(_normp, encoding="utf-8") as f:
             _hop = float(json.load(f).get("hop_ms", 6.0))
     else:
-        _one = sorted(glob.glob(os.path.join(cache, "*.npz")))[0]
-        _hop = float(np.load(_one, mmap_mode="r")["hop_ms"])
-    if abs(_hop - 6.0) > 1e-6:     # 与 features.npz 的 6ms 网格绑定（seoul_aug 管线）
-        print("!! 缓存 hop=%.1fms 与 features 的 6ms 不一致（帧会错位），"
-              "请用同口径 hop 重建缓存与特征" % _hop, flush=True)
+        print("!! 缺少 %s（norm.json），请先运行 audio_grid.py --build-cache --pack" % _normp, flush=True)
+        return 2
+    if abs(_hop - 6.0) > 1e-6:
+        print("!! 缓存 hop=%.1fms 与训练的 6ms 不一致（帧会错位），"
+              "请用同口径 hop 重建 pack" % _hop, flush=True)
         return 2
     out_dir = os.path.join(HERE, args.out, args.tag)
     os.makedirs(out_dir, exist_ok=True)
