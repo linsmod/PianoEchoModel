@@ -90,7 +90,8 @@
   .wkey.active.remote, .bkey.active.remote {
     background: linear-gradient(180deg, #a993ff 0%, #7a5cff 55%, #4629b0 100%);
     color: #fff; }
-  /* 模型回弹的音：紫色，与卷轴上模型整批输出同色（rgb 197,146,255） */
+  /* 模型回弹的音：颜色跟**那一批**走（内联样式，卷轴上同色的条）；
+     这里是"批次还没认出来"时的兜底色（rgb 197,146,255） */
   .wkey.active.model, .bkey.active.model {
     background: linear-gradient(180deg, #c992ff 0%, #a15cff 55%, #6b2fb8 100%);
     color: #fff; }
@@ -372,7 +373,7 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
     <span id="echo-status" title="自动复述状态与最近一次结果"></span>
   </div>
   <div class="roll-wrap" id="roll-wrap"
-       title="MIDI 时间线：渲染位置居中，所有音的位置都由服务端时钟定（远程桌面口径）；紫色实心条 = 模型输出（一次复述结果 = 一批，每批一份状态、每批一色；时刻是后端按这一批自己的切点排的播放时刻，随走带自然左移，区域框=听取框同款，圈出整批起止）；橙色虚线框 = 监听区（从你的第一个音起，随音符向后滑——按着的音没抬起时右缘一直贴住现在，停手且音全抬起才固定；超过复述窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个；尾段深色底 = 停手判定区，按着的音都松开、且最后一个音（含松手）后停满 auto_gap 才提交复述）；句子播完自动停止；发生复述的句子才存档到 recordings/roll_*.mid，模型每一批另存 recordings/echo_*.mid（1 个结果 1 个文件）。悬停某个音可看归属信息。">
+       title="MIDI 时间线：渲染位置居中，所有音的位置都由服务端时钟定（远程桌面口径）；实心条 = 模型输出（一次复述结果 = 一批，每批一份状态、每批一色；琴键上正在响的模型音也用同一批的颜色；时刻是这一批实际发声的时刻，随走带自然左移，区域框=听取框同款，圈出整批起止）；橙色虚线框 = 监听区（从你的第一个音起，随音符向后滑——按着的音没抬起时右缘一直贴住现在，停手且音全抬起才固定；超过复述窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个；尾段深色底 = 停手判定区，按着的音都松开、且最后一个音（含松手）后停满 auto_gap 才提交复述）；句子播完自动停止；发生复述的句子才存档到 recordings/roll_*.mid，模型每一批另存 recordings/echo_*.mid（1 个结果 1 个文件）。悬停某个音可看归属信息。">
     <canvas id="roll"></canvas>
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>WebUI</span>
@@ -461,20 +462,55 @@ let outVel = [0, 0];    // 峰值标记的下落速度（刻度/秒）
 let pointerNote = null;
 const heldKeys = new Map();   // e.code -> note
 const activeNotes = new Set();
-// 模型回弹（port 3）正在发声的音：键盘上画紫色（applyActive 用）。
-// **计数**而不是集合：卷帘上可能同时叠着两批模型输出，两批弹同一个音时，
-// 先来的那批的 off 会把后批的高亮提前灭掉（后批还在响，琴键却暗了）。
-// 按 note -> 还在响的次数记，谁的 off 谁减，减到 0 才灭。
+// 模型回弹（port 3）正在发声的音：键盘上按**批次颜色**画（和卷轴上那一批
+// 的条同色，一眼看出是"哪一批"在响）。
+// 结构：note -> Map(批次 id -> {n: 还在响的次数, rgb: 该批颜色})。
+// **按批分开记**而不是按音记：一个音可能被多批同时响（批次之间允许叠着播），
+// 先来的那批的 off 不能把后批的高亮灭掉；高亮取"最近还在响的那一批"的颜色。
 const modelNotes = new Map();
-function modelNoteOn(note) {
-  const c = modelNotes.get(note) || 0;
-  modelNotes.set(note, c + 1);
-  if (c === 0) applyActive();       // 只有"没人响"->"有人响"才刷琴键
+const MODEL_RGB_DEFAULT = '197,146,255';
+function modelNoteOn(note, batch) {
+  let m = modelNotes.get(note);
+  if (!m) { m = new Map(); modelNotes.set(note, m); }
+  const id = (batch && batch.id) || 'x';
+  let e = m.get(id);
+  if (!e) {
+    e = { n: 0, rgb: (batch && batch.rgb) || MODEL_RGB_DEFAULT };
+    m.set(id, e);
+  }
+  e.n += 1;
+  if (batch && batch.rgb) e.rgb = batch.rgb;
+  applyActive();
 }
-function modelNoteOff(note) {
-  const c = modelNotes.get(note) || 0;
-  if (c <= 1) { modelNotes.delete(note); applyActive(); }
-  else modelNotes.set(note, c - 1);
+function modelNoteOff(note, batch) {
+  const m = modelNotes.get(note);
+  if (!m) return;
+  let id = (batch && batch.id) || 'x';
+  if (!m.has(id)) {
+    const keys = Array.from(m.keys());
+    if (!keys.length) { modelNotes.delete(note); applyActive(); return; }
+    id = keys[keys.length - 1];   // 归属对不上（off 与 on 归到不同的批）：
+                                  // 退到"最近还在响的那一批"，别让计数漂移
+  }
+  const e = m.get(id);
+  if (e.n <= 1) m.delete(id); else e.n -= 1;
+  if (m.size === 0) modelNotes.delete(note);
+  applyActive();
+}
+// 某个音当前该显示哪个批次的颜色：最近还在响的那一批
+function modelNoteColor(note) {
+  const m = modelNotes.get(note);
+  if (!m || !m.size) return null;
+  const keys = Array.from(m.keys());
+  const e = m.get(keys[keys.length - 1]);
+  return e ? e.rgb : null;
+}
+// 批次颜色 → 琴键渐变（跟卷轴上那一批的条同色；上浅下深，和别的状态区分）
+function modelKeyGradient(rgb) {
+  const p = String(rgb).split(',').map(x => parseInt(x, 10) || 0);
+  const sh = k => p.map(v => Math.max(0, Math.min(255, Math.round(v * k)))).join(',');
+  return 'linear-gradient(180deg, rgb(' + sh(1.08) + ') 0%, rgb(' + sh(0.72) +
+         ') 55%, rgb(' + sh(0.42) + ') 100%)';
 }
 
 // 计算机键盘映射（e.code -> 相对基准 C 的半音数），与常见虚拟钢琴一致
@@ -633,8 +669,15 @@ function applyActive() {
     el.classList.toggle('active', on);
     // remote = 不是本机鼠标/电脑键盘按下的（即 MIDI 输入或别的页面弹的）
     el.classList.toggle('remote', on && !held.has(n));
-    // model = 模型回弹正在发的音：紫色（卷轴模型输出同款）
-    el.classList.toggle('model', on && modelNotes.has(n));
+    // model = 模型回弹正在发的音：颜色跟**那一批**走（卷轴上同色的条）
+    const rgb = modelNoteColor(n);
+    el.classList.toggle('model', on && !!rgb);
+    const want = (on && rgb) ? rgb : '';
+    if (el.dataset.mrgb !== want) {          // 只在颜色变了才写样式
+      el.dataset.mrgb = want;
+      if (want) el.style.background = modelKeyGradient(want);
+      else el.style.removeProperty('background');
+    }
   });
 }
 
@@ -688,8 +731,15 @@ let rollLastEchoT = 0;                   // 已见过的 last.t（兜底去重�
 const rollPreds = [];                    // 批次（新的在后）
 const rollBatchIds = new Set();          // 已建批的 request_id（同一批可能从
                                          // SSE / 触发响应 / config 响应三条路进来）
-const ROLL_BATCH_RGB = ['197,146,255', '150,190,255', '255,160,215', '150,235,205'];
-                                         // 每批一色：叠着的两批要能分开看
+const ROLL_BATCH_RGB = [
+  '197,146,255',   // 紫（默认）
+  '150,190,255',   // 蓝
+  '255,160,215',   // 粉
+  '150,235,205',   // 青
+  '255,205,140',   // 橙
+  '180,230,130',   // 黄绿
+];                                            // 每批一色：叠着的几批要能分开看
+let rollBatchColorIdx = 0;                    // 配色单调递增（不因旧批出窗而撞色）
 let rollAutoGapMs = 700;                 // 停手判定：#echo-gap 下拉框驱动（复述开着时与服务端 auto_gap 同步）
 const rollSaveQ = [];                    // 保存中的句子排队（payload 在入队时抓好）
 let rollSaving = false;
@@ -913,10 +963,11 @@ function rollLogEvent(e) {
   if (e.on) {
     if (e.port === 3) {
       // 模型这一批的音：归属到**具体那一批**（按播放区间，见 rollBatchAt），
-      // 高亮用计数（两批弹同一个音时，先来的那批的 off 不能把后批的灭掉）
+      // 琴键高亮用这一批的颜色（两批弹同一个音时，先来的那批的 off 不能把
+      // 后批的高亮灭掉——按批分开计数）
       const b = rollBatchAt(t);
       if (b && !b.playing.has(note)) b.playing.add(note);
-      modelNoteOn(note);
+      modelNoteOn(note, b);
       rollEchoOn(note, t, e.velocity);
       return;
     }
@@ -931,7 +982,7 @@ function rollLogEvent(e) {
     if (e.port === 3) {
       const b = rollBatchAt(t);
       if (b) b.playing.delete(note);
-      modelNoteOff(note);
+      modelNoteOff(note, b);
     }
     rollOff(note, e.port, t);
   }
@@ -1046,7 +1097,7 @@ function rollBatchAdd(b) {
     seconds: b.seconds || 0,
     notes, playing: new Set(), saved: false, path: '',
     gap: b.gap || null,
-    rgb: ROLL_BATCH_RGB[rollPreds.length % ROLL_BATCH_RGB.length],
+    rgb: ROLL_BATCH_RGB[(rollBatchColorIdx++) % ROLL_BATCH_RGB.length],
     // 实际发声区间：整批（这一批的输出从 now+lead 起整块回弹）
     playFrom: base, playTo: tMax, tMin,
   };
@@ -2411,6 +2462,8 @@ async function reconnect() {
   rollBatchIds.clear();
   rollPending.length = 0;      // 还在等关联复述批的句子
   rollStateModel = '';
+  modelNotes.clear();           // 琴键上"模型在响"的批次高亮也复位
+  applyActive();
   rollListen.t0 = 0; rollListen.t1 = 0; rollListen.lastOn = 0;
   rollListen.live = false; rollListen.nOpen = 0; rollListen.notes.clear();
   rollSaveQ.length = 0;
