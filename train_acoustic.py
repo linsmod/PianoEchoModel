@@ -258,9 +258,20 @@ def masked_db_loss(pred_norm, db, mask, mean, std, w_active=1.0, w_quiet=0.2,
 
 @torch.no_grad()
 def evaluate(model, loader, mean, std, device, oct_idx):
-    """按八度报 MAE(dB) 与 R²：R² 用「每 bin 的均值为基准」，>0 表示学到东西。"""
+    """val 指标（全部帧门控：dbfs<=-50 的静音帧整帧不进任何指标）。
+
+    mae_db    普通 MAE（与旧口径一致，便于对比历史）
+    wmae_db   加权 MAE——与 masked_db_loss 完全同口径（bin 活跃度
+              0.2/1.0 + db_floor=-120）。**best 选模用它**：实测同一模型
+              普通 6.79dB vs 加权 6.11dB，普通口径约一半误差落在静音/
+              谷底 bin 上（quiet 档占 46%），选它会挑到"更会预测底噪"的轮次
+    oct*_mae / oct*_r2  分八度。R² 的残差与基线都只按门控后的格子算——
+              旧实现 ss_res 没乘掩码，静音帧把 R² 从 ~0.9 压到 ~0.2，
+              训练日志里那列数字一直是错的（2026-10-23 修，与旧日志不可比）
+    """
     model.eval()
     tot_abs = tot_n = 0.0
+    w_abs = w_n = 0.0
     per_oct_abs, per_oct_n = {}, {}
     ss_res, ss_tot, s_g, s_g2, s_n = {}, {}, {}, {}, {}
     octs = np.unique(oct_idx)
@@ -274,30 +285,38 @@ def evaluate(model, loader, mean, std, device, oct_idx):
         x = b["x"].to(device)
         db = b["db"].to(device)
         mask = b["mask"].to(device)
-        # 与 masked_db_loss 同口径：静音帧（dbfs <= -50）整帧不进指标
+        # 帧门控：静音帧（dbfs <= -50）整帧不进指标（与 masked_db_loss 同）
         m = (mask & (b["dbfs"].to(device) > -50.0)).unsqueeze(-1).float()
         pred = model(x) * std + mean
-        tot_abs += float((((pred - db).abs() * m).sum()))
+        ae = (pred - db).abs()
+        tot_abs += float((ae * m).sum())
         tot_n += float(m.sum() * db.shape[-1])
+        # 加权口径：与 masked_db_loss 的三层门控逐层一致
+        active = (db > (db.amax(dim=-1, keepdim=True) - 50.0)).float()
+        w = (0.2 + 0.8 * active) * m * (db > -120.0).float()
+        w_abs += float((ae * w).sum())
+        w_n += float(w.sum())
         p = pred.cpu().numpy()
         g = db.cpu().numpy()
-        mk = mask.cpu().numpy()[:, :, None]
+        mk = m.cpu().numpy()                      # [B,T,1] 帧门控后的掩码
         for o in octs:
             sel = oct_idx == o
             d = np.abs(p[:, :, sel] - g[:, :, sel]) * mk
             per_oct_abs[o] += float(d.sum())
             per_oct_n[o] += float(mk.sum() * int(sel.sum()))
-            gg = g[:, :, sel]
-            s_g[o] += gg.sum(axis=(0, 1))
+            gg = g[:, :, sel] * mk                # mk∈{0,1}：掩码外格子贡献 0
+            s_g[o] += gg.sum(axis=(0, 1))         # 每 bin：门控内帧的 g 和
             s_g2[o] += (gg ** 2).sum(axis=(0, 1))
-            s_n[o] += gg.shape[0] * gg.shape[1]
-            ss_res[o] += float(((p[:, :, sel] - gg) ** 2).sum())
-    out = {"mae_db": tot_abs / max(1e-9, tot_n)}
+            s_n[o] += float(mk.sum())             # 门控内帧数（R² 基线口径）
+            ss_res[o] += float(((p[:, :, sel] - g[:, :, sel]) ** 2
+                                * mk).sum())      # 残差也要门控（旧 bug）
+    out = {"mae_db": tot_abs / max(1e-9, tot_n),
+           "wmae_db": w_abs / max(1e-9, w_n)}
     for o in octs:
-        n = max(1, s_n[o])
-        mu = s_g[o] / n
+        n = max(1.0, s_n[o])                      # 门控内帧数
+        mu = s_g[o] / n                           # 每 bin 的门控内均值
         var = np.maximum(s_g2[o] / n - mu * mu, 0.0)
-        ss_tot[o] = float(var.sum() * n)
+        ss_tot[o] = float(var.sum() * n)          # 与 ss_res 同格子集
         out["oct%d_mae" % o] = per_oct_abs[o] / max(1e-9, per_oct_n[o])
         out["oct%d_r2" % o] = 1.0 - ss_res[o] / max(1e-9, ss_tot[o])
     return out
@@ -325,6 +344,9 @@ def main():
                     help="时间网格（0=用缓存 norm.json 里的值）")
     ap.add_argument("--preload", type=int, default=1, help="把网格全读进内存（默认开）")
     ap.add_argument("--workers", type=int, default=4, help="DataLoader 进程数")
+    ap.add_argument("--patience", type=int, default=8,
+                    help="早停：best（加权 MAE）多少轮不降就停（0=不早停，"
+                         "跑满 epochs）")
     ap.add_argument("--resume", action="store_true", help="从 last.pt 继续")
     ap.add_argument("--vel_mode", default="last_onset",
                     choices=["cummax", "last_onset"],
@@ -397,6 +419,13 @@ def main():
     if len(ds_tr) == 0 or len(ds_va) == 0:
         print("样本不足", flush=True)
         return 1
+    # 同 train_bridge：Windows spawn + preload 会把整包缓存 pickle 给每个
+    # worker（GB 级 pack 直接卡死/换页），强制 workers=0
+    if args.preload and args.workers > 0:
+        print("!! preload=1 + workers=%d：Windows spawn 会把已预载的缓存 "
+              "pickle 给每个 worker（pack 越大越糟），自动改用 workers=0"
+              % args.workers, flush=True)
+        args.workers = 0
     ld_tr = torch.utils.data.DataLoader(
         ds_tr, batch_size=args.batch, shuffle=True, collate_fn=collate,
         drop_last=True, num_workers=args.workers,
@@ -418,20 +447,36 @@ def main():
 
     best = 1e9
     history = []
+    bad = 0
     start_ep = 1
     last_path = os.path.join(out_dir, "last.pt")
     if args.resume and os.path.exists(last_path):
         ck = torch.load(last_path, map_location=device, weights_only=False)
         model.load_state_dict(ck["model"])
+        sched_ok = False
         if ck.get("opt") is not None:
             try:
                 opt.load_state_dict(ck["opt"])
             except Exception:      # noqa: BLE001
                 print("优化器状态没对上，只恢复权重", flush=True)
+        # OneCycle 调度也必须恢复：不恢复的话 last_epoch=0，第一个
+        # sched.step() 就把 LR 拉回 warmup 起点（max/25）再重新爬一遍
+        # max——LR 断点静默发生，"从 last.pt 继续" 名不副实
+        # （2026-10-23 修：运维缺口，中断续跑专用）
+        if ck.get("sched") is not None:
+            try:
+                sched.load_state_dict(ck["sched"])
+                sched_ok = True
+            except Exception:      # noqa: BLE001
+                print("调度状态没对上，OneCycle 将从 step 0 重启（LR 会跳变）",
+                      flush=True)
         best = float(ck.get("best", 1e9))
         history = list(ck.get("history") or [])
         start_ep = int(ck.get("epoch", 0)) + 1
-        print("从 %s 继续：ep %d 起，best=%.2fdB" % (last_path, start_ep, best),
+        bad = 0
+        print("从 %s 继续：ep %d 起，best=%.2fdB，OneCycle 调度%s"
+              % (last_path, start_ep, best,
+                 "已恢复（LR 连续）" if sched_ok else "未恢复（LR 将跳变！）"),
               flush=True)
     if start_ep > args.epochs:
         args.epochs = start_ep
@@ -447,6 +492,7 @@ def main():
             opt, max_lr=ft_lr, total_steps=max(1, args.epochs * len(ld_tr)))
         best = 1e9
         history = []
+        bad = 0
         print("warm start %s：载入 ep%d val=%.2fdB 的权重（仅模型；opt/best/history "
               "重置；ft_lr=%.2g，共 %d ep）"
               % (ipath, ck.get("epoch", -1),
@@ -484,7 +530,8 @@ def main():
         tr /= max(1, nb)
         if True:      # 每个 epoch 都报，别让命令静默太久
             vm = evaluate(model, ld_va, mean_t, std_t, device, oct_idx)
-            msg = "  ep %3d train=%.2fdB  val=%.2fdB  " % (ep, tr, vm["mae_db"])
+            msg = ("  ep %3d train=%.2fdB  val=%.2fdB(wMAE %.2f)  "
+                   % (ep, tr, vm["mae_db"], vm.get("wmae_db", float("nan"))))
             octs = sorted(int(k[3:].split("_")[0]) for k in vm
                           if k.startswith("oct") and k.endswith("_mae"))
             msg += "  ".join("o%d %.2f/%.2f" % (o, vm["oct%d_mae" % o],
@@ -502,18 +549,34 @@ def main():
                       preset=None, model_cfg=acfg, hop_ms=args.hop_ms),
                   "mean": mean_np, "std": std_np, "norm": norm,
                   "val": vm, "epoch": ep, "best": best, "history": history,
-                  "opt": opt.state_dict()}
-            if vm["mae_db"] < best:
-                best = vm["mae_db"]
+                  "opt": opt.state_dict(),
+                  # OneCycle 调度状态：--resume 时恢复，LR 才连续
+                  # （不存的话 resume 后 LR 跳回 warmup，静默伤收敛）
+                  "sched": sched.state_dict()}
+            # best 口径 = 加权 MAE（与 masked_db_loss 同口径）：普通 MAE 约
+            # 一半误差在静音/谷底 bin 上，选它会把 ckpt 选到"更会预测底噪"
+            # 的轮次（2026-10-23 实测改）
+            sel = float(vm.get("wmae_db", vm["mae_db"]))
+            if sel < best - 1e-6:
+                best = sel
                 ck["best"] = best
                 torch.save(ck, os.path.join(out_dir, "best.pt"))
-                print("    ^ best 更新：val MAE %.2fdB" % best, flush=True)
+                bad = 0
+                print("    ^ best 更新：val wMAE %.2fdB（普通 %.2fdB）"
+                      % (best, vm["mae_db"]), flush=True)
+            else:
+                bad += 1
             torch.save(ck, last_path)
             with open(os.path.join(out_dir, "history.json"), "w",
                       encoding="utf-8") as f:
                 json.dump({"args": vars(args), "history": history, "best": best},
                           f, ensure_ascii=False, indent=2)
-    print("DONE best val MAE %.2f dB  %s" % (best, out_dir), flush=True)
+            if args.patience and bad >= args.patience:
+                print("早停：%d 轮无提升（best wMAE=%.2fdB）"
+                      % (bad, best), flush=True)
+                break
+    print("DONE best val wMAE %.2f dB（选模口径=加权 MAE，与 masked_db_loss "
+          "同口径）  %s" % (best, out_dir), flush=True)
     return 0
 
 
