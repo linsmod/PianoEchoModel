@@ -422,6 +422,20 @@ def main():
 
     ck = torch.load(pck, map_location=device, weights_only=False)
     cfg = ck["cfg"]
+    # 代理与本轮数据必须同一套渲染标定：代理预测的是「它那套标定」下的 CQT dB，
+    # 与当前标定的数据对不上 → 声学 loss 静默失真（错十几 dB 也不报错）
+    from ckpt_meta import gain_info
+    _gsig, _ginfo = gain_info()
+    _psig = (ck.get("contract") or {}).get("gain_sig") or ""
+    if _psig and _gsig and _psig != _gsig:
+        print("!! 声学代理的渲染标定与当前不一致（代理 %s… / 当前 %s…）"
+              % (_psig, _gsig), flush=True)
+        print("   代理是在另一套 gain 下训的（代理 gain=%s，当前 gain=%s）："
+              % ((ck.get("contract") or {}).get("render_gain", {}).get("gain"),
+                 _ginfo.get("gain")), flush=True)
+        print("   CQT 口径错位 → 声学 loss 会失真。请用当前标定重训代理"
+              "（train_acoustic.py），或换回匹配的代理。", flush=True)
+        return 2
     proxy = AcousticProxy(cfg["n_bins"], d=cfg["d"], n_layers=cfg["n_layers"],
                           max_len=cfg["window"] + 8).to(device)
     proxy.load_state_dict(ck["model"])

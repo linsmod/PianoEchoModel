@@ -54,6 +54,14 @@ import pretty_midi  # noqa: E402  (必须在 warnings 过滤之后)
 from vst_render import (  # noqa: E402
     close_renderer, get_renderer, render_midi, _default_piano_vst)
 
+# 渲染标定（写进每段 meta：这批 wav 是哪套 gain 渲的，便于溯源/兼容校验）
+try:
+    import gain_config
+    _gsig = gain_config.sig()
+    _gain = gain_config.GAIN
+except Exception:                                         # noqa: BLE001
+    _gsig, _gain = "", None
+
 
 SR = 48000
 HOP_MS = 5.0
@@ -378,7 +386,9 @@ def worker(arg):
         meta = {"name": name, "source": path, "seed": seed, "variant": p,
                 "n_notes": len(vnotes), "n_events": len(evs),
                 "sample_rate": sr, "hop_ms": hop_ms,
-                "duration_sec": round(len(render) / float(sr), 3)}
+                "duration_sec": round(len(render) / float(sr), 3),
+                # 渲染标定（数据侧的溯源：这段 wav 是哪套 gain 渲的）
+                "gain_sig": _gsig, "gain": _gain}
         with open(os.path.join(rec, "meta.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
         if want_feat:

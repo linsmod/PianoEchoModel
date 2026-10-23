@@ -39,6 +39,38 @@ from vst_host import VSTPlugin, enumerate_vst_plugins
 SR = 48000
 BLOCK = 512
 
+# ------------------------------------------------------------------
+# 全局增益标定（固定 gain，替代「逐段按峰值归一化」）
+# ------------------------------------------------------------------
+# 标定值放在独立配置模块 gain_config.py（由 calib_gain.py 生成/更新），
+# 这里只 import —— 标定值不写死在渲染代码里。
+# 为什么不用逐段归一化：钢琴 VST 的 raw 峰值横跨 ~38dB（实测：弱音
+# 0.0034 / 中音 vel100 0.089 / 强音 0.278 / 三和弦 0.295）。按峰值归一化
+# 会把这些差异全抹平——每段都变成 0.9，「力度」这个标签在音量上就没了
+# （只剩音色里那点暗示）。固定增益：所有片段乘同一个 g——片段内部的相对
+# 电平（力度、片段间的相对响度）全部保留，同时给出与数据集内容无关的
+# 外部尺度（跨数据集可比、可混训）。
+_WARNED_NO_CALIB = [False]
+
+
+def default_gain():
+    """当前生效的固定增益（来自 gain_config.json；没标定则 1.0 + 提醒）。"""
+    try:
+        import gain_config
+    except ImportError:
+        if not _WARNED_NO_CALIB[0]:
+            _WARNED_NO_CALIB[0] = True
+            print("[vst_render] 警告：找不到 gain_config.py —— 渲染用 gain=1.0"
+                  "（不缩放）。跑 python gain_config.py --calibrate 生成标定。",
+                  file=sys.stderr, flush=True)
+        return 1.0
+    if not gain_config.CALIBRATED and not _WARNED_NO_CALIB[0]:
+        _WARNED_NO_CALIB[0] = True
+        print("[vst_render] 警告：gain 尚未标定（gain=1.0，不缩放）。"
+              "跑 python gain_config.py --calibrate 生成标定。",
+              file=sys.stderr, flush=True)
+    return float(gain_config.GAIN)
+
 
 def _default_piano_vst():
     """挑一个钢琴音源：优先 Pianoteq，否则取枚举到的第一个。"""
@@ -51,8 +83,15 @@ def _default_piano_vst():
     return ps[0]["path"]
 
 
-def _render_loop(vst, evs, sr, block, tail_s, normalize, n_out=1):
-    """把已按时间排序的 midi_events 逐块送进已 start 的插件，返回 mono 波形。"""
+def _render_loop(vst, evs, sr, block, tail_s, gain, n_out=1):
+    """把已按时间排序的 midi_events 逐块送进已 start 的插件，返回 mono 波形。
+
+    **不做逐段峰值归一化**：只乘一个固定增益 g（gain_config.GAIN，由一次
+    raw 渲染实测的 REF_PEAK 定标）→ 力度与片段间的相对电平全部保留。
+    gain=None 用全局标定；gain<=0 视为 1.0（原样不缩放——注意 gain=0 会把
+    音频变成全零，不能拿 0 表示"不缩放"）。
+    clip 只兜浮点毛刺，不是超纲输入的处理手段。
+    """
     ne = len(evs)
     last = evs[-1][0] if ne else 0
     n_total = int(last + tail_s * sr)
@@ -80,9 +119,11 @@ def _render_loop(vst, evs, sr, block, tail_s, normalize, n_out=1):
             out[bs:be] = seg[:n]
 
     peak = float(np.abs(out).max())
-    if peak > 0:
-        out = out * (normalize / peak)
-    return out
+    g = default_gain() if gain is None else float(gain)
+    if g <= 0:
+        g = 1.0
+    out = np.clip(out * g, -0.999, 0.999)
+    return out.astype(np.float32)
 
 
 class VSTRenderer(object):
@@ -94,13 +135,14 @@ class VSTRenderer(object):
     """
 
     def __init__(self, sr=SR, block=BLOCK, vst_path=None, tail_s=0.6,
-                 flush_s=3.0, normalize=0.9, snapshot_reset=False):
+                 flush_s=3.0, gain=None, snapshot_reset=False):
         self.sr = int(sr)
         self.block = int(block)
         self.vst_path = vst_path or _default_piano_vst()
         self.tail_s = float(tail_s)
         self.flush_s = float(flush_s)
-        self.normalize = float(normalize)
+        # gain=None -> 用全局标定 DEFAULT_GAIN（固定增益，不做逐段归一化）
+        self.gain = None if gain is None else float(gain)
         self.snapshot_reset = bool(snapshot_reset)
         self.vst = None
         self.rendered = 0
@@ -167,7 +209,7 @@ class VSTRenderer(object):
                 self.flush()
         out = _render_loop(self.vst, evs, self.sr, self.block,
                            self.tail_s if tail_s is None else tail_s,
-                           self.normalize)
+                           self.gain)
         self.rendered += 1
         return out
 
@@ -202,8 +244,10 @@ def render_reuse(midi_events, **kw):
 
 
 def render_midi(midi_events, sr=SR, vst_path=None, block=BLOCK, tail_s=0.6,
-                normalize=0.9):
-    """离线渲染 midi_events -> float32 mono WAV（已峰值归一化）。
+                gain=None):
+    """离线渲染 midi_events -> float32 mono WAV（乘固定增益 g，不做逐段归一化）。
+
+    gain=None 用全局标定 DEFAULT_GAIN；gain=1.0 = 原样不缩放。
 
     每次调用都新建并销毁插件实例（无状态、可任意并发）；
     批量场景请改用 VSTRenderer / render_reuse。
@@ -216,7 +260,7 @@ def render_midi(midi_events, sr=SR, vst_path=None, block=BLOCK, tail_s=0.6,
     vst.start(sr, block)
     try:
         out = _render_loop(vst, sorted(midi_events, key=lambda e: e[0]),
-                           sr, block, tail_s, normalize)
+                           sr, block, tail_s, gain)
     finally:
         vst.stop()
         vst.unload()

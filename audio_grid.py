@@ -563,6 +563,13 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
             "hop_ms": hop_ms, "sample_rate": 48000, "frames": int(cnt),
             "clips": n_seg, "mean": mean.tolist(),
             "std": np.sqrt(var).tolist()}
+    # 渲染标定（这批网格是从哪套 gain 渲的音频算出来的 → 溯源/兼容校验）
+    try:
+        import gain_config
+        meta["gain_sig"] = gain_config.sig()
+        meta["gain"] = gain_config.GAIN
+    except Exception:                                     # noqa: BLE001
+        pass
     with open(os.path.join(cache_dir, "norm.json"), "w",
               encoding="utf-8") as f:
         json.dump(meta, f)
@@ -640,6 +647,13 @@ def build_cache(root, cache_dir, limit=0, workers=8, bpo=36, fmax=8000.0,
             "hop_ms": hop_ms, "sample_rate": 48000, "frames": int(cnt),
             "clips": len(files), "mean": mean.tolist(),
             "std": np.sqrt(var).tolist()}
+    # 渲染标定（这批网格是从哪套 gain 渲的音频算出来的 → 溯源/兼容校验）
+    try:
+        import gain_config
+        meta["gain_sig"] = gain_config.sig()
+        meta["gain"] = gain_config.GAIN
+    except Exception:                                     # noqa: BLE001
+        pass
     with open(os.path.join(cache_dir, "norm.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f)
     print("完成：缓存 %d 段，有声帧 %d，per-bin 统计已写入 norm.json"

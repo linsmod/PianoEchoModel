@@ -1,0 +1,24 @@
+{
+  "calibrated": true,
+  "ref_peak": 0.206645,
+  "target_peak": 0.35,
+  "gain": 1.693726,
+  "calib": {
+    "pitches": [
+      60,
+      64,
+      67
+    ],
+    "velocity": 100,
+    "duration_sec": 0.8,
+    "tail_s": 0.35,
+    "sample_rate": 48000,
+    "block": 512
+  },
+  "vst": {
+    "name": "Pianoteq 6 (64-bit).dll",
+    "path": "C:\\Program Files\\Vstplugins\\Pianoteq 6 (64-bit).dll"
+  },
+  "measured_at": "2026-10-23T10:09:49",
+  "note": ""
+}

@@ -16,9 +16,12 @@
 | 主模型 + 声学桥接 | `runs/bridge/<tag>/` | 同上 + `echo_gap.json`（`eval_echo_gap.py` 的输出） |
 | 声学代理 | `runs/acoustic/<tag>/` | 同上 |
 | 数据集（MIDI→音频→特征） | `dataset/ardour8/{chords,progressions}/<照搬源目录层级>/<曲名>/` | `out.wav` `events.jsonl` `meta.json` `features.npz` |
+| 数据集（单音） | `dataset/single/<段名>/` | `out.wav` `events.jsonl` `meta.json` `features.npz`；段名与内容无关（train/val 按段名排序切分，名字按音高排会让 val 全是最高音） |
 | 旧合成数据（保留作对照） | `dataset/chords/` | 同上 |
-| 音频网格缓存 | `cache/grid_<数据集名>/` | `*.npz`（每段一个）+ `norm.json` |
+| 音频网格缓存 | `cache/grid_<数据集名>/` | 只存 `norm.json`；网格本身进 pack（`F:\packs\<数据集名>.pack`，PACKv01），**不再落每段 npz/npy** |
 | 实时采集 | `recordings/` | `recorder.py` 的产物 |
+| 渲染标定（项目级） | `gain_config.json` | 全局固定增益的标定记录（ref_peak/target_peak/gain/标定内容/VST/时间）；接口在 `gain_config.py` |
+
 | MIDI 时间线导出 | `recordings/roll_*.mid` | 页面卷轴传输停止时一句一档（`POST /api/roll/save`；format 0，通道 0/1 = 本页/MIDI 键盘） |
 | 复述结果导出 | `recordings/echo_*.mid` | 一次复述结果一档（`POST /api/echo/save`；通道 2 = 模型这一批的输出）——1 个结果 - 1 个文件。模型的批次边界和"句"的边界对不上，不混进 `roll_*.mid` |
 
@@ -29,6 +32,10 @@
 2. **每份训练 ckpt 必须写契约**：`preset` / `model_cfg` / `contract`
    （`ckpt_meta.make_contract`）。缺这三样，`model_index` 会标"架构不一致"、
    页面选不了、`inference.py` 拒绝加载——这是反复踩过的坑。
+   契约里还自动带**渲染标定**（`gain_sig` + `render_gain`）：标定变了 = 训练
+   数据的绝对电平尺度变了 → 声学代理与主模型的 CQT 口径错位（静默学歪）。
+   `train_bridge.py` 加载代理时硬校验两者标定是否一致，不一致直接退出；
+   `ckpt_meta.verify`（推理/前端列表都会跑）在标定不一致时给出 warning。
 3. **hop 必须同管线统一**：features.npz、CQT 缓存（cache/grid_* 或
    F:\packs\*.pack）、训练、推理用同一口径——ardour8/旧数据 5ms；
    seoul_aug 管线 6ms（2026-10 起，seoul_src 派生的 features 与
@@ -81,8 +88,16 @@
 # 数据生成（一对一，深度照搬源目录）
 H:\Python\Python310\python.exe make_dataset.py --workers 64
 
+# 渲染增益标定（换 VST / 改插件默认参数后必跑；写回 gain_config.json）
+H:\Python\Python310\python.exe gain_config.py --calibrate
+
 # 音频网格缓存（hop 必须 5ms）
 H:\Python\Python310\python.exe audio_grid.py --build-cache --hop_ms 5 --workers 12
+
+# 单音数据集（模型学单音复述用）：造数 -> pack -> 训练
+H:\Python\Python310\python.exe gen_single_note_dataset.py --out dataset/single --workers 48 --build
+H:\Python\Python310\python.exe audio_grid.py --build-cache --root dataset/single --cache cache/grid_single --pack F:\packs\single.pack --hop_ms 6
+H:\Python\Python310\python.exe train_bridge.py --cache cache/grid_single --root dataset/single --pack F:\packs\single.pack --proxy runs/acoustic/<tag>/best.pt --tag single_b1
 
 # 声学代理 / 主模型 + 声学桥接
 H:\Python\Python310\python.exe train_acoustic.py --cache cache/grid_<set> ...
@@ -106,8 +121,10 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `server.py` | HTTP 服务 + 页面 + 引擎门面（所有 `/api/*`） |
 | `asio_engine.py` | ASIO 引擎核心：回调、缓冲、MIDI 转发、电平统计（含 NaN 清零） |
 | `vst_host.py` | VST3 宿主：AEffect 虚表分发、processReplacing、程序/参数 |
-| `vst_render.py` | 离线批量渲染 MIDI→WAV（数据集在用，写盘前清 NaN） |
+| `vst_render.py` | 离线批量渲染 MIDI→WAV（数据集在用，写盘前清 NaN）；**固定增益**（不再是逐段峰值归一化） |
+| `gain_config.py` / `gain_config.json` | 全局渲染增益标定：py 是接口+标定入口（`--calibrate` 实测并写回 json），json 是标定数据（ref_peak/target_peak/gain/标定内容/VST/时间）。渲染统一乘 `gain_config.GAIN`；换 VST 或改插件参数后必须重标 |
 | `gen_chord_dataset.py` | 一对一数据生成：`--preset ardour8` 两套源目录，深度照搬命名 |
+| `gen_single_note_dataset.py` | 单音训练集生成（每段一个音；音高 21..108 × 5 力度档 × 4 时长档全覆盖；**不归一化**渲染，否则力度标签被峰值归一化抹掉；前置静音随机，防位置捷径） |
 | `aug_mids.py` | seg mid 派生「节奏不变」的随机变体曲（音高八度×五度 / 力度 / 抖动），内存拼装只落盘成品 |
 | `split_midi_silence.py` | 按静音间隙把长 MIDI 切成小段（seoul 数据源的来源） |
 | `eval_acoustic_png.py` | 声学代理可视化：GT/pred/误差三联图 + 加权 MAE（与 loss 同口径） |
@@ -129,7 +146,7 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `train_acoustic.py` | 声学代理：MIDI 帧 → 295 bin CQT dB |
 | `train_bridge.py` | 主模型 + 冻结代理的声学损失（含 aux、`contract`） |
 | `trainlog.py` | stdout/stderr tee 进 run 目录 `train.log` |
-| `ckpt_meta.py` | ckpt 契约（阶段/架构/hop/统计指纹）与校验 |
+| `ckpt_meta.py` | ckpt 契约（阶段/架构/hop/统计指纹/**渲染标定指纹**）与校验 |
 | `model_index.py` | 扫 `runs/**/*.pt` 给页面列表（含兼容性判定） |
 | `check_ckpts.py` | CLI：按「能否直接用于复述」列出所有 ckpt |
 | `inference.py` | 复述推理（加载/热替换/`infer(pcm)`） |

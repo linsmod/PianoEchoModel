@@ -14,6 +14,8 @@ ckpt_meta.py -- ckpt 契约：保证「训练保存的 pt」「model.py 的架�
   stats_md5   训练用的 dataset_stats.json 指纹（归一化必须一致）
   code        {model.py, infer_stageB.py} 的 md5（改了要提示重训）
   data_root   训练数据根（提示用）
+  gain_sig    渲染标定指纹（gain_config.json：gain/ref_peak/标定内容/插件）
+  render_gain 标定参数明细（溯源：gain / ref_peak / 插件 / 标定时间）
 
 校验发生在两处：
   * inference._build()  —— 加载前，不通过就保留旧模型并报错；
@@ -64,10 +66,23 @@ def _code_sig():
             "infer_stageB.py": file_md5(os.path.join(HERE, "infer_stageB.py"))}
 
 
+def gain_info():
+    """当前渲染标定（gain_config.json）的指纹 + 明细；没有配置模块就空。"""
+    try:
+        import gain_config
+    except ImportError:
+        return "", {}
+    try:
+        return gain_config.sig(), gain_config.info()
+    except Exception:                                     # noqa: BLE001
+        return "", {}
+
+
 def make_contract(stage, model, args=None, stats_path=None, preset=None,
                   model_cfg=None, hop_ms=ECHO_HOP_MS, extra=None):
     """训练侧调用：生成要写进 ckpt 的契约。"""
     sd = model.state_dict() if hasattr(model, "state_dict") else {}
+    gsig, ginfo = gain_info()
     c = {
         "format": FORMAT,
         "stage": stage,
@@ -81,6 +96,11 @@ def make_contract(stage, model, args=None, stats_path=None, preset=None,
         "stats_md5": file_md5(stats_path) if stats_path else "",
         "data_root": (args or {}).get("root"),
         "code": _code_sig(),
+        # 渲染标定：训练数据是怎么渲染的（固定增益，不是逐段归一化）。
+        # 标定一变 = 数据的绝对电平尺度变了 → 代理/主模型的 CQT 口径错位，
+        # 必须重训（不重训时靠这个指纹发现）。
+        "gain_sig": gsig,
+        "render_gain": ginfo,
         "trained_at": round(time.time(), 3),
     }
     if extra:
@@ -181,6 +201,26 @@ def verify(ck, stats_path=None, expect_stage=ECHO_STAGE, need_torch=True):
     for f, md5 in code.items():
         if f in now and now[f] and md5 and now[f] != md5:
             warnings.append("%s 在训练后被修改过，建议用新数据重训后再用" % f)
+
+    # 6) 渲染标定（训练数据是怎么渲染的：固定增益，不是逐段归一化）
+    #    标定变了 = 数据的绝对电平尺度变了 → 声学代理/主模型的 CQT 口径
+    #    错位（错 10dB 也不报错，静默学歪）→ 必须重训
+    gsig, ginfo = gain_info()
+    ck_sig = con.get("gain_sig") or ""
+    info["gain_sig"] = gsig
+    info["ckpt_gain_sig"] = ck_sig
+    if ck_sig and gsig:
+        info["gain_match"] = (ck_sig == gsig)
+        if ck_sig != gsig:
+            rg = con.get("render_gain") or {}
+            warnings.append(
+                "渲染标定与当前 gain_config.json 不同（训练时 %s… gain=%s，"
+                "当前 %s… gain=%s）：训练数据的绝对电平尺度变了，"
+                "声学代理/主模型的 CQT 口径可能错位，建议用当前标定重训"
+                % (ck_sig, rg.get("gain"), gsig, ginfo.get("gain")))
+    elif not ck_sig:
+        warnings.append("旧 ckpt 没记录渲染标定（gain_sig），"
+                        "无法确认训练数据的绝对电平尺度")
 
     if not con:
         warnings.append("旧 ckpt 没有契约字段，只能按架构判断（建议重训）")
