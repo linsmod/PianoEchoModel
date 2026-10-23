@@ -359,7 +359,15 @@ def main():
     ap.add_argument("--tag", default="bridge1")
     ap.add_argument("--out", default="runs/bridge")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    ap.add_argument("--preload", type=int, default=1, help="数据全读进内存（默认开）")
+    ap.add_argument("--preload", type=int, default=1,
+                    help="数据全读进内存（默认开）。与 --workers 的配套关系"
+                         "（2026-10-23 实测，music_composed 1000 段）："
+                         "preload=1 必须 workers=0——Windows spawn 会把整个"
+                         "派生缓存 pickle 给每个 worker（11GB pack 实测卡死）；"
+                         "preload=0 + workers=4 走页缓存共享（worker 不各存"
+                         "一份），实测 60.3 items/s 刚够喂 15 it/s、内存 ~8GB，"
+                         "而 preload=1 是数百 items/s、19GB。单跑用默认，"
+                         "要并发/省内存再切 preload=0 + workers=4")
     ap.add_argument("--workers", type=int, default=4, help="DataLoader 进程数")
     ap.add_argument("--max_steps", type=int, default=0,
                     help="每 epoch 最多多少 step（0=整遍；冒烟用）")
