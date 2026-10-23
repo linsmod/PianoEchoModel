@@ -10,6 +10,10 @@ DataLoader 的随机窗口访问 = 随机读 + 逐文件打开 + npz 现场解�
 布局（小端）：
   [8B magic "PACKv01"][段数据...][index JSON][4B index_len]
   ——长度放在最后，reader 从文件尾往前 4 字节即可定位，无需知道 JSON 多长。
+  trailer JSON = {"segments": [...], "norm": {hop_ms/mean/std/...}}；
+  "norm" 为可选项：整包归一化统计内嵌后随 pack 走，训练/推理不必再找
+  cache/norm.json（旧 pack 没有该键，PackReader.norm 为 None，可用
+  stamp_norm() 补录，只重写尾部 JSON、不动数据区）。
   段内数组顺序（C 连续、无对齐填充）：
     db f2[T,295]  dbfs f4[T]  note u1[T,88]  onset u1[T,88]
     velocity u1[T,88]  pedal f4[T,3]  mel_in f2[T,128]  cqt_in f2[T,128]
@@ -71,6 +75,9 @@ class PackReader:
         self.segs = {}
         for s in idx["segments"]:
             self.segs[s["name"]] = (s["off"], s["T"])
+        # 整包归一化统计（hop_ms/mean/std/gain_sig/...）：新 pack 内嵌，
+        # 旧 pack 没有该键 -> None（调用方回退 cache/norm.json 或 stamp 补录）
+        self.norm = idx.get("norm")
         self._mm = None
 
     def __contains__(self, name):
@@ -142,6 +149,45 @@ def existing_complete(pack_path, expected_segments):
         return False                                       # 读不了就重打
 
 
+NORM_KEYS = ("n_bins", "hop_ms", "mean", "std")
+
+
+def stamp_norm(pack_path, norm):
+    """把归一化统计嵌进已有 pack 的 trailer（数据区一个字节都不动）。
+
+    用途：给「先于 norm 内嵌」打好的成品 pack 补录（如 music_composed.pack），
+    也供 build_cache 收尾时回填。只重写尾部 JSON：截掉旧 trailer、追加
+    新 trailer + 4B 长度，段偏移/数据全部原样。返回 pack 里的 norm。
+    """
+    if not isinstance(norm, dict):
+        raise TypeError("norm 必须是 dict（packio.NORM_KEYS 里的字段）")
+    miss = [k for k in NORM_KEYS if k not in norm]
+    if miss:
+        raise ValueError("norm 缺少字段: %s" % ", ".join(miss))
+    size = os.path.getsize(pack_path)
+    with open(pack_path, "rb") as f:
+        if f.read(len(MAGIC)) != MAGIC:
+            raise ValueError("不是 PACKv01 文件: %s" % pack_path)
+        f.seek(size - 4)
+        (n,) = struct.unpack("<I", f.read(4))
+        f.seek(size - 4 - n)
+        idx = json.loads(f.read(n).decode("utf-8"))
+    data_end = size - 4 - n          # 段数据区结尾（trailer 起点）
+    idx["norm"] = norm
+    blob = json.dumps(idx, ensure_ascii=False).encode("utf-8")
+    with open(pack_path, "r+b") as f:
+        f.truncate(data_end)
+        f.seek(data_end)
+        f.write(blob)
+        f.write(struct.pack("<I", len(blob)))
+        f.flush()
+        os.fsync(f.fileno())
+    rd = PackReader(pack_path)       # 复核：段索引未动 + norm 读得回来
+    if len(rd) != len(idx["segments"]) or rd.norm != norm:
+        raise RuntimeError("stamp 后复核失败：%s" % pack_path)
+    return rd.norm
+
+
 class PackWriter:
     """PACKv01 唯一写入口：断点续传 + 每段双 flush + 收尾结构自检。
 
@@ -161,12 +207,16 @@ class PackWriter:
               .part 截断到最后一个完整段末尾，从下一段继续。
     """
 
-    def __init__(self, pack_path, progress=None):
+    def __init__(self, pack_path, progress=None, norm=None):
         self.path = pack_path
         self.part = pack_path + ".part"
         self.sidecar = pack_path + ".idx.jsonl"
         self.progress = progress or (lambda m: None)
         self.entries = []
+        # 整包归一化统计：close() 时写进 trailer（norm 随 pack 走，训练/
+        # 推理不必再找 cache/norm.json）。统计要在所有段写完才有，所以
+        # 也允许 close() 后用 stamp_norm() 补录。
+        self.norm = norm
         os.makedirs(os.path.dirname(os.path.abspath(pack_path)), exist_ok=True)
         self._reconcile()
         self._out = open(self.part, "r+b" if self.entries else "wb")
@@ -246,8 +296,10 @@ class PackWriter:
         """写 trailer -> rename 成成品 -> 结构自检 -> 清理 sidecar。"""
         if self._closed:
             return
-        idx_bytes = json.dumps({"segments": self.entries},
-                               ensure_ascii=False).encode("utf-8")
+        idx = {"segments": self.entries}
+        if self.norm is not None:
+            idx["norm"] = self.norm
+        idx_bytes = json.dumps(idx, ensure_ascii=False).encode("utf-8")
         # trailer：先 JSON 后长度（reader 从尾读 4 字节定位，见模块 docstring）
         self._out.write(idx_bytes)
         self._out.write(struct.pack("<I", len(idx_bytes)))

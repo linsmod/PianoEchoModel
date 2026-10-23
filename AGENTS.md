@@ -105,6 +105,9 @@ H:\Python\Python310\python.exe chord_pattern_analyzer.py
 H:\Python\Python310\python.exe rhythm_pattern_analyzer.py
 H:\Python\Python310\python.exe fragment_combiner.py --num-pieces 50 --num-fragments 4
 H:\Python\Python310\python.exe render_to_pack.py --src dataset/music_composed/progressions --out dataset/music_composed --pack-path F:\packs\music_composed.pack --workers 32 --workers-pack 12
+# features=False 的 pack 没有 features.npz：用 pack_stats 就地补 dataset_stats.json
+# （norm 已在 pack trailer 内嵌，train_* 直接读，无需 --cache）
+H:\Python\Python310\python.exe pack_stats.py --pack F:\packs\music_composed.pack --root dataset/music_composed
 
 # 单音数据集（模型学单音复述用）：造数 -> pack -> 训练
 H:\Python\Python310\python.exe gen_single_note_dataset.py --out dataset/single --workers 48 --build
@@ -143,12 +146,13 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `test_acoustic_loss.py` | `masked_db_loss` 算子单测（dbfs 门控 / db_floor / 相对阈值） |
 | `make_dataset.py` | 一键：渲染两套 → 重建 manifest/stats → 汇总（断点续跑、fail-fast） |
 | `build_dataset.py` | 递归扫录制目录 → `features.npz` + `manifest.json` + `dataset_stats.json` |
+| `pack_stats.py` | 从 PACKv01 pack 就地算 `<root>/dataset_stats.json`（mel_in/cqt_in 归一化统计）；features=False 的 pack（music_composed 等）没有 features.npz，`train_bridge`/`inference` 要的统计由它补 |
 | `serialize.py` | 单录制序列化（note/onset/velocity/pedal + mel/cqt） |
 | `make_subset.py` | 从大数据集抽 N 段做小根（快速判定实验） |
 | `audio_feats.py` | 纯 numpy 音频前端：`log_mel` / `log_cqt` |
-| `audio_grid.py` | 离线 CQT 网格（3 bin/半音）、`keyenv()` 逐键包络、`--build-cache` |
+| `audio_grid.py` | 离线 CQT 网格（3 bin/半音）、`keyenv()` 逐键包络、`--build-cache`；`--build-cache --pack` 收尾把 norm 同时写 `cache/norm.json` 并 **stamp 进 pack trailer** |
 | `cqt_spectrum.py` | CQT 频谱核心（常量 Q 核 + 分组矩阵 + 抽取），被 `audio_grid` 复用 |
-| `packio.py` | PACKv01 单文件读写：`PackWriter`（**唯一写入口**：续传对账/每段双 flush/结构自检）+ `PackReader`（mmap 视图）；`pack_dataset()` 是旧 cache 目录模式（npz+features.npz）的适配层 |
+| `packio.py` | PACKv01 单文件读写：`PackWriter`（**唯一写入口**：续传对账/每段双 flush/结构自检）+ `PackReader`（mmap 视图）；trailer 可**内嵌整包 norm**（hop/mean/std/gain_sig，随 pack 走，训练/推理不用再找 cache/norm.json），`stamp_norm()` 给旧 pack 补录（只重写尾部 JSON）；`pack_dataset()` 是旧 cache 目录模式（npz+features.npz）的适配层 |
 | `dataset_torch.py` | torch Dataset（整段/滑窗、变长 collate、pad_mask） |
 | `model.py` | `PianoSoundLLM`：4 头 + 可选音频分支与 aux 头 |
 | `stageA_loss.py` | 掩码 + 4 头损失（`pos_weight`） |

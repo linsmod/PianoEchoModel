@@ -343,15 +343,29 @@ def main():
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     pck = args.proxy if os.path.isabs(args.proxy) else os.path.join(HERE, args.proxy)
     cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
-    _normp = os.path.join(cache, "norm.json")
-    if os.path.exists(_normp):
-        with open(_normp, encoding="utf-8") as f:
-            _hop = float(json.load(f).get("hop_ms", 6.0))
-    else:
-        print("!! 缺少 %s（norm.json），请先运行 audio_grid.py --build-cache --pack" % _normp, flush=True)
-        return 2
+    # norm 随 pack 走：优先读 pack trailer 里内嵌的整包统计；旧 pack 没有
+    # 内嵌时才回退 cache/norm.json（music_composed 这类 features=False 的
+    # pack 由 render_to_pack -> build_cache 自动内嵌，无需手工找 norm）
+    _norm = None
+    if args.pack and os.path.exists(args.pack):
+        try:
+            _norm = packio.PackReader(args.pack).norm
+        except Exception:                                 # noqa: BLE001
+            _norm = None
+    if _norm is None:
+        _normp = os.path.join(cache, "norm.json")
+        if os.path.exists(_normp):
+            with open(_normp, encoding="utf-8") as f:
+                _norm = json.load(f)
+        else:
+            print("!! pack 未内嵌 norm，且缺少 %s（norm.json）。\n"
+                  "   新 pack 由 audio_grid --build-cache --pack 自动内嵌；"
+                  "旧 pack 可用 packio.stamp_norm(pack, norm) 补录" % _normp,
+                  flush=True)
+            return 2
+    _hop = float(_norm.get("hop_ms", 6.0))
     if abs(_hop - 6.0) > 1e-6:
-        print("!! 缓存 hop=%.1fms 与训练的 6ms 不一致（帧会错位），"
+        print("!! 数据 hop=%.1fms 与训练的 6ms 不一致（帧会错位），"
               "请用同口径 hop 重建 pack" % _hop, flush=True)
         return 2
     out_dir = os.path.join(HERE, args.out, args.tag)

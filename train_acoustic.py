@@ -338,8 +338,16 @@ def main():
     print("run=%s  日志=%s" % (args.tag, log_path), flush=True)
     print("args: %s" % vars(args), flush=True)
 
-    with open(os.path.join(cache, "norm.json"), encoding="utf-8") as f:
-        norm = json.load(f)
+    # norm 随 pack 走：优先 pack trailer 内嵌统计，回退 cache/norm.json
+    norm = None
+    if args.pack and os.path.exists(args.pack):
+        try:
+            norm = packio.PackReader(args.pack).norm
+        except Exception:                                 # noqa: BLE001
+            norm = None
+    if norm is None:
+        with open(os.path.join(cache, "norm.json"), encoding="utf-8") as f:
+            norm = json.load(f)
     if not args.hop_ms:
         args.hop_ms = float(norm.get("hop_ms", 6.0))
     if abs(args.hop_ms - 6.0) > 1e-6:

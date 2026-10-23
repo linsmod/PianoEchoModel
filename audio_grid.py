@@ -356,7 +356,8 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
       <pack>.idx.jsonl 并 flush（含该段的归一化统计 s1/s2/cnt）。
       重启后按 .part 实际大小对账：清单尾部越界的条目作废、.part 截断
       到最后一段末尾，已完成的段跳过不重算（省 CQT）。
-      norm.json 由清单里的统计求和得出，续跑口径不变。"""
+      norm.json 由清单里的统计求和得出，续跑口径不变；算完同时嵌进
+      pack trailer（packio.stamp_norm），训练/推理直接从 pack 读 norm。"""
     import multiprocessing as mp
     import packio
     feats = {}
@@ -466,6 +467,14 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
     with open(os.path.join(cache_dir, "norm.json"), "w",
               encoding="utf-8") as f:
         json.dump(meta, f)
+    # norm 随 pack 走：嵌进 trailer（只重写尾部 JSON），之后 train_*/inference
+    # 不再依赖 cache/norm.json 的存在与路径
+    try:
+        packio.stamp_norm(pack_path, meta)
+        print("norm 已嵌入 pack trailer：%s" % pack_path, flush=True)
+    except Exception as _e:                                # noqa: BLE001
+        print("!! norm 嵌入 pack 失败（不影响 norm.json，训练可回退读取）：%s"
+              % _e, flush=True)
     print("完成：pack %d 段，有声帧 %d，per-bin 统计已写入 norm.json"
           % (n_seg, cnt), flush=True)
     return 0
