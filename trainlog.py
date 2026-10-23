@@ -68,14 +68,33 @@ def setup(out_dir, name="train.log", echo=True):
 
 
 def _pid_alive(pid):
-    """Windows/Linux 通用：信号 0 探活。"""
+    """探活：进程在跑就 True。
+
+    Windows 上 os.kill(pid, 0) 对**已退出**的 pid 也不抛异常（实测
+    NO_EXCEPTION），会把死 pid 判成活着 -> 锁误拒启动、逼人手工删
+    .run.pid（2026-10-23 连踩两次）。Windows 改问 tasklist 精确核对；
+    且 PID 会被复用——只认 python 镜像，别的进程占着这个 pid 不算
+    「训练还在跑」。tasklist 查不动时保守判活（拒绝启动交给人判断，
+    好过两个训练写花同一个目录）。
+    """
     if not pid or pid <= 0:
         return False
+    if os.name == "nt":
+        try:
+            import subprocess
+            out = subprocess.run(
+                ["tasklist", "/FI", "PID eq %d" % int(pid), "/NH", "/FO", "CSV"],
+                capture_output=True, text=True, timeout=15).stdout.strip()
+        except Exception:                                     # noqa: BLE001
+            return True
+        if not out or '"' not in out or "no tasks are running" in out.lower():
+            return False
+        return "python" in out.lower()
     try:
         os.kill(pid, 0)
     except OSError:
         return False
-    except Exception:      # noqa: BLE001
+    except Exception:                                         # noqa: BLE001
         return True
     return True
 
