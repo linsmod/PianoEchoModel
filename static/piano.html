@@ -123,16 +123,19 @@
      各是各、紧挨着不重叠；长度受 seconds（REC窗）限制，吹满即封顶；
      淡虚线=还在弹（活动态），实一点的虚线=已冻结（真提交的段） */
   .roll-legend .sw.eat { width: 12px; height: 9px; background: rgba(255,170,60,.17);
-                         border: 1px dashed rgba(255,170,60,.75);
                          border-radius: 2px; }
   /* 停手判定区：REC区之外、右边紧挨着的安静段（不填色，只虚线） */
   .roll-legend .sw.stop { width: 12px; height: 9px;
-                         border: 1px dashed rgba(255,170,60,.7); border-radius: 2px; }
+                         border: 1px dashed rgba(255,170,60,.75); border-radius: 2px;
+                         background: repeating-linear-gradient(45deg,
+                           rgba(255,170,60,.28) 0 1px, transparent 1px 9px); }
   /* 输入区：这次实际弹奏的音符占用宽度（含开放音符）——无填充、只虚线框；
      模型 REC 窗是从它右端切出的最大 seconds 子窗（见 .eat）。比 .stop 略亮，
      提示它是"装音符的容器"而非安静段 */
   .roll-legend .sw.input { width: 12px; height: 9px;
-                         border: 1px dashed rgba(255,170,60,.75); border-radius: 2px; }
+                         border: 1px dashed rgba(255,170,60,.75); border-radius: 2px;
+                         background: repeating-linear-gradient(45deg,
+                           rgba(255,170,60,.28) 0 1px, transparent 1px 9px); }
   .roll-now { left: 50%; transform: translateX(-50%); color: #cfd6e4; }
   .roll-state { right: 8px; max-width: 46%; overflow: hidden;
                text-overflow: ellipsis; font-variant-numeric: tabular-nums; }

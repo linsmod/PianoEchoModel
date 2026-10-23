@@ -136,11 +136,34 @@ class RollRenderer {
     ctx.stroke();
   }
 
+  // 斜线填充（Chrome DevTools hover 高亮风格），按 rgb 缓存避免每帧重建
+  _hatch(rgb) {
+    if (this._hatchCache && this._hatchCache.rgb === rgb) return this._hatchCache.pat;
+    let pat = null;
+    if (typeof document !== 'undefined') {
+      const s = 14;                                 // tile 尺寸；单对角线平铺成均匀斜线网格（间距大、稀疏）
+      const c = document.createElement('canvas');
+      c.width = c.height = s;
+      const x = c.getContext('2d');
+      x.strokeStyle = 'rgba(' + rgb + ',.22)';
+      x.lineWidth = 1;
+      x.beginPath();
+      x.moveTo(0, s); x.lineTo(s, 0);
+      x.stroke();
+      pat = this.ctx.createPattern(c, 'repeat');
+    }
+    this._hatchCache = { rgb, pat };
+    return pat;
+  }
+
   // 图例: 输入(实际弹奏) + 模型REC + 停手判定
-  //  INPUT 区：这次实际弹奏的音符占用宽度（含按住没抬起的开放音符）——无填充、只虚线。
-  //  REC  区：最大 seconds 窗口，从 INPUT 右端切出（必在 INPUT 内部）——虚线 + 淡填充。
-  //           实际弹不够 seconds 时 REC 就只等于已弹那段，不再画一整段空 REC。
-  //  停手判定区：REC 区右边紧挨着的安静段（不填色、只虚线）。
+  //  三段边框虚线统一同一样式（同色 rgba(rgb,.5) + 同 dash [3,3]）。
+  //  INPUT 区：这次实际弹奏的音符占用宽度（含按住没抬起的开放音符）——虚线框；
+  //           斜线只铺在 INPUT 内、REC 左边界以左的部分（不算满），避免被 REC 半透明纯色透出。
+  //  REC  区：最大 seconds 窗口，从 INPUT 右端切出（必在 INPUT 内部）——淡纯色背景、无虚线框；
+  //           半透明铺色其下是 roll 底层（音高行/网格）而非斜线，故不丢底层、不妥协。
+  //  停手判定区：REC 区右边紧挨着的安静段（虚线框 + 斜线填充）。
+  //  最终观感：REC 内=纯色背景，REC 左空白=斜线，停手段=斜线，三段共用同款边框。
   _drawListen(L) {
     if (!L || L.t1 <= 0) return;                  // 还没有任何音符：不画
     const ctx = this.ctx;
@@ -150,32 +173,53 @@ class RollRenderer {
     if (inR <= L.t0) return;
     if (inR < now - this.rightMs - 300 || L.t0 > now + this.rightMs + 300) return;
     const rgb = this.echoOn ? '255,170,60' : '140,146,158';   // 复述关着：灰，仅标记
-    // ---- INPUT 区：实际弹奏的音符占用宽度（含开放音符）——无填充、只虚线 ----
+    // 先算 REC 窗：从 INPUT 右端向左取 listenMs，必在 INPUT 内部
+    const recR = inR;
+    const recL = Math.max(L.t0, recR - (this.listenMs || 0));
+    // ---- INPUT 区：实际弹奏占用宽度（含开放音符）——斜线只填 REC 之外的左段 + 虚线框 ----
+    // 斜线不铺满 INPUT，只画 [t0, recL]（REC 左边界以左），避免被 REC 半透明纯色透出；
+    // REC 区照常半透明铺色，其下是 roll 底层（音高行/网格）而非斜线，故不妥协、不丢底层。
     {
       const x0 = Math.max(0, this.x(L.t0));
       const x1 = Math.min(this.w, this.x(inR));
       if (x1 - x0 >= 1) {
-        ctx.strokeStyle = 'rgba(' + rgb + ',' + (held ? .35 : .55) + ')';
+        const hx0 = x0;
+        const hx1 = Math.min(x1, this.x(recL));      // 仅 REC 左段铺斜线
+        if (hx1 - hx0 >= 1) {
+          const pat = this._hatch(rgb);
+          if (pat) { ctx.fillStyle = pat; ctx.fillRect(hx0, 0, hx1 - hx0, this.h); }
+          // 竖排标签「溢出裁剪区」：超出 REC 窗、会被服务端截断丢弃的历史音符，
+          // 每行一个字，裁剪在 REC 左段（溢出区）内
+          const label = '溢出裁剪区';
+          const lh = 14;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(hx0, 0, hx1 - hx0, this.h);
+          ctx.clip();
+          ctx.font = '10px "Segoe UI", sans-serif';
+          ctx.fillStyle = 'rgba(' + rgb + ',.8)';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const cxs = (hx0 + hx1) / 2;
+          let cy = this.h / 2 - (label.length * lh) / 2 + lh / 2;
+          for (const ch of label) { ctx.fillText(ch, cxs, cy); cy += lh; }
+          ctx.restore();
+        }
+        ctx.strokeStyle = 'rgba(' + rgb + ',.5)';
         ctx.lineWidth = 1;
-        ctx.setLineDash([2, 3]);
+        ctx.setLineDash([3, 3]);
         ctx.strokeRect(x0 + .5, .5, x1 - x0 - 1, this.h - 1);
         ctx.setLineDash([]);
       }
     }
-    // ---- REC 区：最大 seconds 窗口，从 INPUT 右端切出（在 INPUT 内部）----
-    const recR = inR;
-    const recL = Math.max(L.t0, recR - (this.listenMs || 0));
+    // ---- REC 区：最大 seconds 窗口（INPUT 右端切出）——淡纯色背景、无虚线框 ----
+    // 半透明铺色，其下是 roll 底层；斜线只存在于 REC 之左，故不会被透出（无需 clearRect）。
     {
       const x0 = Math.max(0, this.x(recL));
       const x1 = Math.min(this.w, this.x(recR));
       if (x1 - x0 >= 1) {
         ctx.fillStyle = 'rgba(' + rgb + ',' + (this.echoOn ? .17 : .13) + ')';
         ctx.fillRect(x0, 0, x1 - x0, this.h);
-        ctx.strokeStyle = 'rgba(' + rgb + ',' + (held ? .35 : .55) + ')';
-        ctx.lineWidth = 1;
-        ctx.setLineDash(held ? [3, 3] : [4, 3]);
-        ctx.strokeRect(x0 + .5, .5, x1 - x0 - 1, this.h - 1);
-        ctx.setLineDash([]);
       }
     }
     // ---- 停手判定区：REC 区右边紧挨着的安静段（不填色、只虚线）----
@@ -187,11 +231,28 @@ class RollRenderer {
       const sx0 = Math.max(0, this.x(s0));
       const sx1 = Math.min(this.w, this.x(s1));
       if (sx1 - sx0 >= 1) {
-        ctx.strokeStyle = 'rgba(' + rgb + ',' + (L.live ? .35 : .55) + ')';
+        const pat = this._hatch(rgb);                 // 同输入区斜线样式
+        if (pat) { ctx.fillStyle = pat; ctx.fillRect(sx0, 0, sx1 - sx0, this.h); }
+        ctx.strokeStyle = 'rgba(' + rgb + ',.5)';
         ctx.lineWidth = 1;
-        ctx.setLineDash(L.live ? [3, 3] : [4, 3]);
+        ctx.setLineDash([3, 3]);
         ctx.strokeRect(sx0 + .5, .5, sx1 - sx0 - 1, this.h - 1);
         ctx.setLineDash([]);
+        // 竖排标签「停手判定区」，每行一个字，裁剪在判定区内
+        const label = '停手判定区';
+        const lh = 14;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(sx0, 0, sx1 - sx0, this.h);
+        ctx.clip();
+        ctx.font = '10px "Segoe UI", sans-serif';
+        ctx.fillStyle = 'rgba(' + rgb + ',.8)';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const cxs = (sx0 + sx1) / 2;
+        let cy = this.h / 2 - (label.length * lh) / 2 + lh / 2;
+        for (const ch of label) { ctx.fillText(ch, cxs, cy); cy += lh; }
+        ctx.restore();
       }
     }
   }
