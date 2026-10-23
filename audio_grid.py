@@ -21,7 +21,6 @@ import argparse
 import glob
 import json
 import os
-import struct
 import sys
 import time
 
@@ -311,43 +310,6 @@ def _grid_one(task):
                 traceback.format_exc(), None, None, 0)
 
 
-def _pack_write(pack_path, rows):
-    """把 (stem, T, blobs) 顺序写成 PACKv01 单文件（无压缩）。
-    rows 按段序给全量；返回写入段数。带结构自检。"""
-    import packio
-    os.makedirs(os.path.dirname(os.path.abspath(pack_path)), exist_ok=True)
-    part = pack_path + ".part"
-    if os.path.exists(pack_path):
-        os.remove(pack_path)
-        print("  删除旧 pack：%s" % pack_path, flush=True)
-    entries = []
-    with open(part, "wb") as out:
-        out.write(packio.MAGIC)
-        out.flush()
-        for stem, T, blobs in rows:
-            off = out.tell() - len(packio.MAGIC)
-            for b in blobs:
-                out.write(b)
-            entries.append({"name": stem, "T": int(T), "off": int(off),
-                            "bytes": int(sum(len(b) for b in blobs))})
-        idx = json.dumps({"segments": entries}, ensure_ascii=False).encode("utf-8")
-        out.write(idx)
-        out.write(struct.pack("<I", len(idx)))
-        out.flush()
-    os.replace(part, pack_path)
-    # 结构自检：段数 / offset 连续 / 字节数 / 总大小
-    rd = packio.PackReader(pack_path)
-    assert len(rd) == len(entries), "pack 段数不符 %d != %d" % (len(rd), len(entries))
-    exp = 0
-    for j, e in enumerate(entries):
-        assert e["off"] == exp, "第 %d 段 offset 不连续" % j
-        assert e["bytes"] == packio.seg_nbytes(e["T"]), "第 %d 段字节数不符" % j
-        exp += e["bytes"]
-    assert (len(packio.MAGIC) + exp + 4 + len(idx)
-            == os.path.getsize(pack_path)), "pack 文件大小不符"
-    return len(entries)
-
-
 def _feats_from_events(wav, hop_ms):
     """缺 features.npz 时就地派生 pack 需要的其余 6 个数组。
 
@@ -389,7 +351,7 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
     features.npz 缺失时（features=False 渲染流程）由 _feats_from_events
     从同目录 events.jsonl + out.wav 就地派生，口径与 serialize 一致。
 
-    断点续传（对齐 packio.pack_dataset 的双流模式）：
+    写盘一律走 packio.PackWriter（续传对账/每段 flush/结构自检的唯一实现）：
       数据写 <pack>.part，每段写完就 flush；清单逐行 append 到
       <pack>.idx.jsonl 并 flush（含该段的归一化统计 s1/s2/cnt）。
       重启后按 .part 实际大小对账：清单尾部越界的条目作废、.part 截断
@@ -410,37 +372,12 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
         print("成品已存在：%s（--pack 模式不做覆盖，要重建先删）" % pack_path,
               flush=True)
         return 0
-    os.makedirs(os.path.dirname(os.path.abspath(pack_path)), exist_ok=True)
-    part = pack_path + ".part"
-    sidecar = pack_path + ".idx.jsonl"
-    entries = []
-    if os.path.exists(sidecar) and os.path.exists(part):
-        loaded = []
-        with open(sidecar, encoding="utf-8") as f:
-            for line in f:
-                if line.strip():
-                    loaded.append(json.loads(line))
-        size = os.path.getsize(part)
-        n_sc = len(loaded)
-        while loaded and loaded[-1]["off"] + loaded[-1]["bytes"] > size:
-            loaded.pop()
-        with open(part, "r+b") as f:
-            f.truncate(len(packio.MAGIC) + sum(e["bytes"] for e in loaded))
-        with open(sidecar, "w", encoding="utf-8") as f:
-            for e in loaded:
-                f.write(json.dumps(e, ensure_ascii=False) + "\n")
-        entries = loaded
-        print("续传：清单 %d 条保留 %d（作废 %d），.part %.2fGB，"
-              "从第 %d 段继续"
-              % (n_sc, len(entries), n_sc - len(entries),
-                 os.path.getsize(part) / 1e9, len(entries) + 1), flush=True)
-    else:
-        for p in (part, sidecar):
-            if os.path.exists(p):
-                os.remove(p)
-                print("  清理残留：%s" % os.path.basename(p), flush=True)
-    done_rels = {e["name"] for e in entries}
-    todo = [t for t, r in zip(tasks, rels) if r not in done_rels]
+
+    def _log(m):
+        print("  " + m, flush=True)
+
+    w = packio.PackWriter(pack_path, progress=_log)
+    todo = [t for t, r in zip(tasks, rels) if not w.has(r)]
 
     def add_stats(s, ss, cnt, r1, r2, n):
         if r1 is None:
@@ -453,24 +390,16 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
     # 续传时把清单里各段的统计加回来，norm 口径与一口气跑完一致
     s = ss = None
     cnt = 0
-    for e in entries:
+    for e in w.entries:
         s, ss, cnt = add_stats(
             s, ss, cnt,
             np.asarray(e["s1"], np.float64) if e.get("s1") else None,
             np.asarray(e["s2"], np.float64) if e.get("s2") else None,
             e.get("cnt", 0))
     ok = err = skip = 0
-    n_seg = len(entries)
     t0 = last = time.time()
     done = 0
-    with mp.Pool(processes=workers) as pool, \
-            open(part, "r+b" if entries else "wb") as out, \
-            open(sidecar, "a", encoding="utf-8") as sc:
-        if not entries:
-            out.write(packio.MAGIC)
-            out.flush()
-        else:
-            out.seek(0, os.SEEK_END)   # 续传：追加位置在文件尾，别从 0 覆写
+    with mp.Pool(processes=workers) as pool:
         for wav, status, rel, db, dbfs, r1, r2, n in pool.imap(
                 _grid_one, todo, chunksize=1):
             done += 1
@@ -498,28 +427,14 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
                           flush=True)
                 else:
                     T = min(len(db), len(feat["note"]))
-                    blobs = []
-                    for key, _dt, _tail in packio.ARRAYS:
-                        if key == "db":
-                            a = db[:T]
-                        elif key == "dbfs":
-                            a = dbfs[:T]
-                        else:
-                            a = feat[key][:T]
-                        blobs.append(np.ascontiguousarray(a).tobytes())
-                    off = out.tell() - len(packio.MAGIC)
-                    for b in blobs:
-                        out.write(b)
-                    out.flush()                       # 进行中即落盘
-                    e = {"name": rel, "T": int(T), "off": int(off),
-                         "bytes": int(sum(len(b) for b in blobs)),
-                         "s1": r1.tolist() if r1 is not None else None,
-                         "s2": r2.tolist() if r2 is not None else None,
-                         "cnt": int(n)}
-                    entries.append(e)
-                    sc.write(json.dumps(e, ensure_ascii=False) + "\n")
-                    sc.flush()                        # 清单同步 append+flush
-                    n_seg += 1
+                    arrays = {"db": db[:T], "dbfs": dbfs[:T]}
+                    for key in ("note", "onset", "velocity", "pedal",
+                                "mel_in", "cqt_in"):
+                        arrays[key] = feat[key][:T]
+                    w.add_segment(rel, arrays, extra={
+                        "s1": r1.tolist() if r1 is not None else None,
+                        "s2": r2.tolist() if r2 is not None else None,
+                        "cnt": int(n)})
             if done % 20 == 0 or done == len(todo) or (now - last) >= report_sec:
                 last = now
                 el = now - t0
@@ -529,24 +444,8 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
                          ok, skip, err, el / max(1, done), el / 60.0,
                          (len(todo) - done) * el / max(1, done) / 60.0),
                       flush=True)
-        idx = json.dumps({"segments": entries},
-                         ensure_ascii=False).encode("utf-8")
-        out.write(idx)
-        out.write(struct.pack("<I", len(idx)))
-        out.flush()
-    os.replace(part, pack_path)
-    # 结构自检：段数 / offset 连续 / 字节数 / 总大小
-    rd = packio.PackReader(pack_path)
-    assert len(rd) == n_seg, "pack 段数不符 %d != %d" % (len(rd), n_seg)
-    exp = 0
-    for j, e in enumerate(entries):
-        assert e["off"] == exp, "第 %d 段 offset 不连续" % j
-        assert e["bytes"] == packio.seg_nbytes(e["T"]), "第 %d 段字节数不符" % j
-        exp += e["bytes"]
-    print("pack 写完：%d 段  %.2fGB  %s"
-          % (n_seg, os.path.getsize(pack_path) / 1e9, pack_path), flush=True)
-    if os.path.exists(sidecar):
-        os.remove(sidecar)
+    w.close()
+    n_seg = len(w)
     if cnt == 0:
         print("没有有声帧，无法统计归一化参数", flush=True)
         return 1
