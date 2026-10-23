@@ -56,11 +56,14 @@ def main():
     ap.add_argument("--limit", type=int, default=10)
     ap.add_argument("--tail", type=int, default=1,
                     help="1=取排序末尾的片段（更接近 test）")
-    ap.add_argument("--rounds", type=int, default=6)
+    ap.add_argument("--rounds", type=int, default=1,
+                    help="去噪轮数（默认 1，与线上 echo_bridge 一致）")
+    ap.add_argument("--commit", default="pos", choices=["pos", "all"],
+                    help="提交口径（默认 pos：只提交正例）")
     ap.add_argument("--hop-ms", type=float, default=0.0,
                     help="特征/事件换算的 hop（0=按 ckpt 契约自适应）")
-    ap.add_argument("--init", default="",
-                    help="去噪初始化：aux（默认，音频辅助头粗预测）| zero（纯零起步）")
+    ap.add_argument("--init", default="zero",
+                    help="去噪初始化：zero（默认，全掩码）| aux（aux 正例当先验）")
     args = ap.parse_args()
 
     wavs = sorted(glob.glob(os.path.join(args.root, "**", "out.wav"), recursive=True))
@@ -73,7 +76,7 @@ def main():
 
     eng = PianoInference(args.ckpt, args.stats, rounds=args.rounds,
                          hop_ms=(args.hop_ms or None),
-                         init=(args.init or "aux"))
+                         init=(args.init or "zero"), commit=args.commit)
     eng.load()
     print("ckpt=%s  epoch=%s  ready=%s" % (os.path.basename(os.path.dirname(args.ckpt)),
                                            getattr(eng, "epoch", "?"), eng.ready),
@@ -103,15 +106,21 @@ def main():
         v = [r[k] for r in rows if r[k] is not None]
         return float(np.mean(v)) if v else float("nan")
     print("\n=== 汇总（%d 段）===" % len(rows), flush=True)
-    print("F1=%.3f   precision=%.3f   recall=%.3f   Δt=%.1fms   力度MAE=%.1f   "
-          "平均推理 %.0fms"
-          % (m("f1"), m("precision"), m("recall"), m("dt_ms"), m("vel_mae"),
-             m("ms")), flush=True)
+    print("on  : F1=%.3f  precision=%.3f  recall=%.3f  Δt=%.1fms  力度MAE=%.1f"
+          % (m("f1"), m("precision"), m("recall"), m("dt_ms"), m("vel_mae")),
+          flush=True)
+    print("off : F1=%.3f  recall=%.3f  时长MAE=%.1fms  no_off=%d/%d"
+          % (m("off_f1"), m("off_recall"), m("dur_mae_ms"),
+             sum(r.get("no_off", 0) for r in rows),
+             sum(r.get("pred_notes", 0) for r in rows)), flush=True)
+    print("平均推理 %.0fms/段" % m("ms"), flush=True)
     out = os.path.join(os.path.dirname(args.ckpt), "echo_gap.json")
+    keys = ("f1", "precision", "recall", "dt_ms", "vel_mae", "ms",
+            "off_f1", "off_recall", "dur_mae_ms", "off_dt_ms")
     with open(out, "w", encoding="utf-8") as f:
-        json.dump({"ckpt": args.ckpt, "rows": rows,
-                   "mean": {k: m(k) for k in ("f1", "precision", "recall",
-                                              "dt_ms", "vel_mae", "ms")}},
+        json.dump({"ckpt": args.ckpt, "rounds": args.rounds,
+                   "commit": args.commit, "init": args.init,
+                   "rows": rows, "mean": {k: m(k) for k in keys}},
                   f, ensure_ascii=False, indent=2)
     print("写入 %s" % out, flush=True)
     return 0

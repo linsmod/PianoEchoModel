@@ -30,7 +30,7 @@ HOP_MS = 5.0
 
 class PianoInference(object):
     def __init__(self, ckpt=None, stats=None, device=None, rounds=1, init="zero",
-                 thr=0.5, min_on=6, min_off=3, hop_ms=None, chunk=1024,
+                 thr=None, min_on=6, min_off=3, hop_ms=None, chunk=1024,
                  commit="pos"):
         self.ckpt = ckpt or os.path.join(
             "runs", "stageB", "prog_audio2", "best.pt")
@@ -43,7 +43,11 @@ class PianoInference(object):
         self.rounds = int(rounds)
         self.init = init
         self.commit = commit
-        self.thr = float(thr)
+        # 判决阈值：显式给了就用它；否则跟随 ckpt["thr_note"]（训练时在 val 上
+        # 扫出来的最优阈值）。自动 pos_weight 让正例概率压在 ~0.5 附近，0.5
+        # 直出会大量误触发（事件 F1 0.65 vs 0.9 的 0.97）。
+        self._thr_user = None if thr is None else float(thr)
+        self.thr = 0.5 if self._thr_user is None else self._thr_user
         self.min_on = int(min_on)
         self.min_off = int(min_off)
         # 特征/事件换算的 hop：显式传入 > ckpt 契约 > 模块常量（5ms 旧管线）
@@ -91,6 +95,7 @@ class PianoInference(object):
                                         HERE).replace(os.sep, "/")
                 if self.ckpt else "",
                 "device": self.device or "", "rounds": self.rounds,
+                "thr": self.thr, "commit": self.commit,
                 "n_infer": self.n_infer, "last_ms": self.last_ms,
                 "load_sec": round(self.load_sec, 1),
                 "ckpt_time": self.ckpt_time,
@@ -184,12 +189,13 @@ class PianoInference(object):
         max_frames = int(_win) if _win else None
         max_seconds = (max_frames * (hop or self.hop_ms) / 1000.0
                        if max_frames else None)
+        thr_note = ck_cpu.get("thr_note")
         del ck_cpu
         return {"torch": torch, "model": model, "device": dev,
                 "denoise": denoise, "frames_to_events": frames_to_events,
                 "stats": stats, "sec": time.time() - t0, "epoch": ep,
                 "hop_ms": hop, "max_frames": max_frames,
-                "max_seconds": max_seconds}
+                "max_seconds": max_seconds, "thr_note": thr_note}
 
     def _swap(self, new):
         """把新模型换上去（锁内）：正在跑的推理用旧模型跑完，之后的请求用新的。"""
@@ -216,6 +222,8 @@ class PianoInference(object):
                 self.chunk = min(self.chunk, int(mf))
             if self._hop_override is None:      # hop 跟随 ckpt 契约自适应
                 self.hop_ms = float(new.get("hop_ms") or HOP_MS)
+            if self._thr_user is None:          # 阈值跟随 ckpt（val 扫出来的）
+                self.thr = float(new.get("thr_note") or 0.5)
             try:
                 mt = self._loaded_sig[0]
                 self.ckpt_time = (mt[0] / 1e9) if mt else None
@@ -390,6 +398,12 @@ class PianoInference(object):
     def _features(self, pcm, sr):
         from audio_feats import audio_features
         mel, cqt = audio_features(pcm, sr, hop_ms=self.hop_ms)
+        # 训练侧 mel_in/cqt_in 是 pack 里的 **float16**（serialize 就这么存）。
+        # 推理侧先落到同一精度再归一化：有些频段的 std 极小（静音 bin），
+        # float32 与 float16 的 1e-3 级量化差会被放大成千级噪声——实测
+        # mel 通道 max|Δ|=3010，模型据此把上行音阶全判成同一个音（C4）。
+        mel = mel.astype(np.float16).astype(np.float32)
+        cqt = cqt.astype(np.float16).astype(np.float32)
         cqt_raw = cqt.astype(np.float32)      # 归一化前的原始 log-CQT
         # 按当前模型的 audio_proj 输入维度决定拼不拼 flux：旧 ckpt(256) 只喂
         # mel+cqt，新 ckpt(384) 追加 flux。混用旧模型时不会再维度炸

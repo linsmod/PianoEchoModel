@@ -208,13 +208,16 @@ def clean_note(note, min_on=6, min_off=3):
 
 
 def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKETS,
-                     use_onset=False, smooth=3, min_on=6, min_off=3, dur=None):
+                     use_onset=False, smooth=3, min_on=6, min_off=3, dur=None,
+                     off_from="edge"):
     """note[T,88] onset[T,88] vel[T,88](桶) pedal[T,3] dur[T,88](log1p) -> events
 
     onset 头目前学不出 per-key 判别（见 README 的 M2 结论），所以默认
     use_onset=False：起音一律由 note 的上升沿决定（这才是可靠的信号）。
-    dur 给了就按「onset + exp(dur)」派生出 note_off 时刻（显式时长建模，
-    绕开下降沿稀疏陷阱）；没有 dur 的旧 ckpt 退回 note 下降沿。
+    off_from 决定 note_off 从哪来：
+      "edge"（默认）note 的下降沿——note 列已过平滑+最短音清理，边界可靠；
+             实测 off F1 0.887 vs dur 派生 0.524（最小集 12 探针，thr=0.9）
+      "dur"       旧口径：onset + exp(dur)（显式时长头，绕开下降沿稀疏陷阱）
     先做多数表决去抖 + 最短音符/最短空格清理，否则假起音会爆量。
     """
     if smooth and smooth > 1:
@@ -241,15 +244,16 @@ def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKET
                 b = max(0, min(vel_buckets - 1, b))
                 v = int(round(b * 127.0 / (vel_buckets - 1)))
                 add(t, "note_on", note=k + NOTE_MIN, velocity=max(1, v))
-                if du is not None:
-                    # 显式时长：off 时刻 = 起音 + exp(dur)，不依赖 note 下降沿。
+                if du is not None and off_from == "dur":
+                    # 时长头口径（旧）：off = 起音 + exp(dur)。
                     # clamp 防早期 epoch/异常 logit 的 expm1 溢出
                     d = float(np.expm1(np.clip(du[t], -10.0, 12.0)))
                     off_t = t + max(1, int(round(d)))
                     if off_t < T:
                         add(off_t, "note_off", note=k + NOTE_MIN)
-            elif du is None and col[t] < 0.5 and prev > 0.5:
-                # 没有 dur（旧 ckpt）：退回 note 下降沿
+            elif col[t] < 0.5 and prev > 0.5:
+                # 下降沿口径（默认）：note 列本身已过平滑 + 最短音清理，边界可直接用。
+                # 实测 off F1：下降沿 0.887 / dur 派生 0.524（最小集 12 探针，thr=0.9）
                 add(t, "note_off", note=k + NOTE_MIN)
     # 踏板（延音）上升/下降沿
     sus = pedal[:, 0]

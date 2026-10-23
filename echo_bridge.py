@@ -40,7 +40,9 @@ DEFAULTS = {
     # 提交口径：pos=只提交正例（默认，负例不写进可见上下文）；
     # all=旧口径按 |p-0.5| 提交 0/1（"不管输入都吐同样内容"的成因）
     "commit": "pos",
-    "thr": 0.5,
+    # None = 跟随 ckpt["thr_note"]（训练时在 val 上扫出来的最优判决阈值）；
+    # 填数字则强制覆盖（自动 pos_weight 让概率压在 0.5，0.5 直出会大量误触发）
+    "thr": None,
     "min_on": 6,
     "min_off": 3,
     "lead_ms": 150,
@@ -85,7 +87,9 @@ class EchoBridge(object):
         self.infer = PianoInference(
             ckpt=self.cfg.get("ckpt"), stats=self.cfg.get("stats"),
             device=self.cfg.get("device"), rounds=int(self.cfg["rounds"]),
-            init=self.cfg["init"], thr=float(self.cfg["thr"]),
+            init=self.cfg["init"],
+            thr=(None if self.cfg.get("thr") is None
+                 else float(self.cfg["thr"])),
             min_on=int(self.cfg["min_on"]), min_off=int(self.cfg["min_off"]),
             commit=self.cfg.get("commit") or "pos")
         # API 显式设过的REC窗（秒）；None = 没设过 -> 跟随模型整窗。
@@ -218,8 +222,8 @@ class EchoBridge(object):
                             "load_sec": m.get("load_sec"),
                             "last_ms": m.get("last_ms")},
                 "model": m,
-                "cfg": {k: self.cfg[k] for k in
-                        ("seconds", "rounds", "init", "commit", "lead_ms",
+                "cfg": {k: self.cfg.get(k) for k in
+                        ("seconds", "rounds", "init", "commit", "thr", "lead_ms",
                          "tol_ms", "max_notes", "auto_gap", "cooldown")},
                 "last": last,
                 "batches": batches}

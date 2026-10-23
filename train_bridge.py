@@ -63,6 +63,10 @@ from train_acoustic import AcousticProxy, masked_db_loss    # noqa: E402
 # 原始 cqt 现算，口径天然一致，不用改 pack 格式
 AUDIO_DIM = 384
 
+# val 上的 note 判决阈值候选：自动 pos_weight 把正例概率压在 ~0.5（贝叶斯最优），
+# 0.5 判决边界糊 -> 大量误触发。最优阈值写进 ckpt["thr_note"]，推理侧直接用。
+THR_SWEEP = (0.5, 0.7, 0.8, 0.85, 0.9, 0.95, 0.97, 0.98, 0.99)
+
 
 def sample_masks(B, T, device, rate, seed=None):
     if seed is None:
@@ -221,42 +225,57 @@ def off_timing(dur_log, note, onset, rel_tol=0.15, abs_tol=3):
     return tp, fp, fn
 
 
-def event_f1(vlog, vgt, hop_ms=6.0, tol_ms=100.0):
+def gt_on_events(vgt, hop_ms=6.0):
+    """GT 的 note_on 列表（按 batch）：事件级指标与阈值扫描共用，避免重复计算。"""
+    from infer_stageB import frames_to_events
+    note_g = vgt["note"].cpu().numpy() > 0.5
+    vel_g = vgt["velocity"].cpu().numpy()
+    pedal_g = vgt["pedal"].cpu().numpy() > 0.5
+    out = []
+    for b in range(note_g.shape[0]):
+        gevs = frames_to_events(note_g[b], np.zeros_like(note_g[b]), vel_g[b],
+                                pedal_g[b], hop_ms=hop_ms,
+                                smooth=0, min_on=1, min_off=1)
+        out.append([(e["note"], e["t_sec"]) for e in gevs
+                    if e["status"] == "note_on"])
+    return out
+
+
+def event_f1(vlog, vgt, hop_ms=6.0, tol_ms=100.0, thr=0.5, gons=None):
     """事件级 F1（val 选模用）：帧 -> 事件（推理同款后处理）-> 同键 ±tol 匹配。
 
     帧级 valF1 与事件级质量会脱钩（实测：帧 F1 0.29 的模型事件数爆炸到
     27-44，事件 F1 反而从 0.099 掉到 0.039）——best 必须按这个量选。
-    pred 侧：smooth+clean 后起音取上升沿、off 按 onset+exp(dur) 派生；
-    GT 侧：note 上升沿为起音、下降沿为 off（GT 通道本身就是干净的）。
+    pred 侧：smooth+clean 后起音取上升沿、off 走 note 下降沿（与推理同口径）；
+    GT 侧：note 上升沿为起音（gons 可预计算后复用）。
+    thr 是 note 概率的判决阈值：自动 pos_weight 会把正例概率压在 ~0.5 附近
+    （贝叶斯最优 p*=0.5），边界糊 -> 0.5 判决大量误触发；实测 0.5→0.9 时
+    事件 F1 0.65→0.97（最小集 12 探针），所以阈值必须在校准集上扫出来写进 ckpt。
     """
     from infer_stageB import frames_to_events, smooth_note, clean_note
     tp = fp = fn = 0
-    note_p = torch.sigmoid(vlog["note"]).cpu().numpy() > 0.5
-    # clamp 防 expm1 溢出（早期 epoch dur logit 可以到 ±inf）
+    note_p = torch.sigmoid(vlog["note"]).cpu().numpy() > thr
     dur_p = np.expm1(np.clip(vlog["dur"].cpu().numpy(), -10.0, 12.0))
-    note_g = vgt["note"].cpu().numpy() > 0.5
-    vel_g = vgt["velocity"].cpu().numpy()
-    pedal_g = vgt["pedal"].cpu().numpy() > 0.5
+    if gons is None:
+        gons = gt_on_events(vgt, hop_ms)
     for b in range(note_p.shape[0]):
         pb = clean_note(smooth_note(note_p[b], 3), min_on=6, min_off=3)
         pevs = frames_to_events(pb, np.zeros_like(pb), np.zeros_like(pb),
                                 np.zeros((pb.shape[0], 3)), hop_ms=hop_ms,
-                                smooth=0, min_on=1, min_off=1, dur=dur_p[b])
-        gevs = frames_to_events(note_g[b], np.zeros_like(note_g[b]), vel_g[b],
-                                pedal_g[b], hop_ms=hop_ms,
-                                smooth=0, min_on=1, min_off=1)
+                                smooth=0, min_on=1, min_off=1, dur=dur_p[b],
+                                off_from="edge")
         pons = [(e["note"], e["t_sec"]) for e in pevs if e["status"] == "note_on"]
-        gons = [(e["note"], e["t_sec"]) for e in gevs if e["status"] == "note_on"]
+        gg = gons[b]
         used = set()
         for n, t in pons:
-            for j, (gn, gt_) in enumerate(gons):
+            for j, (gn, gt_) in enumerate(gg):
                 if j not in used and gn == n and abs(t - gt_) * 1000.0 <= tol_ms:
                     used.add(j)
                     tp += 1
                     break
             else:
                 fp += 1
-        fn += len(gons) - len(used)
+        fn += len(gg) - len(used)
     return tp, fp, fn
 
 
@@ -518,13 +537,18 @@ def main():
         start_ep = int(rck.get("epoch", 0)) + 1
         best_val = float(rck.get("best_val", 1e9))
         history = list(rck.get("history") or [])
+        # best_f1 也必须恢复：不然续训第一轮就以 vsel > -1 覆盖 best.pt，
+        # 把上一段跑出来的最优轮次挤掉
+        if history:
+            best_f1 = max(float(h.get("val_ev_f1", -1.0)) for h in history)
         if rck.get("opt") is not None:
             try:
                 opt.load_state_dict(rck["opt"])
             except Exception as e:      # noqa: BLE001
                 print("优化器状态没对上（%s），只恢复权重" % e, flush=True)
-        print("从 %s 继续：ep %d 起（best_val=%.4f  history=%d 条）"
-              % (last_path, start_ep, best_val, len(history)), flush=True)
+        print("从 %s 继续：ep %d 起（best_val=%.4f best_evF1=%.3f history=%d 条）"
+              % (last_path, start_ep, best_val, best_f1, len(history)),
+              flush=True)
     if start_ep > args.epochs:
         args.epochs = start_ep
     for ep in range(start_ep, args.epochs + 1):
@@ -608,7 +632,12 @@ def main():
                 "dur_over": 0.0, "vel": 0.0, "pedal": 0.0, "ac": 0.0}
         vtp = vfp = vfn = 0.0
         otp = ofp = ofn = 0.0
-        etp = efp = efn = 0.0
+        # 阈值扫描：自动 pos_weight 把正例概率压在 ~0.5（贝叶斯最优），0.5 判决
+        # 边界糊 -> 大量误触发（实测事件 F1 0.65 vs thr=0.9 的 0.97）。每个阈值
+        # 各记一份事件计数，best 用最优阈值那一份，并把阈值写进 ckpt 供推理用。
+        etp = {th: 0.0 for th in THR_SWEEP}
+        efp = {th: 0.0 for th in THR_SWEEP}
+        efn = {th: 0.0 for th in THR_SWEEP}
         nvb = 0
         sens = 0.0
         for vb in ld_va:
@@ -658,11 +687,14 @@ def main():
                 otp += t1
                 ofp += f1_
                 ofn += n1
-                # 事件级 F1（与 echo_gap 同族的选模指标）
-                e1, e2, e3 = event_f1(vlog, vgt, hop_ms=float(_hop))
-                etp += e1
-                efp += e2
-                efn += e3
+                # 事件级 F1（与 echo_gap 同族的选模指标），每个候选阈值各算一份
+                _gons = gt_on_events(vgt, hop_ms=float(_hop))
+                for th in THR_SWEEP:
+                    e1, e2, e3 = event_f1(vlog, vgt, hop_ms=float(_hop),
+                                          thr=th, gons=_gons)
+                    etp[th] += e1
+                    efp[th] += e2
+                    efn[th] += e3
                 for k in vsum:
                     if k != "ac":
                         vsum[k] += vparts.get(k, 0.0)
@@ -674,7 +706,10 @@ def main():
             vsum[k] /= nvb
         vf1 = 2 * vtp / max(1e-9, 2 * vtp + vfp + vfn)
         of1 = 2 * otp / max(1e-9, 2 * otp + ofp + ofn)
-        ef1 = 2 * etp / max(1e-9, 2 * etp + efp + efn)
+        ef1_by = {th: 2 * etp[th] / max(1e-9, 2 * etp[th] + efp[th] + efn[th])
+                  for th in THR_SWEEP}
+        thr_best = max(ef1_by, key=lambda th: (ef1_by[th], -th))
+        ef1 = ef1_by[thr_best]
         # 选模/早停用事件级 F1：帧 F1 与事件质量会脱钩（帧 0.29 的模型
         # 事件数爆炸、事件 F1 反而更低），只有事件级才和 echo_gap 同族
         vsel = ef1
@@ -682,13 +717,16 @@ def main():
             sens = sensitivity(proxy, vlog, vb["db"].to(device),
                                vb["dbfs"].to(device), vpad, mean_t, std_t,
                                vel_mode=args.vel_mode)
-        print(msg + "  | val=%.4f L_ac=%.2fdB  valF1=%.3f offF1=%.3f evF1=%.3f  "
-              "力度敏感度=%.2fdB/0.3vel"
-              % (vsum["total"], vsum["ac"], vf1, of1, ef1, sens), flush=True)
+        print(msg + "  | val=%.4f L_ac=%.2fdB  valF1=%.3f offF1=%.3f "
+              "evF1=%.3f@thr%.2f  力度敏感度=%.2fdB/0.3vel"
+              % (vsum["total"], vsum["ac"], vf1, of1, ef1, thr_best, sens),
+              flush=True)
+        print("    thr 扫描：" + "  ".join(
+            "%.2f:%.3f" % (th, ef1_by[th]) for th in THR_SWEEP), flush=True)
         rec = {"epoch": ep, "train_main": acc["total"] / nb,
                "train_l_ac": acc["ac"] / nb, "val_main": vsum["total"],
                "val_l_ac": vsum["ac"], "val_f1": vf1, "val_off_f1": of1,
-               "val_ev_f1": ef1, "sens": sens}
+               "val_ev_f1": ef1, "thr_note": thr_best, "sens": sens}
         history.append(rec)
         mcfg = {"dropout": 0.1, "audio_dim": AUDIO_DIM,
                 "audio_dropout": args.audio_dropout}
@@ -699,6 +737,9 @@ def main():
                   stats_path=os.path.join(root, "dataset_stats.json"),
                   preset=args.preset, model_cfg=mcfg, hop_ms=_hop),
               "epoch": ep, "best_val": min(best_val, vsum["total"]),
+              # note 判决阈值（val 扫描选出的最优）：inference 未显式指定时用它，
+              # 与页面/离线评估同一口径（0.5 直出会精度崩，见 THR_SWEEP 注释）
+              "thr_note": thr_best,
               "val": rec, "history": history + [rec],
               "opt": opt.state_dict()}
         if vsel > best_f1 + 1e-6 or (abs(vsel - best_f1) <= 1e-6
