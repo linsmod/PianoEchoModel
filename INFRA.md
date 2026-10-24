@@ -57,7 +57,7 @@
 | N2 | 录制→张量 | N1 + `recordings/` | `features.npz`、`manifest.json`、`dataset_stats.json` | `serialize.py`、`build_dataset.py` |
 | N3 | 音频→网格缓存 | N1 的 wav | `cache/grid_*/​*.npz`、`norm.json` | `audio_grid.py`（+`cqt_spectrum.py`） |
 | N4 | 阶段A 训练 | N2 | `runs/stageA/<tag>/` | `train_stageA.py` |
-| N5 | 阶段B 训练 | N2 | `runs/stageB/<tag>/` | `train_stageB.py` |
+| N5 | ECHO模型 训练 | N2 | `runs/stageB/<tag>/` | `train_stageB.py` |
 | N6 | 声学代理训练 | N2+N3 | `runs/acoustic/<tag>/` | `train_acoustic.py` |
 | N7 | 桥接训练 | N2+N3+N6 | `runs/bridge/<tag>/` | `train_bridge.py` |
 | N8 | 推理/复述 | ckpt + 实时 PCM | MIDI 事件、页面 gap | `inference.py`、`infer_stageB.py`、`echo_bridge.py` |

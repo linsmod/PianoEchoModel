@@ -193,9 +193,9 @@ def verify(ck, stats_path=None, expect_stage=ECHO_STAGE, need_torch=True):
     # 1) 用途：复述只能吃「音频条件」模型
     if expect_stage and stage != expect_stage:
         errors.append("阶段不符：这个是 %s，复述需要 %s（带音频分支）"
-                      % ({"A": "阶段A(纯MIDI)", "B": "阶段B(音频条件)",
+                      % ({"A": "阶段A(纯MIDI)", "B": "ECHO模型",
                           "acoustic": "声学代理"}.get(stage, stage),
-                         "阶段B(音频条件)" if expect_stage == "B" else expect_stage))
+                         "ECHO模型" if expect_stage == "B" else expect_stage))
 
     # 2) 架构：用当前 model.py 按 ckpt 的配置重建，比对 state_dict 指纹
     #    （声学代理不是 model.build_model 建的，跳过这一项，阶段不符已经报错）

@@ -109,7 +109,7 @@ def _parse(path):
     hop = con.get("hop_ms")
     if hop:
         out["hop_ms"] = float(hop)
-    # 兼容性：能不能直接用于「复述」（阶段B + 架构/统计口径一致）
+    # 兼容性：能不能直接用于「复述」（ECHO模型 + 架构/统计口径一致）
     try:
         from ckpt_meta import verify
         con = ck.get("contract") or {}

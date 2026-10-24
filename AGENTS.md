@@ -159,7 +159,7 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `stageA_loss.py` | 掩码 + 4 头损失（`pos_weight`） |
 | `metrics_stageA.py` | `MaskSampler` + P/R/F1/AP、事件级匹配、velocity 指标 |
 | `train_stageA.py` | 阶段A 训练（epoch/val/早停/ckpt/history） |
-| `train_stageB.py` | 阶段B 训练（音频条件 + aux + 有/无音频对比） |
+| `train_stageB.py` | ECHO模型 训练（音频条件 + aux + 有/无音频对比） |
 | `train_acoustic.py` | 声学代理：MIDI 帧 → 295 bin CQT dB |
 | `train_bridge.py` | 主模型 + 冻结代理的声学损失（含 aux、`contract`） |
 | `trainlog.py` | stdout/stderr tee 进 run 目录 `train.log` |
