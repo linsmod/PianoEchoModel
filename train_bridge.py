@@ -93,9 +93,19 @@ class BridgeDataset(torch.utils.data.Dataset):
                  ratios=(0.9, 0.05, 0.05), preload=True, pack=None):
         if not pack:
             raise RuntimeError("--pack 参数必填（已全面转向 pack 格式）")
-        with open(os.path.join(root, "dataset_stats.json"), encoding="utf-8") as f:
-            self.stats = json.load(f)
         self.pack = packio.PackReader(pack)
+        # 归一化统计：优先 pack trailer（单一事实源，audio_grid --pack 直出时
+        # 内嵌 mel+cqt 两套）；老 pack 没有就用 <root>/dataset_stats.json 回退
+        nm = self.pack.norm or {}
+        if nm.get("mel_mean") and nm.get("cqt_mean"):
+            self.stats = {"mel_in_mean": nm["mel_mean"],
+                          "mel_in_std": nm["mel_std"],
+                          "cqt_in_mean": nm["cqt_mean"],
+                          "cqt_in_std": nm["cqt_std"]}
+        else:
+            with open(os.path.join(root, "dataset_stats.json"),
+                      encoding="utf-8") as f:
+                self.stats = json.load(f)
         # pack 是显式数据源：段名一律取自 pack 索引
         segs = sorted(self.pack.segs.keys())
         n = len(segs)
@@ -337,7 +347,9 @@ def sensitivity(proxy, logits, db, dbfs, pad_mask, mean, std,
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cache", default="cache/grid_prog")
+    ap.add_argument("--cache", default="",
+                    help="（已废弃）norm 优先读 pack trailer；仅老 pack 回退"
+                         " <cache>/norm.json 时才需要")
     ap.add_argument("--root", default="dataset/ardour8/progressions")
     ap.add_argument("--proxy", default="runs/acoustic/prog3_30/best.pt")
     ap.add_argument("--preset", default="mid")
@@ -430,13 +442,22 @@ def main():
         return 2
     out_dir = os.path.join(HERE, args.out, args.tag)
     os.makedirs(out_dir, exist_ok=True)
-    # 训练用的归一化统计拷进 run 目录：推理/页面切换模型时按「ckpt 旁边的
+    # 训练用的归一化统计落到 run 目录：推理/页面切换模型时按「ckpt 旁边的
     # dataset_stats.json」校验（inference._stats_for），多数据根共存才不会
     # 误报不兼容。契约里的 stats_md5 就是对这个副本算的。
+    # 来源优先级：<root>/dataset_stats.json（旧链路）→ trailer norm 合成
+    # （pack 直出，无需先跑 pack_stats）。
+    _dst_stats = os.path.join(out_dir, "dataset_stats.json")
     _src_stats = os.path.join(root, "dataset_stats.json")
     if os.path.exists(_src_stats):
         import shutil
-        shutil.copyfile(_src_stats, os.path.join(out_dir, "dataset_stats.json"))
+        shutil.copyfile(_src_stats, _dst_stats)
+    elif _norm.get("mel_mean") and _norm.get("cqt_mean"):
+        _syn = {"mel_in_mean": _norm["mel_mean"], "mel_in_std": _norm["mel_std"],
+                "cqt_in_mean": _norm["cqt_mean"], "cqt_in_std": _norm["cqt_std"],
+                "hop_ms": _hop, "source": "pack-trailer"}
+        with open(_dst_stats, "w", encoding="utf-8") as f:
+            json.dump(_syn, f, ensure_ascii=False)
     log_path = trainlog.setup(out_dir)
     trainlog.lock_run(out_dir, "train_bridge --tag %s" % args.tag)
     print("=" * 70, flush=True)
@@ -734,7 +755,7 @@ def main():
               "preset": args.preset, "model_cfg": mcfg,
               "contract": make_contract(
                   "B", model, args=vars(args),
-                  stats_path=os.path.join(root, "dataset_stats.json"),
+                  stats_path=os.path.join(out_dir, "dataset_stats.json"),
                   preset=args.preset, model_cfg=mcfg, hop_ms=_hop),
               "epoch": ep, "best_val": min(best_val, vsum["total"]),
               # note 判决阈值（val 扫描选出的最优）：inference 未显式指定时用它，

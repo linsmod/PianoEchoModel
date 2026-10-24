@@ -356,8 +356,9 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
       <pack>.idx.jsonl 并 flush（含该段的归一化统计 s1/s2/cnt）。
       重启后按 .part 实际大小对账：清单尾部越界的条目作废、.part 截断
       到最后一段末尾，已完成的段跳过不重算（省 CQT）。
-      norm.json 由清单里的统计求和得出，续跑口径不变；算完同时嵌进
-      pack trailer（packio.stamp_norm），训练/推理直接从 pack 读 norm。"""
+      norm 由清单里的统计求和得出（含 mel/cqt 两套），**只嵌进 pack trailer**
+      （packio.stamp_norm），不再写 cache/norm.json——训练/推理统一从 trailer
+      读归一化。"""
     import multiprocessing as mp
     import packio
     feats = {}
@@ -403,6 +404,32 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
     # 续传时把清单里各段的统计加回来，norm 口径与一口气跑完一致
     s = ss = None
     cnt = 0
+    ms = mss = None                       # mel_in 统计（trailer 里随 norm 一起走）
+    mcnt = 0
+    cs = css = None                       # cqt_in（128 维输入特征）统计
+    ccnt = 0
+
+    def acc_feat(which, x):
+        """累计一段的 mel_in / cqt_in sum/sumsq（float64，输入特征口径）。
+        注意与 trailer 里既有的 mean/std（295 bin CQT 网格，train_acoustic
+        的目标口径）是两套东西，键名分开：mel_mean/mel_std、cqt_mean/cqt_std。"""
+        nonlocal ms, mss, mcnt, cs, css, ccnt
+        x = np.asarray(x, np.float64)
+        if which == "mel":
+            if ms is None:
+                ms = np.zeros(x.shape[1])
+                mss = np.zeros(x.shape[1])
+            ms += x.sum(axis=0)
+            mss += (x * x).sum(axis=0)
+            mcnt += x.shape[0]
+        else:
+            if cs is None:
+                cs = np.zeros(x.shape[1])
+                css = np.zeros(x.shape[1])
+            cs += x.sum(axis=0)
+            css += (x * x).sum(axis=0)
+            ccnt += x.shape[0]
+
     for e in w.entries:
         s, ss, cnt = add_stats(
             s, ss, cnt,
@@ -426,6 +453,9 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
                 np.asarray(e["s1"], np.float64) if e.get("s1") else None,
                 np.asarray(e["s2"], np.float64) if e.get("s2") else None,
                 e.get("cnt", 0))
+            _oa = old.arrays(r)
+            acc_feat("mel", _oa["mel_in"])
+            acc_feat("cqt", _oa["cqt_in"])
             n_copy += 1
         if n_copy:
             _log("增量：从老 pack 直接搬 %d 段（不重算 CQT）" % n_copy)
@@ -466,6 +496,8 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
                     for key in ("note", "onset", "velocity", "pedal",
                                 "mel_in", "cqt_in"):
                         arrays[key] = feat[key][:T]
+                    acc_feat("mel", arrays["mel_in"])
+                    acc_feat("cqt", arrays["cqt_in"])
                     w.add_segment(rel, arrays, extra={
                         "s1": r1.tolist() if r1 is not None else None,
                         "s2": r2.tolist() if r2 is not None else None,
@@ -490,6 +522,16 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
             "hop_ms": hop_ms, "sample_rate": 48000, "frames": int(cnt),
             "clips": n_seg, "mean": mean.tolist(),
             "std": np.sqrt(var).tolist()}
+    if mcnt:
+        mmean = ms / mcnt
+        mvar = np.maximum(mss / mcnt - mmean * mmean, 0.0)
+        meta["mel_mean"] = mmean.tolist()
+        meta["mel_std"] = np.sqrt(mvar).tolist()
+    if ccnt:
+        cmean = cs / ccnt
+        cvar = np.maximum(css / ccnt - cmean * cmean, 0.0)
+        meta["cqt_mean"] = cmean.tolist()
+        meta["cqt_std"] = np.sqrt(cvar).tolist()
     # 渲染标定（这批网格是从哪套 gain 渲的音频算出来的 → 溯源/兼容校验）
     try:
         import gain_config
@@ -497,19 +539,18 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
         meta["gain"] = gain_config.GAIN
     except Exception:                                     # noqa: BLE001
         pass
-    os.makedirs(cache_dir, exist_ok=True)
-    with open(os.path.join(cache_dir, "norm.json"), "w",
-              encoding="utf-8") as f:
-        json.dump(meta, f)
-    # norm 随 pack 走：嵌进 trailer（只重写尾部 JSON），之后 train_*/inference
-    # 不再依赖 cache/norm.json 的存在与路径
+    # norm 随 pack 走（只嵌 trailer，不再落 cache/norm.json——旧 pack 可用
+    # packio.stamp_norm / pack_stats --stamp 补录）
     try:
         packio.stamp_norm(pack_path, meta)
-        print("norm 已嵌入 pack trailer：%s" % pack_path, flush=True)
+        _full = mcnt and ccnt
+        print("norm 已嵌入 pack trailer：%s（输入特征统计 %s）"
+              % (pack_path, "mel+cqt 完整" if _full
+                 else "缺失，跑 pack_stats --stamp 补"), flush=True)
     except Exception as _e:                                # noqa: BLE001
-        print("!! norm 嵌入 pack 失败（不影响 norm.json，训练可回退读取）：%s"
-              % _e, flush=True)
-    print("完成：pack %d 段，有声帧 %d，per-bin 统计已写入 norm.json"
+        print("!! norm 嵌入 pack 失败：%s（可用 pack_stats --stamp 补录）" % _e,
+              flush=True)
+    print("完成：pack %d 段，有声帧 %d，归一化统计已嵌入 trailer"
           % (n_seg, cnt), flush=True)
     return 0
 
@@ -672,7 +713,8 @@ def main():
     ap.add_argument("--build-cache", action="store_true",
                     help="批量缓存网格到 pack（必须配合 --pack）")
     ap.add_argument("--workers", type=int, default=8)
-    ap.add_argument("--cache", default="cache/grid_prog")
+    ap.add_argument("--cache", default="",
+                    help="（已废弃）norm 只进 pack trailer，不再写 cache 目录")
     ap.add_argument("--pack", default="",
                     help="直出 PACKv01 单文件（--build-cache 时必填）")
     args = ap.parse_args()

@@ -7,7 +7,7 @@ eval_acoustic_png.py -- 声学代理可视化验证：预测 CQT vs 真实 CQT �
 并打印与训练同口径的加权 MAE（masked_db_loss，mask 全 1）。
 
 用法：
-  pytorch.bat eval_acoustic_png.py --cache cache/grid_seoul --root dataset/seoul ^
+  pytorch.bat eval_acoustic_png.py --pack F:\packs\<set>.pack --root dataset/<set> ^
       --ckpt runs/acoustic/seoul1/best.pt [--rec seg_001]
 图存到 ckpt 同目录：pred_vs_gt_<rec>.png
 """
@@ -42,7 +42,8 @@ def note_label(bin_idx, bpo=36, fmin=27.5):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cache", required=True)
+    ap.add_argument("--pack", required=True, help="PACKv01 单文件")
+    ap.add_argument("--cache", default="", help="（已废弃，忽略）")
     ap.add_argument("--root", required=True)
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--rec", default="", help="段名（如 seg_001），默认=验证段")
@@ -63,8 +64,8 @@ def main():
     # 找段：默认验证段；--rec 时在 val/test 两个划分里搜
     found = None
     for split in (("val",) if not args.rec else ("val", "test", "train")):
-        ds = GridDataset(args.cache, args.root, split=split,
-                         window=win, stride=win, preload=True)
+        ds = GridDataset("", args.root, split=split,
+                         window=win, stride=win, preload=True, pack=args.pack)
         if not args.rec:
             if ds.idx:
                 found = (ds, ds.idx[0][0])

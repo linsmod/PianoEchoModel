@@ -324,7 +324,9 @@ def evaluate(model, loader, mean, std, device, oct_idx):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cache", default="cache/grid_prog")
+    ap.add_argument("--cache", default="",
+                    help="（已废弃）norm 优先读 pack trailer；仅老 pack 回退"
+                         " <cache>/norm.json 时才需要")
     ap.add_argument("--root", default="dataset/ardour8/progressions")
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--batch", type=int, default=8)
@@ -376,7 +378,8 @@ def main():
     print("run=%s  日志=%s" % (args.tag, log_path), flush=True)
     print("args: %s" % vars(args), flush=True)
 
-    # norm 随 pack 走：优先 pack trailer 内嵌统计，回退 cache/norm.json
+    # norm 随 pack 走：优先 pack trailer 内嵌统计（mel+cqt 都在里面，本训练
+    # 只用 cqt 的 mean/std）；老 pack 没有才回退 <cache>/norm.json
     norm = None
     if args.pack and os.path.exists(args.pack):
         try:
@@ -384,8 +387,15 @@ def main():
         except Exception:                                 # noqa: BLE001
             norm = None
     if norm is None:
-        with open(os.path.join(cache, "norm.json"), encoding="utf-8") as f:
-            norm = json.load(f)
+        _normp = os.path.join(cache, "norm.json") if cache else ""
+        if _normp and os.path.exists(_normp):
+            with open(_normp, encoding="utf-8") as f:
+                norm = json.load(f)
+        else:
+            print("!! pack 未内嵌 norm（%s）。新 pack 由 audio_grid "
+                  "--build-cache --pack 自动嵌入；老 pack 用 "
+                  "pack_stats.py --stamp 补录" % args.pack, flush=True)
+            return 2
     if not args.hop_ms:
         args.hop_ms = float(norm.get("hop_ms", 6.0))
     if abs(args.hop_ms - 6.0) > 1e-6:
@@ -393,6 +403,10 @@ def main():
               "帧 t 会和 MIDI 帧错位（监督整体错位）。\n"
               "   请用同口径 hop 重建特征与缓存" % args.hop_ms, flush=True)
         return 2
+    # 归一化统计快照落 run 目录（契约 stats_md5 的指纹对象；stats 随 ckpt 走，
+    # 不再依赖 cache/ 目录）
+    with open(os.path.join(out_dir, "norm.json"), "w", encoding="utf-8") as f:
+        json.dump(norm, f, ensure_ascii=False)
     mean_np = np.array(norm["mean"], dtype=np.float32)
     std_np = np.array(norm["std"], dtype=np.float32).clip(min=0.5)
     n_bins = len(mean_np)
@@ -545,7 +559,7 @@ def main():
                   "vel_mode": args.vel_mode,
                   "contract": make_contract(
                       "acoustic", model, args=vars(args),
-                      stats_path=os.path.join(cache, "norm.json"),
+                      stats_path=os.path.join(out_dir, "norm.json"),
                       preset=None, model_cfg=acfg, hop_ms=args.hop_ms),
                   "mean": mean_np, "std": std_np, "norm": norm,
                   "val": vm, "epoch": ep, "best": best, "history": history,

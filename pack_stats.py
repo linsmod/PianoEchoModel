@@ -1,19 +1,17 @@
 # -*- coding: utf-8 -*-
-"""pack_stats.py -- 从 PACKv01 pack 就地算 <root>/dataset_stats.json。
+"""pack_stats.py -- 从 PACKv01 pack 就地算归一化统计：写 <root>/dataset_stats.json
+（兼容层）+ 可选 --stamp 把 mel 统计补录进 pack trailer（单一事实源）。
 
-为什么：features=False 的渲染流程（render_to_pack / gen_* --build，如
-music_composed）不产 features.npz，build_dataset.py 无从统计；而
-train_bridge / inference 需要 <root>/dataset_stats.json 里的
-mel_in/cqt_in 归一化参数（BridgeDataset 硬性读取，缺了直接崩）。
-本脚本直接读 pack 里的 mel_in/cqt_in 数组做全量统计，口径与
-build_dataset 一致（float64 累计、总体 std），输出同名同键的
-dataset_stats.json，放在数据集根目录。
-
-norm（db 的 per-bin mean/std、hop 等）已在 pack trailer 内嵌
-（audio_grid --build-cache --pack 自动 stamp），不用本脚本管。
+背景：归一化统计的唯一事实源是 **pack trailer 的 norm**（audio_grid --pack
+直出时自动嵌入 mel+cqt 两套）。本脚本的两个用途：
+  1. --stamp：老 pack（trailer 只有 cqt 的 mean/std、没有 mel_mean/mel_std）
+     从 pack 数组重算 mel 统计并 stamp 进 trailer——补录后 train_bridge 的
+     BridgeDataset 直接读 trailer，不再需要 dataset_stats.json；
+  2. 兼容产物：无论 stamp 与否都写 <root>/dataset_stats.json（键名与
+     build_dataset 一致），供 inference 的 ckpt 绑定口径等旧路径使用。
 
 用法：
-  H:\Python\Python310\python.exe pack_stats.py --pack F:\\packs\\music_composed.pack --root dataset/music_composed
+  H:\Python\Python310\python.exe pack_stats.py --pack F:\\packs\\music_composed.pack --root dataset/music_composed [--stamp]
 """
 import argparse
 import json
@@ -33,6 +31,8 @@ def main():
                     help="PACKv01 单文件（packio.PackReader 可读）")
     ap.add_argument("--root", required=True,
                     help="数据集根目录，统计写 <root>/dataset_stats.json")
+    ap.add_argument("--stamp", action="store_true",
+                    help="把 mel 统计补录进 pack trailer（老 pack 补一次即可）")
     args = ap.parse_args()
 
     rd = packio.PackReader(args.pack)
@@ -83,8 +83,31 @@ def main():
     out = os.path.join(args.root, "dataset_stats.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump(stats, f, ensure_ascii=False)
-    print("完成：%d 段 / %d 帧 / %.1fs 音频 -> %s"
-          % (len(names), n_frames, stats["total_duration_sec"], out),
+    # --stamp：把 mel 统计补录进 trailer（唯一事实源）。cqt 的 mean/std 已在
+    # trailer（audio_grid 直出时嵌入），不动它，只补缺失的 mel_mean/mel_std。
+    if args.stamp:
+        norm = dict(rd.norm or {})
+        rd.close()                       # Windows：mmap 不释放就没法 truncate
+        if s["mel_in"] is None:
+            print("pack 里没有 mel_in 数组，无法 stamp", flush=True)
+        else:
+            for key in ("mel_in", "cqt_in"):
+                acc = s[key]
+                if acc is None or acc[2] == 0:
+                    continue
+                m = acc[0] / acc[2]
+                v = np.maximum(acc[1] / acc[2] - m * m, 0.0)
+                # 输入特征统计，键名与 295 bin 网格的 mean/std（train_acoustic
+                # 目标口径）区分开
+                norm["mel_mean" if key == "mel_in" else "cqt_mean"] = m.tolist()
+                norm["mel_std" if key == "mel_in" else "cqt_std"] = \
+                    np.sqrt(v).tolist()
+            packio.stamp_norm(args.pack, norm)
+            print("已把 mel/cqt 输入特征统计补录进 trailer：%s" % args.pack,
+                  flush=True)
+    print("完成：%d 段 / %d 帧 / %.1fs 音频 -> %s%s"
+          % (len(names), n_frames, stats["total_duration_sec"], out,
+             "（trailer 已补 mel）" if args.stamp else ""),
           flush=True)
 
 

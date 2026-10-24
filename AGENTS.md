@@ -15,6 +15,7 @@
 | 主模型 + 声学桥接 | `runs/bridge/<tag>/` | 同上 + `echo_gap.json`（`eval_echo_gap.py` 的输出） |
 | 声学代理 | `runs/acoustic/<tag>/` | 同上 |
 | 数据集（单音） | `dataset/single/<段名>/` | `out.wav` `events.jsonl` `meta.json` `features.npz`；段名与内容无关（train/val 按段名排序切分，名字按音高排会让 val 全是最高音） |
+| 数据集（scale 最小判定集） | `dataset/scale7b|scale12b/<段名>/` | `out.wav` `events.jsonl` `meta.json` + `dataset_stats.json`（pack_stats 生成）；m*=train/val、p*=探针必落 test |
 | 旧合成数据（保留作对照） | `dataset/chords/` | 同上 |
 | 组合生成音乐（主模型数据） | `dataset/music_composed/progressions/*.mid` → `dataset/music_composed/<composed_XXXX>/` | `out.wav` `events.jsonl` `meta.json`（**不产 features.npz**，pack 时由 events.jsonl 就地派生）；`cache/norm.json` |
 | 实时采集 | `recordings/` | `recorder.py` 的产物 |
@@ -52,8 +53,7 @@
 ---
 
 
-
-该方法也用可于基于某个模型做新tag再训练，但注意确保模型格式兼容。
+该方法也可用于基于某个模型做新tag再训练，但注意确保模型格式兼容。
 
 ## 2. 先训练声学模型
 
@@ -64,6 +64,30 @@
 允许存在多个配对的声学模型+主模型，训练时给tags区分。
 
 ## 3. 常用命令
+
+### 3.0 标准训练流程（scale 系最小判定集，从零到验收六步）
+
+任何新数据集扩分布都照这条线走（以 scale12b 为例）：
+
+```powershell
+# 1) 造数（VST 离线渲染，段名 m* 随机旋律 / p* 探针必落 test）
+H:\Python\Python310\python.exe gen_scale_dataset.py --scale 12 --out dataset/scale12b --workers 24
+# 2) CQT 网格直出 pack（归一化统计 mel+cqt 自动嵌入 trailer，单一事实源；不再写 cache/norm.json）
+H:\Python\Python310\python.exe audio_grid.py --build-cache --root dataset/scale12b --pack F:\packs\scale12b.pack --hop_ms 6 --workers 12
+# 3) 兼容产物：写 dataset_stats.json（供 inference 的 ckpt 绑定口径）；
+#    加 --stamp 可给老 pack 把 mel/cqt 输入统计补录进 trailer（补一次即可）
+H:\Python\Python310\python.exe pack_stats.py --pack F:\packs\scale12b.pack --root dataset/scale12b
+# 4) 声学代理（先训，主模型依赖它固化 VST 声学特性）
+H:\Python\Python310\python.exe train_acoustic.py --root dataset/scale12b --pack F:\packs\scale12b.pack --tag scale12b_a1
+# 5) 主模型（proxy 指向第 4 步 best.pt；数据变了必须换新 proxy 顺次重训）
+H:\Python\Python310\python.exe train_bridge.py --root dataset/scale12b --pack F:\packs\scale12b.pack --proxy runs/acoustic/scale12b_a1/best.pt --tag scale12b_b1 --mask_min 1.0 --dur_over_w 1.0
+# 6) 端到端验收（test 划分全量；--root 必填，--limit 覆盖全部 test 段数）
+H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/scale12b_b1/best.pt --root dataset/scale12b --tail 1 --limit 31
+```
+
+**分段续训（--resume）语义**：`--epochs` 是**绝对值**（全局"训到第 N ep"，start_ep 超过它则该段只跑 1 轮；续训要给 `上段结束轮数 + 本段轮数`）；`--patience` 是**段内相对值**（每段 stale 从 0 重数）。长训练按用户要求分段跑（如 3+12+8）。
+
+### 3.1 其它命令
 
 ```powershell
 # 数据生成（一对一，深度照搬源目录）
@@ -93,9 +117,10 @@ H:\Python\Python310\python.exe train_bridge.py --cache cache/grid_single --root 
 H:\Python\Python310\python.exe train_acoustic.py --cache cache/grid_<set> --pack F:\packs\<set>.pack ...
 H:\Python\Python310\python.exe train_bridge.py --cache cache/grid_<set> --pack F:\packs\<set>.pack --proxy runs/acoustic/<tag>/best.pt ...
 
-# 复述 gap（页面同口径）
-H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt --limit 8
+# 复述 gap（页面同口径；--root 必填数据集根，--limit 覆盖全部 test 段）
+H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt --root dataset/<set> --tail 1 --limit 30
 ```
+（scale 系从零到验收的完整流程见 3.0）
 
 ---
 
@@ -114,7 +139,7 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `vst_render.py` | 离线批量渲染 MIDI→WAV（数据集在用，写盘前清 NaN）；**固定增益**（不再是逐段峰值归一化） |
 | `gain_config.py` / `gain_config.json` | 全局渲染增益标定：py 是接口+标定入口（`--calibrate` 实测并写回 json），json 是标定数据（ref_peak/target_peak/gain/标定内容/VST/时间）。渲染统一乘 `gain_config.GAIN`；换 VST 或改插件参数后必须重标 |
 | `gen_chord_dataset.py` | 一对一数据生成：`--preset ardour8` 两套源目录，深度照搬命名 |
-| `gen_scale_dataset.py` | 最小可判定数据集（do re mi fa so la xi 七音旋律 + 12 段探针）。`--profile v2`（默认）：音间留 60~120ms 空隙（同音连击可度量）、时值 0.18~0.42s、力度 4 档 —— **事件级/off/力度指标只有在 v2 上才有意义**；`v1`=旧口径（紧贴、固定力度）仅供复现。探针段名 p* 必落 test 划分。产物：`dataset/scale7b` → `F:\packs\scale7b.pack` |
+| `gen_scale_dataset.py` | 最小可判定数据集。`--scale 7`（默认）= do..xi 七音；`--scale 12` = C4..B4 半音阶含黑键（12 音扩分布，声学代理 scale12b_a1 / 主模型 scale12b_b1）。`--profile v2`（默认）：音间留 60~120ms 空隙（同音连击可度量）、时值 0.18~0.42s、力度 4 档 —— **事件级/off/力度指标只有在 v2 上才有意义**；`v1`=旧口径（紧贴、固定力度）仅供复现。探针段名 p* 必落 test 划分。产物：`dataset/scale7b|scale12b` → `F:\packs\scale7b|scale12b.pack` |
 | `gen_single_note_dataset.py` | 单音训练集生成（每段一个音；音高 21..108 × 5 力度档 × 4 时长档全覆盖；**不归一化**渲染，否则力度标签被峰值归一化抹掉；前置静音随机，防位置捷径） |
 | `aug_mids.py` | seg mid 派生「节奏不变」的随机变体曲（音高八度×五度 / 力度 / 抖动），内存拼装只落盘成品 |
 | `split_midi_silence.py` | 按静音间隙把长 MIDI 切成小段（seoul 数据源的来源） |
@@ -122,11 +147,11 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
 | `test_acoustic_loss.py` | `masked_db_loss` 算子单测（dbfs 门控 / db_floor / 相对阈值） |
 | `make_dataset.py` | 一键：渲染两套 → 重建 manifest/stats → 汇总（断点续跑、fail-fast） |
 | `build_dataset.py` | 递归扫录制目录 → `features.npz` + `manifest.json` + `dataset_stats.json` |
-| `pack_stats.py` | 从 PACKv01 pack 就地算 `<root>/dataset_stats.json`（mel_in/cqt_in 归一化统计）；features=False 的 pack（music_composed 等）没有 features.npz，`train_bridge`/`inference` 要的统计由它补 |
+| `pack_stats.py` | 从 PACKv01 pack 就地算归一化统计：写 `<root>/dataset_stats.json`（兼容产物，inference 的 ckpt 绑定口径用）；`--stamp` 把 mel/cqt **输入特征**统计补录进 pack trailer（单一事实源；注意与 trailer 里 295 bin 网格的 `mean/std`（train_acoustic 目标口径）是两套键：`mel_mean/mel_std`、`cqt_mean/cqt_std`） |
 | `serialize.py` | 单录制序列化（note/onset/velocity/pedal + mel/cqt） |
 | `make_subset.py` | 从大数据集抽 N 段做小根（快速判定实验） |
 | `audio_feats.py` | 纯 numpy 音频前端：`log_mel` / `log_cqt` |
-| `audio_grid.py` | 离线 CQT 网格（3 bin/半音）、`keyenv()` 逐键包络、`--build-cache`；`--build-cache --pack` 收尾把 norm 同时写 `cache/norm.json` 并 **stamp 进 pack trailer** |
+| `audio_grid.py` | 离线 CQT 网格（3 bin/半音）、`keyenv()` 逐键包络、`--build-cache`；`--build-cache --pack` 收尾把归一化统计（295 bin 网格 mean/std + **mel/cqt 输入特征统计**）**只嵌进 pack trailer**（2026-10-24 起不再写 `cache/norm.json`，`--cache` 参数废弃仅兼容签名） |
 | `cqt_spectrum.py` | CQT 频谱核心（常量 Q 核 + 分组矩阵 + 抽取），被 `audio_grid` 复用 |
 | `packio.py` | PACKv01 单文件读写：`PackWriter`（**唯一写入口**：续传对账/每段双 flush/结构自检）+ `PackReader`（mmap 视图）；trailer 可**内嵌整包 norm**（hop/mean/std/gain_sig，随 pack 走，训练/推理不用再找 cache/norm.json），`stamp_norm()` 给旧 pack 补录（只重写尾部 JSON）；`pack_dataset()` 是旧 cache 目录模式（npz+features.npz）的适配层 |
 | `dataset_torch.py` | torch Dataset（整段/滑窗、变长 collate、pad_mask） |
@@ -204,6 +229,8 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/<tag>/best.pt
    on F1 0.920（P 0.933/R 0.930）、Δt 10.1ms、力度 MAE 9.4、off F1 0.829、
    dur MAE 55.6ms、no_off 0/164、42ms/段。低于这条线先查
    `thr_note`/特征 f16 对齐/off_from，再动模型。
+   12 音（scale12b_b1，2026-10-24）达 on F1 0.956 / Δt 13.5ms / vel 8.7 /
+   off F1 0.825 / no_off 0/172 —— 扩分布不低于此线即视为通过。
 
 ## 协助用户处理模型问题
 - 要判定模型性能，不得偏信注释，需要用事实说话，

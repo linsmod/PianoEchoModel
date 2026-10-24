@@ -94,6 +94,13 @@ class PackReader:
             self._mm = np.memmap(self.path, dtype=np.uint8, mode="r")
         return self._mm
 
+    def close(self):
+        """释放 mmap。Windows 上 mmap 未释放时无法 truncate 文件（stamp 会
+        PermissionError），重写 trailer 前必须先 close。"""
+        if self._mm is not None:
+            self._mm._mmap.close()
+            self._mm = None
+
     def arrays(self, name):
         """{key: ndarray 视图}；视图共享 mmap，只在碰到的页上触发读盘。"""
         off, T = self.segs[name]

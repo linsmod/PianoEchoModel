@@ -60,8 +60,11 @@ from vst_render import (close_renderer, get_renderer,          # noqa: E402
 
 SR = 48000
 NOTE_MIN, NOTE_MAX = 21, 108
-# do re mi fa so la xi（C 大调一个八度，避开黑键让音高集合最小）
-SCALE = [60, 62, 64, 65, 67, 69, 71]
+# 7 音：do re mi fa so la xi（C 大调一个八度）
+SCALE7 = [60, 62, 64, 65, 67, 69, 71]
+# 12 音：一个八度半音阶（C4..B4，含黑键）——声学模型扩分布用
+SCALE12 = list(range(60, 72))
+SCALE = SCALE7  # 由 --scale 选择（main 里覆盖）
 
 # v2（默认）：可度量事件/力度/时长
 V2_DUR = (0.18, 0.42)      # 每音按键时长
@@ -88,13 +91,30 @@ def plan_melodies(n, seed, profile="v2"):
     return out
 
 
-def plan_probes():
+def plan_probes(scale=7):
     """探针：输入各不相同、正确答案截然不同，用来测「听不听输入」。
 
     覆盖：上行/下行（音高序关系）、同音连击（off + 再起音）、交替（大跳）、
     乱序（无音阶先验）、快音（短时值）、长音（长时值）。
+    12 音版把黑键纳入：上行=半音阶、连击/交替含 #F/#C、琶音=大三和弦+八度。
     """
-    d, r, m, f, s, l, x = SCALE          # do re mi fa so la xi
+    if scale == 12:
+        c, cs, d, ds, e, f, fs, g, gs, a, bb, b = SCALE12
+        return [
+            ("p00_asc", list(SCALE12)),          # 半音阶上行
+            ("p01_desc", list(reversed(SCALE12))),
+            ("p02_c_x4", [c, c, c, c]),
+            ("p03_fs_x4", [fs, fs, fs, fs]),     # 黑键连击
+            ("p04_b_x4", [b, b, b, b]),
+            ("p05_cs_x4", [cs, cs, cs, cs]),
+            ("p06_c_g_alt", [c, g, c, g, c, g, c, g]),
+            ("p07_lo_hi_alt", [c, b, c, b, c, b, c, b]),
+            ("p08_arpeggio", [c, e, g, e, g, e, c]),
+            ("p09_scatter", [b, c, bb, cs, g, ds, f]),
+            ("p10_fast", list(SCALE12)),         # 用最小时值/最小间隔
+            ("p11_slow", [c, e, g, b, g]),
+        ]
+    d, r, m, f, s, l, x = SCALE7          # do re mi fa so la xi
     return [
         ("p00_asc", [d, r, m, f, s, l, x]),
         ("p01_desc", [x, l, s, f, m, r, d]),
@@ -220,8 +240,10 @@ def worker(arg):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="do re mi fa so la xi 最小数据集")
+    ap = argparse.ArgumentParser(description="最小可判定数据集（7 音 / 12 音半音阶）")
     ap.add_argument("--out", default="dataset/scale7b")
+    ap.add_argument("--scale", type=int, default=7, choices=[7, 12],
+                    help="7=do..xi（C 大调一个八度）；12=C4..B4 半音阶（含黑键）")
     ap.add_argument("--melodies", type=int, default=600, help="随机旋律段数")
     ap.add_argument("--profile", default="v2", choices=["v1", "v2"],
                     help="v2=有间隙/力度/时值随机（默认，可度量事件与力度）；"
@@ -237,12 +259,14 @@ def main():
 
     out_dir = args.out if os.path.isabs(args.out) else os.path.join(HERE, args.out)
     os.makedirs(out_dir, exist_ok=True)
+    global SCALE
+    SCALE = SCALE12 if args.scale == 12 else SCALE7
     tasks = []
     # 段名 = 排序后的划分依据：m* 是随机旋律（train/val），p* 是探针（落 test）
     for i, notes in enumerate(plan_melodies(args.melodies, args.seed,
                                             args.profile)):
         tasks.append(("m%03d" % i, notes))
-    for name, notes in plan_probes():
+    for name, notes in plan_probes(scale=args.scale):
         tasks.append((name, notes))
     jobs = [(name, notes, out_dir, args.sr, args.hop_ms, args.force,
              args.profile, args.seed) for name, notes in tasks]
