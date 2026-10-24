@@ -302,7 +302,8 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
    教训：数据减半=每 epoch 步数减半，epoch 数要按 ~4× 补且 patience
    8→20**（20ep 时 3 种子只到 0.70-0.93 且方差大，120ep/20patience 后
    0.93-0.96）。注意：ardour8 源力度全部 100（单值），力度多样性只能靠
-   scale12b 侧精选承担。
+   scale12b 侧精选承担。**解除预算限制后的扩分布改造方案（乱按/多音/
+   长音，含诊断证据与落地顺序）见 docs/乱按泛化升级计划_v1.md。**
 
 ## 协助用户处理模型问题
 - 要判定模型性能，不得偏信注释，需要用事实说话，
