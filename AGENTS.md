@@ -342,3 +342,20 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 - 不得偏信注释，做实验论证，保留有效的实验证据（脚本，输出）
 - 回答用户额外问题时，只做陈述，提供与问题高度相关的建议，减少反问避免打断用户思路。话题优先级，新插入问题->待办任务。
 - 当完成对模型的实际提升时，需要确认改动不会破坏应用层server.py+echo_bridge.py调用模型的推理的功能
+
+---
+
+## 7. 环境与机器使用注意事项（原 README 迁入，2026-10-25）
+
+- **Python/torch**：`H:\Python\Python310\python.exe`（3.10.7，torch 2.6.0+cu126，
+  CUDA 可用）；`pytorch.bat` 只是它的别名入口；依赖清单 `requirements.txt`。
+- **默认渲染 VST**：Pianoteq 6（`C:\Program Files\Vstplugins\`）；换 VST / 改
+  插件参数必须重标定（§1 表 gain_config 行）。
+- 本项目与 FreePiano 无关（只是历史目录位置曾在其下）。
+- **机器共享纪律**：本机 CPU/MEM/GPU 与其他任务共享，不保证独占——合理
+  规划用量用时，减少低效用法；允许空闲时全量占用，但**避免长时间满量
+  占用**。决定用就放量（吞吐铺到 ~80%、给系统留余量），不要拉起进程又
+  不放量纯排队。训练轮数多时建议二分/三分分段（`--resume` 语义见 §3.0）。
+- **Warm Start（跨 tag 初始化，≠ --resume 续训）**：只改日志/history 格式
+  且模型结构兼容时，可用 `train_acoustic --init <旧tag>/last.pt --ft_lr <lr>`
+  从既有权重起步（历史示例见 git 旧 README，原命令工作目录已失效）。

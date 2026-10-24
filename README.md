@@ -1,40 +1,46 @@
-# PianoSoundLLM
+# PianoLLM —— 钢琴复述（Echo）模型与其应用
 
+一句话：把"听到的钢琴声"复述成 MIDI 事件——声学模型固化 VST 钢琴的声学
+特性，ECHO 模型在此基础上从音频实时输出音符事件；页面 App 提供采集、
+渲染、复述的全流程操作。
 
- - 声学模型（acoustic）用于固化VST的声学特性，需要MIDI数据集配合
- - 主模型（bridge）使用固化的声学模型，用于复述或续写。 模型的输入是MIDI+该MIDI经上述VST渲染后的音频（其一或Both）。
- - 主模型依赖声学模型，如果声学模型的数据集变化，需要顺次训练，一般不依赖旧声学模型。
- - 允许存在多个配对的声学模型+主模型，训练时给tags区分。runs/acoustic/<tag> runs/bridge/<tag>
- - 本项目与FreePiano 无关，只是放在该目录下
+## App（应用侧）
 
-### 模型迁移 - Warm Start
-如果只更改了日志或history格式（通常要求模型格式兼容）
-举例：
-从 music_a1/last.pt warm start 得到 music_a2
-cd "h:\迅雷下载\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\py-asio-sse" && Start-Process -FilePath "H:\Python\Python310\python.exe" -ArgumentList "train_acoustic.py","--pack","F:\packs\music_composed.pack","--cache","dataset/music_composed/cache","--root","dataset/music_composed","--tag","music_a2","--init","runs/acoustic/music_a1/last.pt","--epochs","20","--ft_lr","0.0002","--batch","8","--window","512","--d","256","--layers","4","--vel_mode","last_onset","--seed","1234","--workers","0" -WorkingDirectory "h:\迅雷下载\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\freepiano-code-7ddaaff5a0712b811f24b7bc42f07abeefcb659c\py-asio-sse" -WindowStyle Hidden; Start-Sleep -Seconds 180; Get-Content runs/acoustic/music_a2/train.log | Select-Object -Last 6
+- **`server.py` + `static/piano.html`**：单页应用，模型应用的唯一进程入口。
+  - ASIO 音频引擎（`asio_engine.py`）+ VST3 宿主（`vst_host.py`，默认
+    Pianoteq 6）+ MIDI 键盘输入（`midi_input.py`）；
+  - 实时采集（`recorder.py`：RMS 触发、音频+MIDI 同时钟）；
+  - 模型列表热替换（`model_index.py` 扫 `runs/`，兼容性判定）；
+  - 复述窗（echo_bridge 复述桥：播放一段，模型跟着复述；gap 统计与
+    离线评测逐位同源）；
+  - 钢琴卷帘（`piano-roll.js`）；页面卷轴与复述结果一键导出
+    `recordings/roll_*.mid`、`recordings/echo_*.mid`。
+- 应用层不含任何训练/数据处理逻辑；模型加载只经 `inference.PianoInference`
+  （ckpt 契约校验 + thr_note 跟随 + f16 特征口径）。
 
+## 背后的实现（简述）
 
-## 已完成
-一阶段，采样框架基础，
-界面：server.py + static/piano.html
+两级模型 + 一条数据管线：
 
-二阶段 训练 PianoSoundLLM
-训练数据集：MIDI -> 数据量少时用脚本衍生 -> vst渲染 -> 训练数据（PACK格式）
+1. **声学代理（acoustic）**：MIDI 帧 → 295-bin CQT dB，在固定渲染标定
+   （`gain_config`）下固化 VST 的声学特性；
+2. **ECHO 模型（bridge）**：冻结代理 + 4 头（note/onset/velocity/pedal，
+   另有 dur 头），音频条件、denoise 解码（rounds=1 + commit=pos），
+   note 判决阈值在 calib split 上扫出并写入 ckpt。
 
-## 环境
-torch：pytorch.bat
+数据链：MIDI（场景生成器 / 实时采集）→ VST 离线渲染（固定增益）→
+PACK 单文件（`packio`，CQT 特征与归一化统计随 pack 走）→
+`split_manifest` 切分（单一权威）→ 训练（`train_acoustic` →
+`train_bridge`）→ `eval_echo_gap` 评测（与线上同口径，附录 A 指标）。
 
-## 默认VST
-Pianoteq 6
+本仓库同时是 **PK harness 源**（口径与评测代码的权威实现，AGENTS.md
+§4.1A）与**参赛方工作区**——角色与治理见 AGENTS.md §0 / §5。
 
-## Machine
-注意gpu设备规格，本机CPU/MEM/GPU是共享的，你不一定能获得最大容量，合理规划用量用时，减少低效用法，允许空闲时全量占用，但避免长时间满量占用。
-训练轮数多时，建议二分或三分。决定用就放心用，如果可以，铺满~80%吞吐只给系统留点余量就行，不要拉起进程又不放量纯浪费时间。
+## 延伸阅读
 
-
-## 一个包含模型定位和数据要求的讨论
-[text](<diray/2026-10-23 QA1.md>)
-
-
-
-
+| 文档 | 内容 |
+|---|---|
+| `AGENTS.md` | 仓库操作规则：角色与文档层级 / 数据落盘 / 常用命令 / 脚本清单（口径层 vs 实现层 vs App） / 双角色规程 / 环境与机器使用 |
+| `INFRA.md` | 基础设施细节：Pipeline 图、节点清单、训练落盘与断点续跑契约 |
+| `docs/` | PK 治理文档（chroma12 内容定义/运作模式/harness 方案）、乱按泛化升级计划、脚本考古等 |
+| `diray/` | 开发日志（含模型定位与数据要求的讨论） |
