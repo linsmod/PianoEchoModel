@@ -1,1 +1,0 @@
-pytorch.bat train_bridge.py --cache cache/grid_prog_all --root dataset/ardour8/progressions --pack F:/packs/grid_prog_all.pack --proxy runs/acoustic/prog_all_v2n/best.pt --preset mid --epochs 20 --batch 26 --window 512 --stride 512 --lr 2e-4 --lam 0.1 --aux_w 0.2 --mask_rate 0.6 --preload 0 --workers 6 --tag bridge_all

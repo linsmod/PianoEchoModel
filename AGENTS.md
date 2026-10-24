@@ -211,6 +211,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `vst_host.py` | VST3 宿主：AEffect 虚表分发、processReplacing、程序/参数 |
 | `vst_render.py` | 离线批量渲染 MIDI→WAV（数据集在用，写盘前清 NaN）；**固定增益**（不再是逐段峰值归一化） |
 | `gen_chord_dataset.py` | 一对一数据生成：`--preset ardour8` 两套源目录，深度照搬命名 |
+| `gen_ardour8_music.py` | Ardour8 批量渲染（保留目录结构与音乐语义，复用 `gen_chord_dataset` 的 run_pair 多进程 VST 渲染）；chroma12 的 ardour8 多力度/移调变体渲染候选工具（2026-10-25 登记） |
 | `gen_scale_dataset.py` | 最小可判定数据集。`--scale 7`（默认）= do..xi 七音；`--scale 12` = C4..B4 半音阶含黑键（12 音扩分布，声学代理 scale12b_a1 / 主模型 scale12b_b1）。`--profile v2`（默认）：音间留 60~120ms 空隙（同音连击可度量）、时值 0.18~0.42s、力度 4 档 —— **事件级/off/力度指标只有在 v2 上才有意义**；`v1`=旧口径（紧贴、固定力度）仅供复现。探针段名 p* 必落 test 划分。产物：`dataset/scale7b\|scale12b` → `F:\packs\scale7b\|scale12b.pack` |
 | `gen_single_note_dataset.py` | 单音训练集生成（每段一个音；音高 21..108 × 5 力度档 × 4 时长档全覆盖；**不归一化**渲染，否则力度标签被峰值归一化抹掉；前置静音随机，防位置捷径） |
 | `aug_mids.py` | seg mid 派生「节奏不变」的随机变体曲（音高八度×五度 / 力度 / 抖动），内存拼装只落盘成品 |
