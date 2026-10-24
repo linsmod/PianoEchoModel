@@ -118,6 +118,17 @@ def run_pipeline(inp, gt):
     return pred, row, summ
 
 
+def empty_pred_case(gt):
+    """R9 空预测用例（2026-10-25 增）：有 GT off 事件、预测为空 ->
+    micro.off_f1 必须显式 None（此前 op+orr==0 会除零崩溃）。"""
+    row = pk_stats.gap_metrics([], gt, SR)
+    row["name"] = "golden_empty"
+    row["ms"] = 42.0
+    row["gt_off_notes"] = sum(1 for e in gt if not e["on"])
+    summ = pk_stats.summarize([row])
+    return {"micro": summ["micro"], "coverage": summ["coverage"]}
+
+
 def main():
     inp = build_inputs()
     gt = gt_events(inp)
@@ -128,7 +139,8 @@ def main():
                 "pred_events": pred,
                 "row": {k: v for k, v in row.items() if k != "name"},
                 "mean": summ["mean"], "micro": summ["micro"],
-                "coverage": summ["coverage"]}
+                "coverage": summ["coverage"],
+                "empty_pred": empty_pred_case(gt)}
     np.savez_compressed(os.path.join(HERE, "golden_inputs.npz"), **inp)
     with open(os.path.join(HERE, "golden_gt.json"), "w",
               encoding="utf-8") as f:

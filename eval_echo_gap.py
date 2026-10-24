@@ -204,11 +204,16 @@ def main():
           % (summ["coverage"]["n_segments_eval"], args.tol_on_ms,
              args.tol_off_ms), flush=True)
     m = summ["mean"]
-    print("on  : F1=%.3f  precision=%.3f  recall=%.3f  Δt=%.1fms  力度MAE=%.1f"
-          % (m["f1"], m["precision"], m["recall"], m["dt_ms"], m["vel_mae"]),
+    # R9：全零匹配段集的 dt/vel/dur 可能是 None（显式空值），打印用 n/a
+    fmt = lambda v, suf="": ("n/a" if v is None else
+                             ("%.1f%s" % (v, suf) if suf else "%.3f" % v))
+    print("on  : F1=%s  precision=%s  recall=%s  Δt=%s  力度MAE=%s"
+          % (fmt(m["f1"]), fmt(m["precision"]), fmt(m["recall"]),
+             fmt(m["dt_ms"], "ms"), fmt(m["vel_mae"])),
           flush=True)
-    print("off : F1=%.3f  recall=%.3f  时长MAE=%.1fms  no_off=%d/%d"
-          % (m["off_f1"], m["off_recall"], m["dur_mae_ms"],
+    print("off : F1=%s  recall=%s  时长MAE=%s  no_off=%d/%d"
+          % (fmt(m["off_f1"]), fmt(m["off_recall"]),
+             fmt(m["dur_mae_ms"], "ms"),
              summ["coverage"]["no_off_total"],
              summ["coverage"]["n_events_pred"]), flush=True)
     print("F1 95%%CI=%s  Δt 95%%CI=%s" % (m["f1_ci95"], m["dt_ms_ci95"]),

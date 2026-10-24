@@ -220,7 +220,9 @@ def summarize(rows, seed=1234):
     if gt_off_total or om:
         op = om / g if g else 0.0
         orr = om / gt_off_total if gt_off_total else 0.0
-        micro["off_f1"] = round(2 * op * orr / (op + orr), 4)
+        # R9：op+orr==0（如有 GT off 但零预测）显式 None，不许除零崩溃
+        micro["off_f1"] = (round(2 * op * orr / (op + orr), 4)
+                           if (op + orr) > 0 else None)
     return {"mean": mean, "micro": micro, "coverage": cov}
 
 

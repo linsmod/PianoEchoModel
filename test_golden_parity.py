@@ -78,13 +78,30 @@ def main():
             elif got != want:
                 fails.append("%s.%s: %r != %r" % (blk, k, got, want))
 
+    # R9 空预测用例（2026-10-25 增）：零预测 + 有 GT off -> 不崩溃、
+    # micro.off_f1 显式 None，与 golden 的 empty_pred 块逐位一致
+    if "empty_pred" in exp:
+        empty = pk_stats.gap_metrics([], gt, prm["sr"])
+        empty["name"] = "golden_empty"
+        empty["ms"] = 42.0
+        empty["gt_off_notes"] = sum(1 for e in gt if not e["on"])
+        esum = pk_stats.summarize([empty])
+        if esum["micro"].get("off_f1") is not None:
+            fails.append("empty_pred：micro.off_f1 应为 None，得到 %r"
+                         % esum["micro"].get("off_f1"))
+        for blk in ("micro", "coverage"):
+            if esum[blk] != exp["empty_pred"][blk]:
+                fails.append("empty_pred.%s 与 golden 不一致" % blk)
+    else:
+        fails.append("golden 缺 empty_pred 块（先重生成 golden）")
+
     if fails:
         print("!! golden 一致性不通过：")
         for f_ in fails:
             print("  - %s" % f_)
         return 1
     print("test_golden_parity OK：pred %d 事件、row/mean/micro/coverage "
-          "与 golden 逐位一致" % len(pred))
+          "与 golden 逐位一致（含 empty_pred R9 用例）" % len(pred))
     return 0
 
 

@@ -200,5 +200,44 @@
   "no_off_rate": 0.111111,
   "null_cells": {},
   "null_segments": {}
+ },
+ "empty_pred": {
+  "micro": {
+   "f1": 0.0,
+   "precision": 0.0,
+   "recall": 0.0,
+   "off_f1": null
+  },
+  "coverage": {
+   "n_segments_eval": 1,
+   "n_segments_skip": 0,
+   "skip_segments": [],
+   "n_events_gt": 8,
+   "n_events_pred": 0,
+   "matched_total": 0,
+   "off_matched_total": 0,
+   "no_off_total": 0,
+   "no_off_rate": null,
+   "null_cells": {
+    "dt_ms": 1,
+    "vel_mae": 1,
+    "off_dt_ms": 1,
+    "dur_mae_ms": 1
+   },
+   "null_segments": {
+    "dt_ms": [
+     "golden_empty"
+    ],
+    "vel_mae": [
+     "golden_empty"
+    ],
+    "off_dt_ms": [
+     "golden_empty"
+    ],
+    "dur_mae_ms": [
+     "golden_empty"
+    ]
+   }
+  }
  }
 }

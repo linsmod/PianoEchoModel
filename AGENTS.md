@@ -16,6 +16,8 @@
 | 声学代理 | `runs/acoustic/<tag>/` | 同上 |
 | 数据集（单音） | `dataset/single/<段名>/` | `out.wav` `events.jsonl` `meta.json` `features.npz`；段名与内容无关（train/val 按段名排序切分，名字按音高排会让 val 全是最高音） |
 | 数据集（scale 最小判定集） | `dataset/scale7b|scale12b/<段名>/` | `out.wav` `events.jsonl` `meta.json` + `dataset_stats.json`（pack_stats 生成）；m*=train/val、p*=探针必落 test |
+| 减半精选集（2026-10-25） | `dataset/scale12h/` | train=scale12b 精选 m*×143 + ardour8 新料 `a_prog\|a_chords`×39（679s=50.1% baseline）；val/calib/dev_test 与 scale12b 原样硬链；溯源=`curation_plan.json`+`gen_meta.json`；pack=`F:\packs\scale12h.pack` |
+| ardour8 OOD 保留集（只评不训） | `dataset/ardour8_ood/` | 48 段（与训练新料按源文件不相交）；split_manifest 仅 dev_test；`eval_echo_gap --root dataset/ardour8_ood` 量未登录泛化 |
 | 旧合成数据（保留作对照） | `dataset/chords/` | 同上 |
 | 组合生成音乐（主模型数据） | `dataset/music_composed/progressions/*.mid` → `dataset/music_composed/<composed_XXXX>/` | `out.wav` `events.jsonl` `meta.json`（**不产 features.npz**，pack 时由 events.jsonl 就地派生）；`cache/norm.json` |
 | 实时采集 | `recordings/` | `recorder.py` 的产物 |
@@ -241,6 +243,15 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
    * `_diag_fix.py`：推理协议对照（P0 单次前向 / P1 denoise×6 / P2 只提交正例 /
      P3 init=aux），度量帧 F1 + 「不同输入输出序列去重数」。跑 scale7 系 ckpt。
    * `_diag_real2.py`：同一对照用在真实模型/真实 pack 上（music_composed，512 帧分块）。
+   * （2026-10-25 增，训练集减半实验链）`_curate_scale12h.py`：选料规划器——
+     scale12b train 覆盖度贪心（bin=音高×力度×时值+连击，108/108 全覆盖）+
+     ardour8（Progressions/Chords，H:\...\media）分层贪心（pitch class 12/12）；
+     产出 `dataset/scale12h/curation_plan.json`（含与训练料不相交的 OOD 保留集）。
+   * `_render_ardour8.py`：按 plan 渲染新料（干净变体：无扰动、无 CC64、
+     同音去重、裁 21..108、首音前置 0.25s；events 与 scale12b 同格式；
+     VST 常驻复用，自动乘 gain_config.GAIN）。
+   * `_materialize_scale12h.py`：物化 scale12h 根（硬链精选/val/calib/dev_test、
+     写 split_manifest+gen_meta）与 ardour8_ood 评测根；含 p*/b* 前缀安全检查。
 
 4. **复述协议固定为 `rounds=1` + `commit="pos"`**（2026-10-24 定，见
    `infer_stageB.denoise` 的 docstring；**现行单一来源是
@@ -274,6 +285,24 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
    切分/norm_scope 审计）；指标代码改动必须先更新 golden（`tests/golden/`
    + `_make_golden.py`）并在报告第 0 节声明；统计宣称规则（≥3 seeds、
    bootstrap CI、McNemar）见 docs/PK_规范_v1.0.md §R11/第 4 章。
+
+8. **指标代码变更记录（R7 声明，2026-10-25）**：`pk_stats.summarize` 的
+   micro `off_f1` 在 op+orr==0（有 GT off 但零预测）时改为显式 `None`
+   （原除零崩溃，R9 违例）；golden 增 `empty_pred` 用例（`_make_golden.py`
+   与 `test_golden_parity.py` 同步，重生成过）；`eval_echo_gap` 汇总打印
+   对 None 输出 n/a（纯显示，不动指标）。触发场景：基线模型在
+   ardour8_ood 上 48 段全部零预测。
+
+9. **训练集减半实验结论（2026-10-25，scale12h，"取精华/去糟粕/加新料"）**：
+   train 数据量 1355s→679s（50.1%），val/calib/dev_test 原样。分布内
+   （scale12b dev_test 48 段，v2 口径）3 种子 on F1 0.958/0.952/0.934
+   （基线 fresh 3 种子 0.966/0.952/0.969；McNemar 2/3 种子不可区分），
+   off F1 0.58-0.65 反超基线 0.43-0.46；OOD（ardour8_ood，多音+低音域）
+   F1 0.19-0.27，基线 3 种子全零预测——未登录泛化是质变。**训练调度
+   教训：数据减半=每 epoch 步数减半，epoch 数要按 ~4× 补且 patience
+   8→20**（20ep 时 3 种子只到 0.70-0.93 且方差大，120ep/20patience 后
+   0.93-0.96）。注意：ardour8 源力度全部 100（单值），力度多样性只能靠
+   scale12b 侧精选承担。
 
 ## 协助用户处理模型问题
 - 要判定模型性能，不得偏信注释，需要用事实说话，
