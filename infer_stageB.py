@@ -39,10 +39,31 @@ NOTE_MIN = 21
 # ----------------------------------------------------------------------------
 # 迭代去噪
 # ----------------------------------------------------------------------------
+def window_aggregate(prob, win):
+    """滑窗时间聚合先验（移植自 py-asio-sse 的同名实现，2026-10-24 对照实验）。
+
+    prob: [T,N] 概率；返回 [T,N]，每帧用其附近 win 帧内的键级平均概率做
+    归一化先验（窗口内最强的键=1）。note 头逐帧判断对弱音/衰减帧不可靠，
+    但「这个键在窗口内是否真的在响」的聚合信息极可靠——把它乘回逐帧概率，
+    边界会被吸附向能量集中处（对方 Δt 6.1ms 的来源）。cumsum 实现 O(T)。
+    """
+    T, N = prob.shape
+    if win <= 0 or win >= T:
+        agg = prob.mean(axis=0, keepdims=True)
+        return agg / np.maximum(agg.max(), 1e-9)
+    half = max(1, win // 2)
+    cs = np.cumsum(np.vstack([np.zeros((1, N), np.float64),
+                              prob.astype(np.float64)]), axis=0)
+    lo = np.clip(np.arange(T) - half, 0, T)
+    hi = np.clip(np.arange(T) + half + 1, 0, T)
+    agg = (cs[hi] - cs[lo]) / (hi - lo)[:, None]
+    return agg / np.maximum(agg.max(axis=1, keepdims=True), 1e-9)
+
+
 @torch.no_grad()
 def denoise(model, audio, T, rounds=1, thr_note=0.5, thr_onset=0.5,
             thr_pedal=0.5, temperature=1.0, B=1, init="zero", thr_init=0.5,
-            commit="pos", aux_boost=2.0):
+            commit="pos", aux_boost=2.0, agg_win=0, return_prob=False):
     """返回 (note, onset, dur, velocity, pedal) 帧张量 [B,T,*]（全部已解除掩码）。
 
     dur 是 log1p 域的时长预测（连续值，不阈值化）：note_off 时刻由
@@ -113,17 +134,28 @@ def denoise(model, audio, T, rounds=1, thr_note=0.5, thr_onset=0.5,
         p_on = torch.sigmoid(logits["onset"] / temperature)
         p_ped = torch.sigmoid(logits["pedal"] / temperature)
 
+        # hybrid 解码（2026-10-24 对照实验后引入）：note 概率 × 滑窗聚合先验
+        # 再过阈值。thr_note 校准语义不变（thr 仍作用于重打分后的概率）。
+        # 只影响判决，不占可见上下文、不加前向轮数。
+        pe = p_note
+        if agg_win and agg_win > 0:
+            agg = window_aggregate(
+                p_note[0].detach().cpu().numpy().astype(np.float64),
+                int(agg_win))
+            pe = p_note * torch.from_numpy(
+                agg.astype(np.float32)).to(p_note.device)[None]
+
         left = int(m_note.sum().item())
         if commit == "pos":
             # 只提交正例：负例永远留在掩码里（可见的 0 会把后续格子闷死）
-            cand = (p_note > thr_note) & m_note
+            cand = (pe > thr_note) & m_note
             n_pos = int(cand.sum().item())
             if n_pos == 0:
                 break
             # 每轮提交一部分正例（最后一轮提交干净），别一轮灌满错音
             k = n_pos if r == rounds - 1 else max(
                 1, int(np.ceil(n_pos / float(max(1, rounds - r)))))
-            conf = p_note.masked_fill(~cand, -1.0).view(-1)
+            conf = pe.masked_fill(~cand, -1.0).view(-1)
             idx = conf.topk(k).indices
         else:
             # 旧口径（对照用）：按 |p-0.5| 提交 0/1，负例会先被写死
@@ -132,7 +164,7 @@ def denoise(model, audio, T, rounds=1, thr_note=0.5, thr_onset=0.5,
             conf = (p_note - 0.5).abs().masked_fill(~m_note, -1.0).view(-1)
             idx = conf.topk(k).indices
 
-        note.view(-1)[idx] = (p_note.view(-1)[idx] > thr_note).to(note.dtype)
+        note.view(-1)[idx] = (pe.view(-1)[idx] > thr_note).to(note.dtype)
         onset.view(-1)[idx] = (p_on.view(-1)[idx] > thr_onset).to(onset.dtype)
         if has_dur:
             dur.view(-1)[idx] = logits["dur"].view(-1)[idx]
@@ -163,6 +195,8 @@ def denoise(model, audio, T, rounds=1, thr_note=0.5, thr_onset=0.5,
     vel = lg["velocity"].argmax(-1).to(vel.dtype)
     if has_dur and "dur" in lg:
         dur = lg["dur"]
+    if return_prob:
+        return note, onset, dur, vel, pedal, p_note
     return note, onset, dur, vel, pedal
 
 
@@ -209,7 +243,8 @@ def clean_note(note, min_on=6, min_off=3):
 
 def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKETS,
                      use_onset=False, smooth=3, min_on=6, min_off=3, dur=None,
-                     off_from="edge"):
+                     off_from="edge", p_note=None, on_rel=0.0, max_back=6,
+                     off_rel=0.0):
     """note[T,88] onset[T,88] vel[T,88](桶) pedal[T,3] dur[T,88](log1p) -> events
 
     onset 头目前学不出 per-key 判别（见 README 的 M2 结论），所以默认
@@ -272,6 +307,41 @@ def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKET
             # 清理后每列应 start/end 交替且配平；万一不配平（异常输入）就退快照
             n = min(len(ts), len(te))
             ts, ks, te = ts[:n], ks[:n], te[:n]
+        # onset 回溯吸附（迟滞双阈值，2026-10-24 hybrid 解码）：note 判决阈值
+        # 很高（如 0.95）时，概率爬坡段被吃掉，上升沿系统性偏晚（Δt ~12ms）。
+        # 每个上升沿向前找第一个 p>=thr*on_rel 的帧作为起音；off 与 note 判决
+        # 都不动。on_rel<=0 或没给 p_note 时关闭（口径与旧版一致）。
+        if (on_rel and on_rel > 0 or off_rel and off_rel > 0) \
+                and p_note is not None:
+            pn = np.asarray(p_note, np.float64)
+            orig_ts = ts.copy()
+            back = np.empty(len(ts), np.int64)
+            for i in range(len(ts)):
+                t, k = int(ts[i]), int(ks[i])
+                # on 侧回溯：找第一个 p>=on_rel 的帧（抵消高判决阈值的滞后）
+                if on_rel and on_rel > 0:
+                    s, lo = t, max(0, t - int(max_back))
+                    while s - 1 >= lo and pn[s - 1, k] >= on_rel:
+                        s -= 1
+                    t = s
+                back[i] = t
+            ts = back
+            # off 侧：实测概率跌落很陡、下降沿本身不滞后；但 note 的 on/off
+            # 之前是「同时偏晚」（时长误差互相抵消）。on 提前后把 off 平移
+            # 同样的差值（时长守恒），off 的绝对时刻才真正对齐。
+            if on_rel and on_rel > 0:
+                te = np.maximum(te - (orig_ts - back), ts + 1)
+            elif off_rel and off_rel > 0:
+                # 显式 off 回溯（备用口径）：下降沿向前找 p<=off_rel 的帧
+                back2 = np.empty(len(te), np.int64)
+                for i in range(len(te)):
+                    t, k = int(te[i]), int(ke[i])
+                    lo = int(back[i]) + 1 if i < len(back) else 1
+                    s = t
+                    while s - 1 >= lo and pn[s - 1, k] <= off_rel:
+                        s -= 1
+                    back2[i] = s
+                te = back2
         durs = None
         if dur is not None and off_from == "dur":
             # 时长头口径：off = 起音 + exp(dur)（clamp 防异常 logit 的 expm1 溢出）

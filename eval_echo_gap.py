@@ -67,6 +67,13 @@ def main():
                     help="特征/事件换算的 hop（0=按 ckpt 契约自适应）")
     ap.add_argument("--init", default="zero",
                     help="去噪初始化：zero（默认，全掩码）| aux（aux 正例当先验）")
+    ap.add_argument("--agg-win", type=int, default=0,
+                    help="hybrid 解码滑窗帧数（>0 开启聚合先验重打分；0=关闭）")
+    ap.add_argument("--on-rel", type=float, default=0.6,
+                    help="onset 回溯吸附：上升沿回溯到 p>=thr*on_rel（0=关闭；"
+                         "0.6=2026-10-24 定的复述协议，与 echo_bridge 一致）")
+    ap.add_argument("--off-rel", type=float, default=0.0,
+                    help="off 回溯吸附：下降沿回溯到 p<=thr*off_rel 之后的帧（0=关闭）")
     args = ap.parse_args()
 
     wavs = sorted(glob.glob(os.path.join(args.root, "**", "out.wav"), recursive=True))
@@ -79,7 +86,9 @@ def main():
 
     eng = PianoInference(args.ckpt, args.stats, rounds=args.rounds,
                          hop_ms=(args.hop_ms or None),
-                         init=(args.init or "zero"), commit=args.commit)
+                         init=(args.init or "zero"), commit=args.commit,
+                         agg_win=args.agg_win, on_rel=args.on_rel,
+                         off_rel=args.off_rel)
     eng.load()
     print("ckpt=%s  epoch=%s  ready=%s" % (os.path.basename(os.path.dirname(args.ckpt)),
                                            getattr(eng, "epoch", "?"), eng.ready),

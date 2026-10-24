@@ -91,7 +91,9 @@ class EchoBridge(object):
             thr=(None if self.cfg.get("thr") is None
                  else float(self.cfg["thr"])),
             min_on=int(self.cfg["min_on"]), min_off=int(self.cfg["min_off"]),
-            commit=self.cfg.get("commit") or "pos")
+            commit=self.cfg.get("commit") or "pos",
+            on_rel=float(self.cfg.get("on_rel") or 0.6),
+            off_rel=float(self.cfg.get("off_rel") or 0.0))
         # API 显式设过的REC窗（秒）；None = 没设过 -> 跟随模型整窗。
         # REC窗 = 模型输入窗（ckpt args.window × hop）：大小由模型定死，
         # 只能比它小（LLM 上下文同一个语义）。

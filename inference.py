@@ -31,7 +31,7 @@ HOP_MS = 5.0
 class PianoInference(object):
     def __init__(self, ckpt=None, stats=None, device=None, rounds=1, init="zero",
                  thr=None, min_on=6, min_off=3, hop_ms=None, chunk=1024,
-                 commit="pos"):
+                 commit="pos", agg_win=0, on_rel=0.0, off_rel=0.0):
         self.ckpt = ckpt or os.path.join(
             "runs", "stageB", "prog_audio2", "best.pt")
         self.stats = stats or os.path.join(
@@ -43,6 +43,14 @@ class PianoInference(object):
         self.rounds = int(rounds)
         self.init = init
         self.commit = commit
+        # hybrid 解码（2026-10-24 对照实验）：>0 时 note 概率先乘滑窗聚合先验
+        # 再过阈值——on/off 仍走边沿 + thr 校准，不增加前向轮数。0=关闭。
+        self.agg_win = int(agg_win)
+        # onset 回溯吸附（迟滞双阈值）：>0 时每个上升沿向前回溯到第一个
+        # p >= thr*on_rel 的帧，抵消高判决阈值造成的起音滞后。0=关闭。
+        self.on_rel = float(on_rel)
+        # off 侧对称回溯：下降沿回溯到第一个 p <= thr*off_rel 之后的帧。
+        self.off_rel = float(off_rel)
         # 判决阈值：显式给了就用它；否则跟随 ckpt["thr_note"]（训练时在 val 上
         # 扫出来的最优阈值）。自动 pos_weight 让正例概率压在 ~0.5 附近，0.5
         # 直出会大量误触发（事件 F1 0.65 vs 0.9 的 0.97）。
@@ -446,10 +454,11 @@ class PianoInference(object):
                 # < pos_emb 上限，不触发 >4096 帧的补零退化；跨块音符的
                 # off 时刻由 dur 全局派生，不受块边界影响
                 if T <= self.chunk:
-                    note, onset, dur, vel, pedal = self._denoise(
+                    note, onset, dur, vel, pedal, pnb = self._denoise(
                         self.model, audio, T, rounds=r, thr_note=thr,
                         init=init or self.init, thr_init=0.5, B=1,
-                        commit=self.commit)
+                        commit=self.commit, agg_win=self.agg_win,
+                        return_prob=True)
                 else:
                     parts = []
                     t0f = 0
@@ -459,20 +468,26 @@ class PianoInference(object):
                             self.model, audio[:, t0f:t1f], t1f - t0f,
                             rounds=r, thr_note=thr,
                             init=init or self.init, thr_init=0.5, B=1,
-                            commit=self.commit))
+                            commit=self.commit, agg_win=self.agg_win,
+                            return_prob=True))
                         t0f = t1f
                     note = torch.cat([p[0] for p in parts], dim=1)
                     onset = torch.cat([p[1] for p in parts], dim=1)
                     dur = torch.cat([p[2] for p in parts], dim=1)
                     vel = torch.cat([p[3] for p in parts], dim=1)
                     pedal = torch.cat([p[4] for p in parts], dim=1)
+                    pnb = torch.cat([p[5] for p in parts], dim=1)
                 nb = note[0].cpu().numpy() > 0.5
                 evs = self._frames_to_events(
                     nb, onset[0].cpu().numpy() > 0.5, vel[0].cpu().numpy(),
                     pedal[0].cpu().numpy(), hop_ms=self.hop_ms, smooth=3,
                     min_on=int(self.min_on if min_on is None else min_on),
                     min_off=int(self.min_off if min_off is None else min_off),
-                    dur=dur[0].cpu().numpy() if dur is not None else None)
+                    dur=dur[0].cpu().numpy() if dur is not None else None,
+                    p_note=(pnb[0].cpu().numpy()
+                            if (self.on_rel > 0 or self.off_rel > 0) else None),
+                    on_rel=(thr * self.on_rel if self.on_rel > 0 else 0.0),
+                    off_rel=(thr * self.off_rel if self.off_rel > 0 else 0.0))
         out = []
         for e in evs:
             st = e["status"]

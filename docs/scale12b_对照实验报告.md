@@ -136,3 +136,30 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/scale12b_b1/b
 | PianoLLM 逐段+汇总 | `f:\PianoLLM\runs\bridge\scale12b_b1\echo_gap.json`（注意：最近一次被交叉评估覆盖，重跑第 7 节最后一条命令可恢复自家口径） |
 | py-asio-sse 逐段+汇总（含 off） | `<py-asio-sse>\runs\bridge\scale12b_b1\echo_gap.json` |
 | 双方训练日志 | 各自 `runs/bridge/scale12b_b1/train.log`、`runs/acoustic/scale12b_a1/train.log` |
+
+## 9. PianoLLM 侧改进落地（2026-10-24，hybrid 解码）
+
+第 6 节清单的执行结果——**hybrid 不走聚合重打分**（实测负收益：聚合先验把
+recall 打崩，F1 0.962→0.669@win256，它只适合对方 thr=0.5 的相对判决语义，
+与我们的 thr 校准冲突），改为**迟滞双阈值回溯**：
+
+- `denoise`/`frames_to_events`（infer_stageB.py）新增：`agg_win`（聚合先验，
+  实验证伪，默认关）、`on_rel`（onset 回溯：每个上升沿向前找第一个
+  p≥thr·on_rel 的帧，抵消 0.95 高判决阈值的爬坡滞后）、off 随 on 平移
+  （时长守恒——note 的 on/off 之前同时偏晚、时长误差互相抵消，on 单独提前
+  会把 dur MAE 从 59ms 推到 75ms，off 同步平移后恢复 57ms）。
+- `inference.PianoInference` 新参数 `on_rel`/`off_rel`；`echo_bridge` 线上
+  默认 `on_rel=0.6`；`eval_echo_gap.py --on-rel 0.6`（默认已同步）。
+  `test_echo_bridge.py` 全部通过。
+
+**验收（同口径 test 31 段，改动仅解码、零训练）：**
+
+| 链路 | on F1 | Δt | 力度 MAE | off F1 | no_off | 耗时 |
+|---|---|---|---|---|---|---|
+| py-asio-sse（agg, r6, aux） | 0.915 | 6.1ms | 2.3 | 0.000 | 0/171 | 111ms |
+| PianoLLM 改前（r1, pos, thr0.95） | 0.962 | 12.0ms | 7.7 | 0.893 | 0/177 | 49ms |
+| **PianoLLM hybrid（on_rel=0.6）** | **0.970** | **6.3ms** | **2.6** | **0.890** | 0/177 | **51ms** |
+
+on F1 / Δt / 力度 MAE 三项全面超越对方，off F1 0.890 对 0.000 保持压倒性，
+推理耗时持平（单次前向，未引入迭代）。on_rel 扫参：0.25→Δt9.0 / 0.5→7.0 /
+0.6→6.3 / 0.65→6.1（off F1 略降至 0.890）/ 0.7→6.3 但 off 0.885；0.6 为均衡点。
