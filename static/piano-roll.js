@@ -263,7 +263,16 @@ class RollRenderer {
     const ctx = this.ctx;
     for (const b of preds) {
       const PR = b.rgb;
-      let bx0 = Infinity, bx1 = -Infinity;      // 整批时间范围（区域框用）
+      // 区域框 = 完整模型输出窗（playFrom 起、与输入窗等长），不随音符收窄：
+      // 模型判空（整窗静音）时框里没有音符，但「输出过了」这件事要看得见
+      const w0 = (b.playFrom != null) ? b.playFrom
+        : (b.notes.length ? b.notes[0].t0 : this.now);
+      const w1 = (b.playTo != null && b.playTo > w0)
+        ? b.playTo : (b.notes.length ? b.notes[b.notes.length - 1].t1 || w0 : w0);
+      if (w1 < this.now - this.rightMs - 300 || w0 > this.now + this.rightMs + 300)
+        continue;                               // 整窗在画面外
+      let bx0 = this.x(w0);
+      let bx1 = this.x(w1);
       for (const r of b.notes) {
         const noOff = r.t1 === null;            // 模型没预测止音：画红（同实心样式）
         const rgb = noOff ? '255,70,70' : PR;

@@ -79,16 +79,20 @@ def _roll_meta_event(kind, payload):
     return b"\x00" + bytes([0xFF, kind]) + _vlq(len(payload)) + payload
 
 
-def write_roll_mid(notes, path, meta=""):
+def write_roll_mid(notes, path, meta="", base=None):
     """把一次传输（一句）的音符写成 Standard MIDI File。
 
     notes: [{note, t0(ms), t1(ms), velocity, src}]，src ∈ local/midi/echo；
     t1 为空的音跳过（页面停止时会先把挂音收尾再送上来）。
+    base: 时间原点（ms 墙钟）。None = 最早音（roll_*.mid 句子口径）；
+    显式传入（如模型批的 REC 窗起点）则文件里保留音相对窗口的绝对位置，
+    与卷帘 canvas 同一坐标系（echo_*.mid 用，不做「最早音=0」的平移）。
     """
     evs = []
     notes = [n for n in notes if n.get("t1") is not None]
     if notes:
-        base = min(float(n["t0"]) for n in notes)
+        if base is None:
+            base = min(float(n["t0"]) for n in notes)
         for n in notes:
             ch = _ROLL_CH.get(n.get("src") or "local", 0)
             note = max(0, min(127, int(n.get("note", 60))))
@@ -494,7 +498,11 @@ class Handler(BaseHTTPRequestHandler):
                                    % (time.strftime("%Y%m%d_%H%M%S"), n))
                 n += 1
             try:
-                write_roll_mid(notes, out, meta=body.get("meta") or "")
+                # base = 模型批的 REC 窗起点（playFrom）：echo_*.mid 不做
+                # 「最早音=0」平移，音保留相对窗口的绝对位置，与 canvas 对齐
+                base = body.get("base")
+                write_roll_mid(notes, out, meta=body.get("meta") or "",
+                               base=(float(base) if base is not None else None))
             except Exception as e:      # noqa: BLE001
                 self._json({"ok": False,
                             "error": "%s: %s" % (type(e).__name__, e)})

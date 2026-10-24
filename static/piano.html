@@ -385,7 +385,7 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
     <span id="echo-status" title="自动复述状态与最近一次结果"></span>
   </div>
   <div class="roll-wrap" id="roll-wrap"
-       title="MIDI 时间线：渲染位置居中，所有音的位置都由服务端时钟定（远程桌面口径）；实心条 = 模型输出（一次复述结果 = 一批，每批一份状态、每批一色；琴键上正在响的模型音也用同一批的颜色；时刻是这一批实际发声的时刻，随走带自然左移，区域框=REC框同款，圈出整批起止）；虚线无填充外框 = 输入区（这次实际弹奏的音符占用宽度，含按住没抬起的开放音符，随你弹的多寡伸缩）；其内从右端切出、淡填充的虚线框 = 模型REC区（最大 seconds 宽、真正送进模型复述的那段——实际弹不够 seconds 时它就只等于已弹的那段，不会画一整段空 REC；按着的音没抬起时右缘一直贴住现在，最后一个音抬起后右缘停在那；超过REC窗截掉头部只留尾部；复述关着时是灰框，仅是标记，不提交；下一个起音撤销上一个）；REC区右边紧挨着一个不填色的虚线框 = 停手判定区（两个框各是各、不重叠）：按着的音都松开后才出现，最后一个音（含松手）后停满 auto_gap 才提交复述；REC框+判定框 = 真正提交的整段；句子播完自动停止；发生复述的句子才存档到 recordings/roll_*.mid，模型每一批另存 recordings/echo_*.mid（1 个结果 1 个文件）。悬停某个音可看归属信息。">
+       title="悬停音符可看归属信息；各图例项悬停有详细说明">
     <canvas id="roll"></canvas>
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>WebUI</span>
@@ -941,7 +941,6 @@ async function rollSave() {
         if (j && j.ok) {
           rollSetState('已存 ' + j.path + ' · ' + p.notes.length + ' 音（本页 ' +
             cnt.local + ' / MIDI ' + cnt.midi + '）');
-          st.title = st.textContent;
         } else {
           rollSetState('保存失败: ' + ((j && j.error) || ''));
         }
@@ -1095,7 +1094,9 @@ function rollOff(note, port, t) {
 function rollBatchAdd(b) {
   if (!b) return null;
   const evs = b.all_events || b.events;
-  if (!evs || !evs.length) return null;      // 事件还没送到：等下一帧再来
+  if (evs === undefined) return null;        // 事件还没送到：等下一帧再来
+  // 空输出（模型判整窗静音）也要建批：区域框按完整模型输出窗画，
+  // 「模型什么都不知道」本身就是需要看见的结果
   const id = b.request_id || ('t' + (b.t || 0));
   if (rollBatchIds.has(id)) return null;      // 同一批只建一次
   rollBatchIds.add(id);
@@ -1120,7 +1121,6 @@ function rollBatchAdd(b) {
       if (r) r.t1 = base + ts;
     }
   }
-  if (!notes.length) return null;
   let tMin = Infinity, tMax = -Infinity;
   for (const r of notes) {
     tMin = Math.min(tMin, r.t0);
@@ -1132,12 +1132,16 @@ function rollBatchAdd(b) {
     notes, playing: new Set(), saved: false, path: '',
     gap: b.gap || null,
     rgb: ROLL_BATCH_RGB[(rollBatchColorIdx++) % ROLL_BATCH_RGB.length],
-    // 实际发声区间：整批（这一批的输出从 now+lead 起整块回弹）
-    playFrom: base, playTo: tMax, tMin,
+    // 实际发声区间：整批（这一批的输出从 now+lead 起整块回弹）。
+    // 右缘 = 完整模型输出窗（模型帧同步、输出与输入等长 = seconds），
+    // 不随音符收窄——空输出批也占满整窗，肉眼可见「模型什么都没出」。
+    playFrom: base,
+    playTo: Math.max(tMax, base + (b.seconds || 0) * 1000),
+    tMin: Number.isFinite(tMin) ? tMin : base,
   };
   rollPreds.push(batch);
   rollPendingEcho(batch);        // 这一批是不是某句的复述？（见 rollPendingEcho）
-  rollBatchArchive(batch);       // 1 个结果 - 1 个文件
+  if (notes.length) rollBatchArchive(batch);   // 1 个结果 - 1 个文件（空批不落盘）
   return batch;
 }
 // 一次复述结果：建批。同一批可能从三条路进来（/api/echo/trigger 的响应、
@@ -1192,6 +1196,9 @@ function rollBatchArchive(batch) {
   post('/api/echo/save', {
     request_id: batch.id,
     notes,
+    // base = REC 窗起点：echo_*.mid 不做「最早音=0」平移，音保留相对
+    // 窗口的绝对位置，与卷帘 canvas / 模型输出窗同一坐标系
+    base: batch.playFrom,
     meta: 'PianoModel 复述结果 · ' + new Date(batch.t * 1000).toLocaleString() +
           ' · ' + notes.length + ' 音',
   }).then(j => {
@@ -2618,6 +2625,19 @@ function mvMetrics(m) {
   const v = m.val || {};
   if (v.mae_db !== undefined && v.mae_db !== null) {
     return 'MAE ' + Number(v.mae_db).toFixed(2) + ' dB';
+  }
+  // 声学代理（mae_db）之外，ECHO 模型的 val 记录键 = train_bridge 的 rec：
+  // val_ev_f1（事件级 F1，best 选模口径）、val_off_f1、val_f1（帧级）、
+  // val_main、thr_note（val 扫出的判决阈值）
+  if (v.val_ev_f1 !== undefined) {
+    const parts = ['evF1 ' + Number(v.val_ev_f1).toFixed(3)];
+    if (v.val_off_f1 !== undefined && v.val_off_f1 !== null) {
+      parts.push('off ' + Number(v.val_off_f1).toFixed(3));
+    }
+    if (v.thr_note !== undefined && v.thr_note !== null) {
+      parts.push('thr ' + Number(v.thr_note).toFixed(2));
+    }
+    return parts.join(' · ');
   }
   const parts = [];
   if (v.note_best_f1 !== undefined) parts.push('note ' + Number(v.note_best_f1).toFixed(3));
