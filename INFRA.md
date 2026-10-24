@@ -1,85 +1,105 @@
-## 1. Pipeline（ASCII）
+# INFRA.md —— 架构与工作流
+
+- 定位：阐明系统的**架构分层**与**数据/训练/推理工作流**——"长什么样、
+  怎么流动"。操作规则与命令见 `AGENTS.md`（§3 常用命令、§4 脚本清单、
+  §7 环境与机器使用）。
+- 2026-10-25 重构：对齐双角色结构与现行 pack 链路（原图为 ardour8 全量 +
+  两阶段 + cache 特征时代快照，已过时）；场景分组职责移交 AGENTS §4；
+  5ms 旧命令留档迁 `docs/脚本考古.md`。
+
+## 1. 系统架构（三层 + 一条边界）
+
+| 层 | 内容 | 变更义务 |
+|---|---|---|
+| **口径/评测层**（委员会 harness 源） | `pk_contract.py`（契约常量/指纹/hop 硬闸）、`pk_stats.py`（指标唯一实现）、`split_manifest.py`（切分权威）、`packio.py`/`pack_stats.py`（pack 标准 + 分布审计）、`eval_echo_gap.py`、`ckpt_meta.py`、`decode_profile.json`、`tests/golden/` + 8 项红线、`run_checks.ps1` | 动 = 动标准：golden 先行 + run_checks 全绿 + 指纹登记/变更流（AGENTS §4.1A） |
+| **研发层**（数据/训练/推理，参赛自由） | 造数 `gen_*` / `vst_render.py`；训练 `train_acoustic.py` → `train_bridge.py`（`model.py` / `echo_loss.py` / `echo_metrics.py` / `dataset_torch.py`）；推理 `inference.py` / `infer_stageB.py` | 落盘规则（AGENTS §1）+ 应用层实链路验证 |
+| **应用层（App）** | `server.py` + `static/`（单页应用）、`asio_engine.py`、`vst_host.py`、`midi_input.py`、`sessions.py`、`recorder.py`、`echo_bridge.py` | 模型研发一般不动；对称红线（AGENTS §4.1B 应用侧） |
+
+**唯一模型边界**：App 层加载模型只经 `inference.PianoInference`（ckpt 契约
+校验 + thr_note 跟随 + f16 特征口径 + decode_profile 解码默认）。应用层
+不含任何训练/数据处理逻辑。
+
+## 2. 数据与训练工作流（管线图）
+
+现行主链（命令版七步流程见 AGENTS §3.0）：
 
 ```
-                      ┌─────────────── 源素材 ───────────────┐
-   H:\...\media\MIDI Chords      MIDI Progressions           │
-                      └──────┬─────────────────┬────────────┘
-                             │ gen_chord_dataset.py / make_dataset.py
-                             │ (一对一目录、深度照搬、断点续跑、fail-fast)
-                             ▼                 ▼
-   dataset/ardour8/chords/...   dataset/ardour8/progressions/...
-        <子目录>/<曲名>/{out.wav, events.jsonl, meta.json}
-                             │
-        ┌────────────────────┴────────────────────┐
-        │ serialize.py / build_dataset.py         │  ← 也吃 recordings/（实时采集）
-        ▼                                         ▼
-   features.npz                          manifest.json + dataset_stats.json
-   [note,onset,vel,pedal,mel_in,cqt_in]   (划分/归一化/统计指纹)
-        │                                         ▲
-        │ audio_grid.py --build-cache             │
-        │ (CQT 3bin/半音 295 bin, hop=6ms, 清 NaN)│
-        │ norm 嵌 pack trailer（不再写 norm.json）│
-        ▼                                         │
-   cache/grid_<set>/*.npz + norm.json ────────────┘
-        │
-        ├──────────────┬───────────────────┬──────────────────────┐
-        ▼              ▼                   ▼                      ▼
-  train_stageA.py  train_stageB.py   train_acoustic.py       recorder.py
-  (纯MIDI掩码)     (音频条件+aux)     (MIDI→295bin dB网格)     (实时采集)
-        │              │                   │                      │
-        ▼              ▼                   ▼                      ▼
-  runs/stageA/    runs/stageB/       runs/acoustic/         recordings/
-  <tag>/            <tag>/             <tag>/                    │
-  best/last/       best/last/         best/last/                │ serialize
-  history.json     history.json       history.json              ▼
-        │              │                   │              features.npz（回流到左上）
-        │              └─────────┬─────────┘
-        │                        ▼
-        │             train_bridge.py（主模型 + 冻结代理 + L_ac + aux）
-        │                        │
-        ▼                        ▼
-   eval_stageA.py         runs/bridge/<tag>/{best,last}.pt  ← 必须带 contract
-   (random/tail/blind)              │
-        │                           ▼
-        ▼                  inference.py（迭代去噪 init=aux）← server.py ← piano.html
-   baseline_test.json               │
-                                    ▼
-                          eval_echo_gap.py ──► echo_gap.json（与页面同口径）
-                                    │
-                                    ▼
-                        AGENTS.md §2：模型变了 → 提示清理（不主动删）
+ 源素材                                          实时采集
+ ├ gen_scale_dataset.py（scale 系场景造数）      recorder.py / 页面 REC
+ ├ gen_ardour8_music.py（ardour8 按需变体）           │
+ └ H:\...\media（外部素材库，按需读取，禁拷入）       │
+       │                                             │
+       ▼                                             │
+ dataset/<set>/<段>/{out.wav, events.jsonl,          │
+                     meta.json}（+根级 gen_meta.json）│
+       │                                             ▼
+       ▼                                       recordings/（AGENTS §1 表）
+ split_manifest.py ──► split_manifest.json           │
+ （train/val/calib/dev_test；p* 探针恒归 dev_test）   └─（遗留支线）──► serialize.py /
+       │                                                   build_dataset.py → features.npz
+       ▼
+ audio_grid.py --build-cache --pack
+ （CQT 295bin、hop=6ms、清 NaN；norm 只累计 train+val
+  并嵌 trailer：norm/norm_scope —— R3 防泄漏）
+       │
+       ▼
+ F:\packs\<set>.pack ◄── pack_stats.py（分布审计 + dataset_stats.json + stamp）
+       │
+       ├───────────► train_acoustic.py ──► runs/acoustic/<tag>/
+       │               （声学代理：MIDI 帧 → 295bin CQT dB）     │ best.pt（冻结）
+       ▼                                                          │
+ train_bridge.py ◄────────────────────────────────────────────────┘
+ （ECHO 模型：4 头 + 冻结代理 L_ac + aux；
+   calib 上扫 THR_SWEEP → ckpt["thr_note"]，R14）
+       │
+       ▼
+ runs/bridge/<tag>/{best,last}.pt + contract（契约三件套，AGENTS §1 规则 2）
+       │
+       ├──────────► eval_echo_gap.py ──► eval/<UTC>_<decode>/echo_gap.json
+       │              （dev_test 全量；pk_stats 指标 = 与线上逐位同口径）
+       ├──────────► model_index.py / check_ckpts.py（体检 / 页面模型列表）
+       ▼
+ inference.py（PianoInference：f16 特征 / thr 跟随 / decode_profile 默认）
+       │
+       ▼
+ echo_bridge.py（线上复述出口：rounds=1 + commit=pos；_gap 委托 pk_stats）
+       │
+       ▼
+ server.py ◄── static/piano.html（App：ASIO 引擎 + VST 宿主 + MIDI 键盘 + 卷帘）
 ```
 
-## 2. 节点清单
+要点：
 
-| # | 节点 | 输入 | 输出 | 脚本 |
-|---|---|---|---|---|
-| N1 | 素材→录制 | 源 MIDI 目录 | `dataset/ardour8/**/{out.wav,events.jsonl,meta.json}` | `gen_chord_dataset.py`、`make_dataset.py` |
-| N2 | 录制→张量 | N1 + `recordings/` | `features.npz`、`manifest.json`、`dataset_stats.json` | `serialize.py`、`build_dataset.py` |
-| N3 | 音频→网格缓存 | N1 的 wav | `cache/grid_*/​*.npz`、`norm.json` | `audio_grid.py`（+`cqt_spectrum.py`） |
-| N4 | 阶段A 训练 | N2 | `runs/stageA/<tag>/` | `train_stageA.py` |
-| N5 | ECHO模型 训练 | N2 | `runs/stageB/<tag>/` | `train_stageB.py` |
-| N6 | 声学代理训练 | N2+N3 | `runs/acoustic/<tag>/` | `train_acoustic.py` |
-| N7 | 桥接训练 | N2+N3+N6 | `runs/bridge/<tag>/` | `train_bridge.py` |
-| N8 | 推理/复述 | ckpt + 实时 PCM | MIDI 事件、页面 gap | `inference.py`、`infer_stageB.py`、`echo_bridge.py` |
-| N9 | 评估 | ckpt + N2/N3 | `baseline_test.json`、`echo_gap.json` | `eval_stageA.py`、`eval_echo_gap.py` |
-| N10 | 体检/选型 | `runs/**` | 列表 + 兼容性 | `model_index.py`、`check_ckpts.py`、`ckpt_meta.py` |
-| N11 | 清理提示 | N10 + AGENTS.md §2 | 文本建议（不执行删除） | — |
+- **pack 是数据枢纽**：wav+events → CQT 特征 + norm（只累计 train+val）+
+  norm_scope 单文件落 `F:\packs\<set>.pack`；切分权威 split_manifest 与 pack
+  强对账（R2），不一致直接报错退出；pack 写入只走 `packio.PackWriter`。
+- **声学代理 → ECHO 模型是顺次依赖**：数据变了必须换新 proxy 重训
+  （AGENTS §2）；gain_sig 渲染标定不一致时 train_bridge 硬退出。
+- **评测与线上逐位同源**：eval_echo_gap 与 echo_bridge._gap 都委托
+  pk_stats；容差/解码默认统一取自 pk_contract / decode_profile（R22）。
+- **recordings → serialize/build_dataset → features.npz 是遗留回流支线**
+  （旧目录模式，仅历史链路；现行数据一律 pack）。
 
-## 3. 场景分组（建议把 AGENTS.md §4 改成这个结构）
+## 3. 节点清单
 
-| 场景 | 入口 | 输入→输出 | 脚本 |
+| # | 节点 | 输入 → 输出 | 脚本 |
 |---|---|---|---|
-| **S0 归档/可能过期** | 无（只读） | — | `render_vst.py`、`record.py`、`analyze_render.py`、`smoke_serialize.py`、`probe_*.py`、旧 `test_*.py` |
-| **S1 数据生产** | 我要一批数据 | 源 MIDI → `dataset/ardour8/**` | `gen_chord_dataset.py`、`make_dataset.py`、`build_dataset.py`、`serialize.py`、`vst_render.py`、`slim_dataset.py`、`make_subset.py` |
-| **S2 音频侧特征/缓存** | 要训练音频分支 | wav → `features.npz` / `cache/grid_*` | `audio_feats.py`、`audio_grid.py`、`cqt_spectrum.py` |
-| **S3 训练** | 要训/续训一个模型 | 缓存+特征 → `runs/<stage>/<tag>/` | `dataset_torch.py`、`model.py`、`stageA_loss.py`、`metrics_stageA.py`、`train_stageA.py`、`train_stageB.py`、`train_acoustic.py`、`train_bridge.py`（全部支持 `trainlog` 落盘 + `--resume`，见 §4） |
-| **S4 评估/验收** | 这个模型能不能用 | ckpt → 指标 JSON | `eval_stageA.py`、`eval_echo_gap.py`、`metrics_stageA.py` |
-| **S5 实时运行** | 要弹琴/采集 | 设备+PCM → 声音/`recordings/` | `server.py`、`asio_engine.py`、`vst_host.py`、`midi_input.py`、`sessions.py`、`recorder.py` |
-| **S6 复述/页面** | 页面要复述 | PCM → MIDI + gap 卡片 | `inference.py`、`infer_stageB.py`、`echo_bridge.py`、`model_index.py`、`ckpt_meta.py`、`check_ckpts.py`、`static/piano.html` |
-| **S7 维护/清理** | 乱了/要体检 | `runs/`+`cache/` → 报告 | `trainlog.py`、`check_ckpts.py`、`model_index.py`、`AGENTS.md` |
+| N1 | 场景造数 | 源 MIDI/参数 → `dataset/<set>/<段>/`（wav+events+meta，根级 gen_meta） | `gen_scale_dataset.py`、`gen_ardour8_music.py`、`gen_single_note_dataset.py`、`gen_chord_dataset.py`（按需）、`vst_render.py`（渲染内核） |
+| N2 | 切分权威 | 数据根 → `split_manifest.json` | `split_manifest.py` |
+| N3 | pack 构建 | 数据根 → `F:\packs\<set>.pack`（数据+特征+norm/norm_scope） | `audio_grid.py`、`cqt_spectrum.py`、`packio.py`（唯一写入口） |
+| N4 | 分布审计 | pack → `dataset_stats.json` + trailer stamp | `pack_stats.py` |
+| N5 | 声学代理 | pack → `runs/acoustic/<tag>/` | `train_acoustic.py` |
+| N6 | ECHO 模型 | pack + 代理 best.pt → `runs/bridge/<tag>/`（thr_note 随 ckpt） | `train_bridge.py`（`model.py` / `echo_loss.py` / `echo_metrics.py` / `dataset_torch.py`） |
+| N7 | 评测 | ckpt + dev_test → `echo_gap.json`（版本化目录） | `eval_echo_gap.py` + `pk_stats.py` |
+| N8 | 推理 | ckpt + PCM → MIDI 事件流 | `inference.py`、`infer_stageB.py`（`decode_profile.json`） |
+| N9 | 线上出口 / App | 设备 + PCM → 声音、复述、gap、MIDI 导出 | `echo_bridge.py`、`server.py`、`static/`、`asio_engine.py`、`vst_host.py`、`midi_input.py`、`sessions.py`、`recorder.py` |
+| N10 | 体检 / 选型 | `runs/**` → 列表 + 兼容性判定 | `model_index.py`、`check_ckpts.py`、`ckpt_meta.py` |
+| N11 | 提交包 | ckpt×3 seeds + 自评 → `submissions/` | `make_submission.py` |
+| — | 口径层（横切全链） | 契约常量 / 指标 / 金标准 / 一键检查 | `pk_contract.py`、`pk_stats.py`、`tests/golden/`、`run_checks.ps1` |
+| — | 遗留回流支线 | `recordings/` → `features.npz`（旧目录模式） | `serialize.py`、`build_dataset.py` |
 
-分组原则：**按"我现在想干什么"分，而不是按技术层分**——这样新人/agent 第一句问的是场景，不是文件名。S0 单列出来就是为了让"可能过期了"的东西永远不污染 S1–S7 的引用。
+（原"场景分组（S0–S7）"一节已删：按"想干什么"分组的职责由 AGENTS §4
+承担——4.1A 口径层 / 4.1B 应用侧+研发侧，与双角色治理对齐。）
 
 ## 4. 训练落盘与断点续跑（所有 `train_*.py` 的硬契约）
 
@@ -98,68 +118,28 @@ trainlog.setup(out_dir)      # stdout/stderr 同时进 runs/<stage>/<tag>/train.
 ### 4.2 ckpt 三件套
 
 每份 ckpt 必须带 `preset` / `model_cfg` / `contract`（`ckpt_meta.make_contract`）。
-缺 contract 的 `runs/bridge/*`、`runs/stageB/*` 会被 `model_index` 判"架构不一致"：
-页面选不了、`inference.py` 拒载（历史坑：`runs/bridge/bridge5`）。
+缺 contract 的 `runs/bridge/*` 会被 `model_index` 判"架构不一致"：页面选不了、
+`inference.py` 拒载（历史坑：`runs/bridge/bridge5`）。契约自动携带渲染标定
+指纹（gain_sig），标定不一致硬校验退出。
 
 ### 4.3 `--resume`（断点续训）
 
-一律从**同 tag 同目录**的 `last.pt` 恢复，不是什么新入口：
+一律从**同 tag 同目录**的 `last.pt` 恢复，不是新入口：
 
 | 脚本 | 恢复内容 |
 |---|---|
-| `train_stageA.py` | model + opt + lr sched + step + history + best + 早停计数 |
-| `train_stageB.py` | 同上（`eval_every>1` 的非评估 epoch 也写 `last.pt`，任何时刻可续） |
 | `train_acoustic.py` | model + opt + best + history |
 | `train_bridge.py` | model + opt + best_val + history |
 
 注意：
 
-- `--epochs` 是**总** epoch 数（不是"再训几个"）；last.pt 的 epoch ≥ `--epochs` 会直接退出。
-- 换 tag = 从头训；要热启动上一阶段的权重用 `--init`（如 stageB 吃 stageA 的 `best.pt`），那不是 resume。
-- 换了数据/架构/统计（AGENTS.md §2 四种"模型变了"）时不要 resume 旧 last.pt，直接新 tag。
-
-### 4.4 旧基线命令（ardour8 全量数据，5ms 时代——**已过期，仅留档**）
-
-> 2026-10 起 seoul_aug 管线统一 hop=6ms，norm 嵌 pack trailer（不再写
-> cache/norm.json），数据切分读 split_manifest.json（R2）。本节命令是
-> 5ms 旧口径的留档，现行链路照 AGENTS.md §3.0 六步走。
-
-缓存：`cache/grid_prog_all`（5280 段，hop=5ms，norm.json 全量统计）：
-
-```powershell
-# 全量网格缓存（5280 段；断点续算，已完成段自动跳过）
-H:\Python\Python310\python.exe audio_grid.py --build-cache --limit 0 \
-    --hop_ms 5 --workers 12 --cache cache/grid_prog_all
-```
-
-```powershell
-# 1) 声学代理：MIDI → 295bin CQT dB（验收：val MAE / 每八度 R² / 力度敏感度）
-H:\Python\Python310\python.exe train_acoustic.py --cache cache/grid_prog_all \
-    --root dataset/ardour8/progressions --epochs 50 --batch 8 --tag prog_all
-
-# 2) 桥接：主模型 + 冻结代理 + L_ac + aux（验收：eval_echo_gap 的 F1/Δt/vel MAE）
-H:\Python\Python310\python.exe train_bridge.py --cache cache/grid_prog_all \
-    --root dataset/ardour8/progressions --proxy runs/acoustic/prog_all/best.pt \
-    --epochs 50 --batch 4 --tag bridge_all
-
-# 3) 复述 gap（与页面同口径，结果落在 ckpt 同目录）
-H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/bridge_all/best.pt --limit 8
-```
-
-顺带可补的真·阶段A/B 基线（同口径、可与上面的 bridge 对比）：
-
-```powershell
-H:\Python\Python310\python.exe train_stageA.py --root dataset/ardour8/progressions \
-    --preset mid --epochs 150 --tag prog_all
-H:\Python\Python310\python.exe train_stageB.py --root dataset/ardour8/progressions \
-    --preset mid --init runs/stageA/prog_all/best.pt --epochs 60 --tag prog_all
-```
-
-## 5. 每个场景的固定出口（和 §1 落盘规则对齐）
-
-- S1 → `dataset/ardour8/**` + 各自 `manifest.json`/`dataset_stats.json`
-- S2 → pack（`F:\packs\<set>.pack`，hop 必须 6ms，norm/norm_scope 嵌 trailer；旧 cache/ 目录模式仅遗留链路）
-- S3 → `runs/{stageA,stageB,acoustic,bridge}/<tag>/`（`train.log`、`contract`、`last.pt` 可 `--resume`，见 §4）
-- S4 → 指标 JSON 放**被评估 ckpt 的同目录**
-- S5/S6 → 无磁盘产物（除 `recordings/`）
-- S7 → 只输出文本报告，**不删任何文件**
+- `--epochs` 是**总** epoch 数；`last.pt` 恢复出的 start_ep > `--epochs` 时
+  抬高到 start_ep、该段**只跑 1 轮**（`train_bridge.py:613` /
+  `train_acoustic.py:521`）——续训要给"上段结束轮数 + 本段轮数"。
+- `--patience` 是**段内相对值**（每段 stale 从 0 重数）。
+- 换 tag = 从头训；跨 tag 热启动用 `--init`（+`--ft_lr`，AGENTS §7），那
+  不是 resume。
+- 换了数据/架构/统计（AGENTS §2 的依赖变化）时不要 resume 旧 last.pt，
+  直接新 tag。
+- 调度纪律：训练数据量 ×k ⇒ epoch 按 ~k× 补偿、patience ≥20
+  （AGENTS §4.3 第 8 条，2026-10-25 实验固化）。
