@@ -40,6 +40,7 @@ sys.path.insert(0, HERE)
 
 import trainlog                                 # noqa: E402
 import packio                                   # noqa: E402
+import pk_contract                              # noqa: E402
 from ckpt_meta import make_contract             # noqa: E402
 from metrics_stageA import MaskSampler          # noqa: E402
 from model import build_model                   # noqa: E402
@@ -48,13 +49,18 @@ from stageA_loss import _wmean, compute_loss    # noqa: E402
 
 def set_seed(seed):
     """全局种子：掩码课程/初始化/DataLoader 全部可复现（seed 记进 args ->
-    ckpt 契约的 train_hparams，换 seed 的 run 指纹会不同）。"""
+    ckpt 契约的 train_hparams，换 seed 的 run 指纹会不同）。
+    R15：cudnn deterministic 开启后「训练轨迹逐位一致」从观测事实变成
+    机制保证（关掉用 --deterministic 0，会记进 manifest）。"""
     seed = int(seed)
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    if getattr(set_seed, "deterministic", True):
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
 from train_acoustic import AcousticProxy, masked_db_loss    # noqa: E402
 
 # 音频输入维度：mel(128) + cqt(128) + flux(128)。flux 是 log-CQT 的半波
@@ -63,8 +69,9 @@ from train_acoustic import AcousticProxy, masked_db_loss    # noqa: E402
 # 原始 cqt 现算，口径天然一致，不用改 pack 格式
 AUDIO_DIM = 384
 
-# val 上的 note 判决阈值候选：自动 pos_weight 把正例概率压在 ~0.5（贝叶斯最优），
+# note 判决阈值候选：自动 pos_weight 把正例概率压在 ~0.5（贝叶斯最优），
 # 0.5 判决边界糊 -> 大量误触发。最优阈值写进 ckpt["thr_note"]，推理侧直接用。
+# R14：扫描只在 **calib split** 上做（val 专心选模/早停，dev_test 只读）。
 THR_SWEEP = (0.5, 0.7, 0.8, 0.85, 0.9, 0.95, 0.97, 0.98, 0.99)
 
 
@@ -87,13 +94,29 @@ def _norm(x, mean, std, eps=1e-6):
 
 
 class BridgeDataset(torch.utils.data.Dataset):
-    """PACKv01 单文件（音频网格 + MIDI + mel/cqt）。"""
+    """PACKv01 单文件（音频网格 + MIDI + mel/cqt）。切分读 split_manifest.json
+    （R2 切分单一权威：train/val/calib/dev_test 显式段名清单，与 pack 段集
+    强对账；旧「按段名排序硬切」已废除，缺清单直接报错）。"""
 
     def __init__(self, cache_dir, root, split="train", window=512, stride=256,
-                 ratios=(0.9, 0.05, 0.05), preload=True, pack=None):
+                 preload=True, pack=None):
         if not pack:
             raise RuntimeError("--pack 参数必填（已全面转向 pack 格式）")
         self.pack = packio.PackReader(pack)
+        # R2：切分单一权威。manifest 缺失/与 pack 不一致直接报错退出。
+        import split_manifest as _sm
+        man = _sm.load(root)
+        _problems = _sm.check_against_pack(man, pack)
+        if _problems:
+            raise RuntimeError(
+                "split_manifest 与 pack 不一致：\n  - " + "\n  - ".join(_problems))
+        sp = man["splits"]
+        if split == "test":               # 旧名兼容 -> dev_test
+            split = "dev_test"
+        if split not in sp:
+            raise RuntimeError("split_manifest 没有 split=%r（有 %s）"
+                               % (split, ", ".join(sp.keys())))
+        self.segs = list(sp[split])
         # 归一化统计：优先 pack trailer（单一事实源，audio_grid --pack 直出时
         # 内嵌 mel+cqt 两套）；老 pack 没有就用 <root>/dataset_stats.json 回退
         nm = self.pack.norm or {}
@@ -106,15 +129,10 @@ class BridgeDataset(torch.utils.data.Dataset):
             with open(os.path.join(root, "dataset_stats.json"),
                       encoding="utf-8") as f:
                 self.stats = json.load(f)
-        # pack 是显式数据源：段名一律取自 pack 索引
-        segs = sorted(self.pack.segs.keys())
-        n = len(segs)
-        n_tr = int(round(n * ratios[0]))
-        n_va = int(round(n * ratios[1]))
-        self.segs = {"train": segs[:n_tr],
-                     "val": segs[n_tr:n_tr + n_va]}[split]
         self.window, self.stride, self.split = window, stride, split
-        print("数据源：pack=%d 段" % n, flush=True)
+        print("数据源：pack=%d 段  split=%s: %d 段（manifest md5=%s）"
+              % (len(self.pack), split, len(self.segs),
+                 man.get("names_md5", "?")[:8]), flush=True)
         self.idx = []
         for i, seg in enumerate(self.segs):
             T = self.pack.segs[seg][1]          # 索引里直接有帧数，零 I/O
@@ -251,7 +269,8 @@ def gt_on_events(vgt, hop_ms=6.0):
     return out
 
 
-def event_f1(vlog, vgt, hop_ms=6.0, tol_ms=100.0, thr=0.5, gons=None):
+def event_f1(vlog, vgt, hop_ms=6.0, tol_ms=pk_contract.TOL_ON_MS, thr=0.5,
+             gons=None):
     """事件级 F1（val 选模用）：帧 -> 事件（推理同款后处理）-> 同键 ±tol 匹配。
 
     帧级 valF1 与事件级质量会脱钩（实测：帧 F1 0.29 的模型事件数爆炸到
@@ -260,7 +279,9 @@ def event_f1(vlog, vgt, hop_ms=6.0, tol_ms=100.0, thr=0.5, gons=None):
     GT 侧：note 上升沿为起音（gons 可预计算后复用）。
     thr 是 note 概率的判决阈值：自动 pos_weight 会把正例概率压在 ~0.5 附近
     （贝叶斯最优 p*=0.5），边界糊 -> 0.5 判决大量误触发；实测 0.5→0.9 时
-    事件 F1 0.65→0.97（最小集 12 探针），所以阈值必须在校准集上扫出来写进 ckpt。
+    事件 F1 0.65→0.97（最小集 12 探针），所以阈值必须在 calib 集上扫出来
+    写进 ckpt（R14/R16）。容差 = pk_contract.TOL_ON_MS（与线上/评测同口径，
+    旧 100ms 已废除，R8）。
     """
     from infer_stageB import frames_to_events, smooth_note, clean_note
     tp = fp = fn = 0
@@ -409,7 +430,11 @@ def main():
                     help="soft_midi 的 vel_now 口径，必须与代理 ckpt 训练时一致")
     ap.add_argument("--pack", required=True,
                     help="单文件打包数据（packio PACKv01，必填）")
+    ap.add_argument("--deterministic", type=int, default=1,
+                    help="R15 确定性机制：cudnn deterministic=True / "
+                         "benchmark=False（0=关闭，会记进 manifest.json）")
     args = ap.parse_args()
+    set_seed.deterministic = bool(args.deterministic)
     set_seed(args.seed)
 
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
@@ -436,9 +461,10 @@ def main():
                   flush=True)
             return 2
     _hop = float(_norm.get("hop_ms", 6.0))
-    if abs(_hop - 6.0) > 1e-6:
-        print("!! 数据 hop=%.1fms 与训练的 6ms 不一致（帧会错位），"
-              "请用同口径 hop 重建 pack" % _hop, flush=True)
+    try:
+        pk_contract.check_hop_ms(_hop, where="train_bridge")
+    except ValueError as e:
+        print("!! %s" % e, flush=True)
         return 2
     out_dir = os.path.join(HERE, args.out, args.tag)
     os.makedirs(out_dir, exist_ok=True)
@@ -504,10 +530,21 @@ def main():
     if pack and not os.path.exists(pack):
         print("!! --pack 指定的文件不存在：%s" % pack, flush=True)
         return 2
+    # R1/R2/R17 数据指纹与运行清单：pack sha256 + split manifest md5 进
+    # 契约与 manifest.json；选模规则（R13）一并落盘
+    pack_sha = pk_contract.file_sha256(pack) if pack else ""
+    split_md5 = pk_contract.file_md5(os.path.join(root, "split_manifest.json"))
+    man_path = pk_contract.write_manifest(out_dir, vars(args), extra={
+        "data": {"root": root, "pack": pack, "pack_sha256": pack_sha,
+                 "split_md5": split_md5},
+        "selection_rule": pk_contract.SELECTION_RULE,
+        "deterministic": bool(args.deterministic)})
     ds_tr = BridgeDataset(cache, root, "train", args.window, args.stride,
                           preload=bool(args.preload), pack=pack)
     ds_va = BridgeDataset(cache, root, "val", args.window, args.stride,
                           preload=False, pack=pack)   # val 每 epoch 只取 2 窗，预载纯浪费内存
+    ds_ca = BridgeDataset(cache, root, "calib", args.window, args.stride,
+                          preload=False, pack=pack)   # calib 只喂阈值扫描（R14）
     # Windows spawn + preload：DataLoader 每个 worker 会把数据集整个 pickle
     # 一份（BridgeDataset._cache 已把整包读进内存）。pack 到 GB 级时
     # workers>0 = N 倍 IPC，直接卡死/换页（实测 11GB pack + 4 workers：
@@ -525,8 +562,11 @@ def main():
         prefetch_factor=4 if args.workers > 0 else None)
     ld_va = torch.utils.data.DataLoader(ds_va, batch_size=2, shuffle=False,
                                         collate_fn=collate)
-    print("train=%d val=%d 窗口=%d  lam=%.2f" % (len(ds_tr), len(ds_va),
-                                                 args.window, args.lam), flush=True)
+    ld_ca = torch.utils.data.DataLoader(ds_ca, batch_size=2, shuffle=False,
+                                        collate_fn=collate)
+    print("train=%d val=%d calib=%d 窗口=%d  lam=%.2f"
+          % (len(ds_tr), len(ds_va), len(ds_ca), args.window, args.lam),
+          flush=True)
     if len(ds_tr) == 0:
         print("样本不足", flush=True)
         return 1
@@ -647,18 +687,50 @@ def main():
             ep, acc["total"] / nb, acc["note"] / nb, acc["onset"] / nb,
             acc["dur"] / nb, acc["dur_over"] / nb, acc["vel"] / nb,
             acc["pedal"] / nb, acc["ac"] / nb, time.time() - t0)
+        # ---- calib 阈值扫描（R14：解码超参只准在 calib split 上选；
+        # val 专心选模/早停，dev_test 只读不调）----
+        etp = {th: 0.0 for th in THR_SWEEP}
+        efp = {th: 0.0 for th in THR_SWEEP}
+        efn = {th: 0.0 for th in THR_SWEEP}
+        ncb = 0
+        for cb in ld_ca:
+            with torch.no_grad():
+                cgt = {"note": cb["note"].to(device),
+                       "onset": cb["onset"].to(device),
+                       "dur": cb["dur"].to(device),
+                       "velocity": cb["vel"].to(device),
+                       "pedal": cb["pedal"].to(device)}
+                cB, cT = cgt["note"].shape[:2]
+                cmasks = {k: v.to(device) for k, v in
+                          sample_masks(cB, cT, device, args.mask_rate,
+                                       seed=7).items()}
+                clog = model(cgt["note"], cgt["onset"], cgt["velocity"],
+                             cgt["pedal"], masks=cmasks,
+                             audio=cb["audio"].to(device))
+                _gons = gt_on_events(cgt, hop_ms=float(_hop))
+                for th in THR_SWEEP:
+                    e1, e2, e3 = event_f1(clog, cgt, hop_ms=float(_hop),
+                                          thr=th, gons=_gons)
+                    etp[th] += e1
+                    efp[th] += e2
+                    efn[th] += e3
+                ncb += 1
+        if ncb == 0:
+            raise RuntimeError("calib 划分是空的（R14：阈值扫描必须落在 "
+                               "calib split；检查 split_manifest.json）")
+        ef1_by = {th: 2 * etp[th] / max(1e-9, 2 * etp[th] + efp[th] + efn[th])
+                  for th in THR_SWEEP}
+        thr_best = max(ef1_by, key=lambda th: (ef1_by[th], -th))
+
         # 验证：走**整个** val 划分（曾只取一个 batch=4 窗，F1 是噪声，
-        # best 选择被带歪过——valF1 0.558 实际泛化只有 ~0.1）
+        # best 选择被带歪过——valF1 0.558 实际泛化只有 ~0.1）。
+        # 选模/早停指标 = val 事件级 F1 @ calib 阈值（R13：early stop 与
+        # best 均以 val 事件级 F1（在 calib 阈值下）为准）
         vsum = {"total": 0.0, "note": 0.0, "onset": 0.0, "dur": 0.0,
                 "dur_over": 0.0, "vel": 0.0, "pedal": 0.0, "ac": 0.0}
         vtp = vfp = vfn = 0.0
         otp = ofp = ofn = 0.0
-        # 阈值扫描：自动 pos_weight 把正例概率压在 ~0.5（贝叶斯最优），0.5 判决
-        # 边界糊 -> 大量误触发（实测事件 F1 0.65 vs thr=0.9 的 0.97）。每个阈值
-        # 各记一份事件计数，best 用最优阈值那一份，并把阈值写进 ckpt 供推理用。
-        etp = {th: 0.0 for th in THR_SWEEP}
-        efp = {th: 0.0 for th in THR_SWEEP}
-        efn = {th: 0.0 for th in THR_SWEEP}
+        etp_v = efp_v = efn_v = 0.0
         nvb = 0
         sens = 0.0
         for vb in ld_va:
@@ -708,14 +780,14 @@ def main():
                 otp += t1
                 ofp += f1_
                 ofn += n1
-                # 事件级 F1（与 echo_gap 同族的选模指标），每个候选阈值各算一份
+                # 事件级 F1（与 echo_gap 同族的选模指标），在 calib 扫出的
+                # 阈值上算 val 的那份（R13/R14：一个阈值，两个 split 各司其职）
                 _gons = gt_on_events(vgt, hop_ms=float(_hop))
-                for th in THR_SWEEP:
-                    e1, e2, e3 = event_f1(vlog, vgt, hop_ms=float(_hop),
-                                          thr=th, gons=_gons)
-                    etp[th] += e1
-                    efp[th] += e2
-                    efn[th] += e3
+                e1, e2, e3 = event_f1(vlog, vgt, hop_ms=float(_hop),
+                                      thr=thr_best, gons=_gons)
+                etp_v += e1
+                efp_v += e2
+                efn_v += e3
                 for k in vsum:
                     if k != "ac":
                         vsum[k] += vparts.get(k, 0.0)
@@ -727,10 +799,7 @@ def main():
             vsum[k] /= nvb
         vf1 = 2 * vtp / max(1e-9, 2 * vtp + vfp + vfn)
         of1 = 2 * otp / max(1e-9, 2 * otp + ofp + ofn)
-        ef1_by = {th: 2 * etp[th] / max(1e-9, 2 * etp[th] + efp[th] + efn[th])
-                  for th in THR_SWEEP}
-        thr_best = max(ef1_by, key=lambda th: (ef1_by[th], -th))
-        ef1 = ef1_by[thr_best]
+        ef1 = 2 * etp_v / max(1e-9, 2 * etp_v + efp_v + efn_v)
         # 选模/早停用事件级 F1：帧 F1 与事件质量会脱钩（帧 0.29 的模型
         # 事件数爆炸、事件 F1 反而更低），只有事件级才和 echo_gap 同族
         vsel = ef1
@@ -742,12 +811,15 @@ def main():
               "evF1=%.3f@thr%.2f  力度敏感度=%.2fdB/0.3vel"
               % (vsum["total"], vsum["ac"], vf1, of1, ef1, thr_best, sens),
               flush=True)
-        print("    thr 扫描：" + "  ".join(
+        print("    thr 扫描（calib，R14）：" + "  ".join(
             "%.2f:%.3f" % (th, ef1_by[th]) for th in THR_SWEEP), flush=True)
         rec = {"epoch": ep, "train_main": acc["total"] / nb,
                "train_l_ac": acc["ac"] / nb, "val_main": vsum["total"],
                "val_l_ac": vsum["ac"], "val_f1": vf1, "val_off_f1": of1,
-               "val_ev_f1": ef1, "thr_note": thr_best, "sens": sens}
+               "val_ev_f1": ef1, "thr_note": thr_best, "thr_source": "calib",
+               "calib_ev_f1_by_thr": {("%.2f" % th): f
+                                      for th, f in ef1_by.items()},
+               "sens": sens}
         history.append(rec)
         mcfg = {"dropout": 0.1, "audio_dim": AUDIO_DIM,
                 "audio_dropout": args.audio_dropout}
@@ -756,10 +828,12 @@ def main():
               "contract": make_contract(
                   "B", model, args=vars(args),
                   stats_path=os.path.join(out_dir, "dataset_stats.json"),
-                  preset=args.preset, model_cfg=mcfg, hop_ms=_hop),
+                  preset=args.preset, model_cfg=mcfg, hop_ms=_hop,
+                  pack_sha=pack_sha, split_md5=split_md5),
               "epoch": ep, "best_val": min(best_val, vsum["total"]),
-              # note 判决阈值（val 扫描选出的最优）：inference 未显式指定时用它，
-              # 与页面/离线评估同一口径（0.5 直出会精度崩，见 THR_SWEEP 注释）
+              # note 判决阈值（calib 扫描选出的最优，R14）：inference 未显式
+              # 指定时用它，与页面/离线评估同一口径（0.5 直出会精度崩，
+              # 见 THR_SWEEP 注释）
               "thr_note": thr_best,
               "val": rec, "history": history + [rec],
               "opt": opt.state_dict()}
@@ -782,6 +856,9 @@ def main():
                 break
         torch.save(ck, last_path)
     print("DONE %s" % out_dir, flush=True)
+    pk_contract.finish_manifest(man_path, {
+        "result": {"best_f1": best_f1, "best_ep": best_ep,
+                   "best_val": best_val, "epochs_run": len(history)}})
     return 0
 
 

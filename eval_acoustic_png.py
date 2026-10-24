@@ -29,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from train_acoustic import GridDataset, AcousticProxy, masked_db_loss  # noqa: E402
+import pk_contract  # noqa: E402
 
 
 def note_label(bin_idx, bpo=36, fmin=27.5):
@@ -61,9 +62,10 @@ def main():
     model.load_state_dict(ck["model"])
     model.eval()
 
-    # 找段：默认验证段；--rec 时在 val/test 两个划分里搜
+    # 找段：默认验证段；--rec 时在 val/dev_test/train 三个划分里搜
+    # （2026-10-24 R18 修：ds.pairs 引用已随 pack 格式删除，按 pack 段名搜）
     found = None
-    for split in (("val",) if not args.rec else ("val", "test", "train")):
+    for split in (("val",) if not args.rec else ("val", "dev_test", "train")):
         ds = GridDataset("", args.root, split=split,
                          window=win, stride=win, preload=True, pack=args.pack)
         if not args.rec:
@@ -71,16 +73,13 @@ def main():
                 found = (ds, ds.idx[0][0])
                 break
             continue
-        for i, (cp, fp) in enumerate(ds.pairs):
-            if os.path.basename(os.path.dirname(fp)) == args.rec:
-                found = (ds, i)
-                break
-        if found:
+        if args.rec in ds.segs:
+            found = (ds, ds.segs.index(args.rec))
             break
     if not found:
-        sys.exit("没找到段 %r（val/test 划分里都没有）" % args.rec)
+        sys.exit("没找到段 %r（val/dev_test/train 划分里都没有）" % args.rec)
     ds, rec_i = found
-    rec = os.path.basename(os.path.dirname(ds.pairs[rec_i][1]))
+    rec = ds.segs[rec_i]
 
     # 该段的全部窗口（非训练划分 stride=window：不重叠，直接拼）
     wins = sorted((s, w, j) for j, (i, s, w) in enumerate(ds.idx) if i == rec_i)
@@ -105,14 +104,18 @@ def main():
                           torch.from_numpy(gt).unsqueeze(0),
                           torch.ones(1, T, dtype=torch.bool), mean, std,
                           dbfs=torch.from_numpy(dbfs).unsqueeze(0))
+    # hop 按 ckpt 契约自适应（2026-10-24 修：旧 0.005 硬编码与 6ms 管线冲突）
+    hop_ms = float((ck.get("contract") or {}).get("hop_ms")
+                   or pk_contract.HOP_MS)
+    hop_s = hop_ms / 1000.0
     err = np.abs(pred - gt)
     active = gt > (gt.max(axis=-1, keepdims=True) - 50.0)
     print("段 %s  %d 帧（%.1fs）  加权MAE %.2fdB  活跃bin MAE %.2fdB  全bin MAE %.2fdB"
-          % (rec, T, T * 0.005, float(loss),
+          % (rec, T, T * hop_s, float(loss),
              float(err[active].mean()) if active.any() else float("nan"),
              float(err.mean())))
 
-    hop_s = 0.005
+    hop_s = hop_ms / 1000.0
     ext = [0.0, T * hop_s, 0, cfg["n_bins"]]
     fig, axes = plt.subplots(3, 1, figsize=(14, 9), sharex=True,
                              gridspec_kw={"height_ratios": [2, 2, 1]})

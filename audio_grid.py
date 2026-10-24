@@ -344,7 +344,8 @@ def _feats_from_events(wav, hop_ms):
 
 
 def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
-                      hop_ms, report_sec):
+                      hop_ms, report_sec, split_manifest_path="",
+                      gen_meta_path=""):
     """pack 直出模式：worker 只算网格返回数组，主进程按提交顺序（=段序，
     保证 split 可复现）写 PACKv01 单文件，不落中间 npz。
     note/onset/velocity/pedal/mel_in/cqt_in 优先从现成 features.npz 补入；
@@ -358,9 +359,16 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
       到最后一段末尾，已完成的段跳过不重算（省 CQT）。
       norm 由清单里的统计求和得出（含 mel/cqt 两套），**只嵌进 pack trailer**
       （packio.stamp_norm），不再写 cache/norm.json——训练/推理统一从 trailer
-      读归一化。"""
+      读归一化。
+
+    R3（防泄漏）：--split-manifest 给出时，norm 统计（295 bin mean/std 与
+    mel/cqt 输入统计）**只累计 train+val 段**，trailer 嵌 norm_scope（段集 +
+    names_md5 + split_md5）供审计；不给时按全段累计并大声警告（盲测制度下
+    norm 含 test/盲测段 = 硬伤）。--gen-meta 把生成器命令/种子/指纹合并进
+    trailer（R1 数据契约溯源）。"""
     import multiprocessing as mp
     import packio
+    from pk_contract import names_md5, file_md5  # noqa: E402
     feats = {}
     for p in glob.glob(os.path.join(root, "**", "features.npz"), recursive=True):
         rel = os.path.relpath(os.path.dirname(p), root).replace(os.sep, "__")
@@ -370,6 +378,32 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
     tasks = [(w, None, root, bpo, fmax, hop_ms) for w in wavs]
     print("共 %d 段 -> pack %s（workers=%d bpo=%d hop=%.1fms，无压缩）"
           % (len(tasks), pack_path, workers, bpo, hop_ms), flush=True)
+
+    # ---- R3：norm 统计口径（train+val），不给 manifest 就警告 ----
+    scope_set = None                     # None = 全段（旧口径，仅遗留数据）
+    norm_scope = None
+    if split_manifest_path:
+        import split_manifest as _sm
+        man_dir = split_manifest_path
+        if os.path.basename(man_dir) == "split_manifest.json":
+            man_dir = os.path.dirname(man_dir)
+        man = _sm.load(man_dir)
+        scope_set = set(man["splits"]["train"]) | set(man["splits"]["val"])
+        norm_scope = {"segments": sorted(scope_set),
+                      "n_segments": len(scope_set),
+                      "names_md5": names_md5(scope_set),
+                      "split_md5": file_md5(_sm.manifest_path(man_dir))}
+        print("norm 口径：只累计 train+val（%d/%d 段，R3 防泄漏；"
+              "norm_scope 随 trailer 走）" % (len(scope_set), len(tasks)),
+              flush=True)
+    else:
+        print("!! 未给 --split-manifest：norm 统计将按全段累计（含 test/"
+              "盲测段，R3 违规）。正式数据集必须给切分清单重新打 norm。",
+              flush=True)
+
+    def in_scope(rel):
+        return scope_set is None or rel in scope_set
+
     # 增量语义：成品已存在≠成品完整。段数对得上才跳过；对不上（数据扩产、
     # 中断后补跑）走 PackWriter——老 pack 里已有的段直接搬数组（trailer 里
     # 带着每段 s1/s2/cnt，norm 口径不变），只给新段算 CQT。整包重打的代价
@@ -431,6 +465,8 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
             ccnt += x.shape[0]
 
     for e in w.entries:
+        if not in_scope(e["name"]):
+            continue                     # R3：scope 外的段不进 norm 统计
         s, ss, cnt = add_stats(
             s, ss, cnt,
             np.asarray(e["s1"], np.float64) if e.get("s1") else None,
@@ -448,14 +484,15 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
             w.add_segment(r, old.arrays(r), extra={
                 "s1": e.get("s1"), "s2": e.get("s2"),
                 "cnt": int(e.get("cnt", 0))})
-            s, ss, cnt = add_stats(
-                s, ss, cnt,
-                np.asarray(e["s1"], np.float64) if e.get("s1") else None,
-                np.asarray(e["s2"], np.float64) if e.get("s2") else None,
-                e.get("cnt", 0))
-            _oa = old.arrays(r)
-            acc_feat("mel", _oa["mel_in"])
-            acc_feat("cqt", _oa["cqt_in"])
+            if in_scope(r):
+                s, ss, cnt = add_stats(
+                    s, ss, cnt,
+                    np.asarray(e["s1"], np.float64) if e.get("s1") else None,
+                    np.asarray(e["s2"], np.float64) if e.get("s2") else None,
+                    e.get("cnt", 0))
+                _oa = old.arrays(r)
+                acc_feat("mel", _oa["mel_in"])
+                acc_feat("cqt", _oa["cqt_in"])
             n_copy += 1
         if n_copy:
             _log("增量：从老 pack 直接搬 %d 段（不重算 CQT）" % n_copy)
@@ -477,7 +514,7 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
                 print("  %s 跳过: %s" % (wav, status), flush=True)
             else:
                 ok += 1
-                if r1 is not None:
+                if r1 is not None and in_scope(rel):
                     s, ss, cnt = add_stats(s, ss, cnt, r1, r2, n)
                 fp = feats.get(rel)
                 if fp is not None:
@@ -496,8 +533,9 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
                     for key in ("note", "onset", "velocity", "pedal",
                                 "mel_in", "cqt_in"):
                         arrays[key] = feat[key][:T]
-                    acc_feat("mel", arrays["mel_in"])
-                    acc_feat("cqt", arrays["cqt_in"])
+                    if in_scope(rel):
+                        acc_feat("mel", arrays["mel_in"])
+                        acc_feat("cqt", arrays["cqt_in"])
                     w.add_segment(rel, arrays, extra={
                         "s1": r1.tolist() if r1 is not None else None,
                         "s2": r2.tolist() if r2 is not None else None,
@@ -539,14 +577,32 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
         meta["gain"] = gain_config.GAIN
     except Exception:                                     # noqa: BLE001
         pass
+    # R3 防泄漏审计字段：norm 统计的段集（train+val）+ 切分清单指纹。
+    # 没有 norm_scope 的 pack 在盲测制度下视为旧口径（正式链路必须重打）。
+    if norm_scope is not None:
+        meta["norm_scope"] = norm_scope
+    # R1 数据契约溯源：生成器命令/种子/指纹（gen_scale_dataset 落盘的
+    # <root>/gen_meta.json，或 --gen-meta 显式给）
+    gm_path = gen_meta_path or os.path.join(root, "gen_meta.json")
+    if gm_path and os.path.exists(gm_path):
+        try:
+            with open(gm_path, encoding="utf-8") as f:
+                meta["gen_meta"] = json.load(f)
+            print("gen_meta 已嵌入 trailer（%s）" % os.path.basename(gm_path),
+                  flush=True)
+        except Exception as _e:                           # noqa: BLE001
+            print("!! gen_meta 读取失败（忽略）：%s" % _e, flush=True)
     # norm 随 pack 走（只嵌 trailer，不再落 cache/norm.json——旧 pack 可用
     # packio.stamp_norm / pack_stats --stamp 补录）
     try:
         packio.stamp_norm(pack_path, meta)
         _full = mcnt and ccnt
-        print("norm 已嵌入 pack trailer：%s（输入特征统计 %s）"
+        print("norm 已嵌入 pack trailer：%s（输入特征统计 %s，"
+              "norm_scope=%s）"
               % (pack_path, "mel+cqt 完整" if _full
-                 else "缺失，跑 pack_stats --stamp 补"), flush=True)
+                 else "缺失，跑 pack_stats --stamp 补",
+                 ("%d 段（train+val）" % norm_scope["n_segments"])
+                 if norm_scope else "无（全段旧口径）"), flush=True)
     except Exception as _e:                                # noqa: BLE001
         print("!! norm 嵌入 pack 失败：%s（可用 pack_stats --stamp 补录）" % _e,
               flush=True)
@@ -556,13 +612,17 @@ def _build_cache_pack(root, cache_dir, pack_path, wavs, workers, bpo, fmax,
 
 
 def build_cache(root, cache_dir, limit=0, workers=8, bpo=36, fmax=8000.0,
-                hop_ms=5.0, seed=0, report_sec=5.0, pack_path=""):
+                hop_ms=5.0, seed=0, report_sec=5.0, pack_path="",
+                split_manifest="", gen_meta=""):
     """并行把每段的 CQT 网格缓存：必须用 --pack 直出单文件（已全面转向 pack 格式）。"""
     if not pack_path:
         print("!! --pack 参数必填（已全面转向 pack 格式，不再支持 npz 模式）", flush=True)
         return 2
-    return _build_cache_pack(root, cache_dir, pack_path, find_wavs(root, limit, shuffle_seed=seed),
-                             workers, bpo, fmax, hop_ms, report_sec)
+    return _build_cache_pack(root, cache_dir, pack_path,
+                             find_wavs(root, limit, shuffle_seed=seed),
+                             workers, bpo, fmax, hop_ms, report_sec,
+                             split_manifest_path=split_manifest,
+                             gen_meta_path=gen_meta)
 
 
 def keyenv_check(root, limit, bpo, fmax, hop_ms, seed=0):
@@ -717,6 +777,12 @@ def main():
                     help="（已废弃）norm 只进 pack trailer，不再写 cache 目录")
     ap.add_argument("--pack", default="",
                     help="直出 PACKv01 单文件（--build-cache 时必填）")
+    ap.add_argument("--split-manifest", default="",
+                    help="切分清单（R3）：给出时 norm 统计只累计 train+val "
+                         "段，trailer 嵌 norm_scope；正式数据集必给")
+    ap.add_argument("--gen-meta", default="",
+                    help="生成元信息 json（R1：命令/种子/指纹入 trailer；"
+                         "缺省读 <root>/gen_meta.json）")
     args = ap.parse_args()
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     if args.align:
@@ -730,9 +796,16 @@ def main():
             print("!! --build-cache 需要 --pack 参数", flush=True)
             return 2
         cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
+        sm = args.split_manifest
+        if sm and not os.path.isabs(sm):
+            sm = os.path.join(HERE, sm)
+        gm = args.gen_meta
+        if gm and not os.path.isabs(gm):
+            gm = os.path.join(HERE, gm)
         return build_cache(root, cache, limit=args.limit, workers=args.workers,
                            bpo=args.bpo, fmax=args.fmax, hop_ms=args.hop_ms,
-                           seed=args.seed, pack_path=args.pack)
+                           seed=args.seed, pack_path=args.pack,
+                           split_manifest=sm, gen_meta=gm)
     return report(root, args.limit, args.bpo, args.fmax, args.hop_ms, seed=args.seed)
 
 

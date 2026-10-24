@@ -1,21 +1,37 @@
 # -*- coding: utf-8 -*-
 """
-eval_echo_gap.py -- 离线量一份「复述 gap」（和页面卡片同一个口径）
+eval_echo_gap.py -- 离线量一份「复述 gap」（与页面同口径；附录 B schema v2）
 
-页面上的 gap 来自 echo_bridge._gap：预测事件 vs 用户实际按键，
-±tol_ms 同键匹配 -> precision/recall/F1 + Δt(ms) + 力度 MAE。
-这里把同一段 out.wav 当作"麦克风听到的音频"喂给推理，GT 用 events.jsonl，
-所以能在不开设备的情况下比较不同 ckpt 的 gap。
+链路：把数据段的 out.wav 当"麦克风听到的音频"喂给推理，GT 用 events.jsonl，
+事件匹配/指标/汇总全部走 pk_stats（附录 A 唯一权威实现），与线上
+echo_bridge._gap 逐位同源（R7 golden 测试钉住）。
+
+R2  切分单一权威：段集来自 <root>/split_manifest.json 的 dev_test（探针恒
+    在其中），不再 glob+tail；manifest 与 pack 对账失败直接报错。
+R6  输出 schema v2（版本化目录，禁止覆盖历史）：
+      runs/bridge/<tag>/eval/<UTC时间戳>_<decode标签>/echo_gap.json
+    + latest.json 指针。双方字段一致，旧 json 无 schema 字段视为无效存档。
+R8  匹配容差 = pk_contract.TOL_ON/TOL_OFF_MS（50ms，与线上一致），写入
+    match 字段；不再有硬编码 100ms。
+R9  覆盖率显式（pk_stats.summarize）：零匹配段不静默丢。
+R11 bootstrap 95% CI 内嵌 mean；gt_match/pred_match 载体供 McNemar
+    （pk_stats.py --mcnemar a.json b.json 交叉评估后补算）。
+R21 延迟协议：先跑 --warmup 段（默认 10，丢弃）再全量计时；p50/p95/max
+    由 rows[*].ms 复算。
+R17 manifest.json（环境/git/args/数据指纹）随评测落盘，缺指纹的结果无效。
+R22 解码默认值 = decode_profile.json（与线上/CLI 同源）；CLI 显式覆盖会
+    记进 decode 块（decode_label 反映在输出目录名里）。
 
 用法：
   H:\\Python\\Python310\\python.exe eval_echo_gap.py \\
-      --ckpt runs/stageB/prog_audio2/best.pt --root dataset/ardour8/progressions --limit 10
+      --ckpt runs/bridge/scale12b_b1/best.pt --root dataset/scale12b
 """
 import argparse
 import glob
 import json
 import os
 import sys
+import time
 
 import numpy as np
 
@@ -23,13 +39,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from audio_feats import load_wav_mono      # noqa: E402
-from echo_bridge import EchoBridge         # noqa: E402
 from inference import PianoInference       # noqa: E402
-
-
-class _Ctx(object):
-    """只为了调用 EchoBridge._gap（它只用到 cfg["tol_ms"]）。"""
-    cfg = {"tol_ms": 100.0}
+import pk_contract                         # noqa: E402
+import pk_stats                            # noqa: E402
 
 
 def load_gt(events_path):
@@ -41,7 +53,7 @@ def load_gt(events_path):
                 continue
             e = json.loads(line)
             st = e.get("status")
-            # note_off 也必须收：_gap 的 off 侧指标（off_f1 / dur_mae / no_off）
+            # note_off 也必须收：off 侧指标（off_f1 / dur_mae / no_off）
             # 全靠它，只收 note_on 会让 off 指标恒为 0（看起来像模型不会止音）
             if st in ("note_on", "note_off"):
                 user.append({"sample": int(e.get("sample", 0)),
@@ -51,90 +63,230 @@ def load_gt(events_path):
     return user
 
 
+def dev_test_wavs(root):
+    """R2：评测段集 = split_manifest 的 dev_test，与 pack/训练同一份权威。
+    返回 [(段名, wav 路径)]；缺 events.jsonl 的段计入 skip（coverage 解释）。"""
+    import split_manifest as _sm
+    man = _sm.load(root)
+    out = []
+    for name in man["splits"]["dev_test"]:
+        sub = name.replace("__", os.sep)
+        w = os.path.join(root, sub, "out.wav")
+        if os.path.exists(w) and os.path.exists(
+                os.path.join(root, sub, "events.jsonl")):
+            out.append((name, w))
+        else:
+            out.append((name, None))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ckpt", default="runs/stageB/prog_audio2/best.pt")
-    ap.add_argument("--stats", default="dataset/ardour8/progressions/dataset_stats.json")
-    ap.add_argument("--root", default="dataset/ardour8/progressions")
-    ap.add_argument("--limit", type=int, default=10)
-    ap.add_argument("--tail", type=int, default=1,
-                    help="1=取排序末尾的片段（更接近 test）")
-    ap.add_argument("--rounds", type=int, default=1,
-                    help="去噪轮数（默认 1，与线上 echo_bridge 一致）")
-    ap.add_argument("--commit", default="pos", choices=["pos", "all"],
-                    help="提交口径（默认 pos：只提交正例）")
+    ap.add_argument("--ckpt", default="runs/bridge/scale12b_b1/best.pt")
+    ap.add_argument("--stats", default="",
+                    help="归一化统计（缺省按 ckpt 旁的 dataset_stats.json）")
+    ap.add_argument("--root", default="dataset/scale12b",
+                    help="数据集根（切分清单所在；R2 必须有 split_manifest）")
+    ap.add_argument("--limit", type=int, default=0,
+                    help="只跑 dev_test 前 N 段（0=全量；正式自评必须 0）")
+    ap.add_argument("--warmup", type=int, default=pk_contract.WARMUP_SEGS,
+                    help="R21 延迟协议：正式计时前先跑 N 段丢弃（0=关）")
+    ap.add_argument("--out", default="",
+                    help="评测输出目录（缺省 runs/bridge/<tag>/eval/"
+                         "<UTC>_<decode标签>/；交叉评估 S6 用它区分矩阵格）")
+    ap.add_argument("--label", default="",
+                    help="输出目录标签（缺省按 decode 配置生成）")
+    # ---- 解码覆盖项（缺省读 decode_profile.json；显式给出才覆盖并记录）----
+    ap.add_argument("--rounds", type=int, default=None)
+    ap.add_argument("--commit", default=None, choices=["pos", "all"])
+    ap.add_argument("--init", default=None,
+                    help="去噪初始化：zero（默认）| aux")
+    ap.add_argument("--agg-win", type=int, default=None,
+                    help="hybrid 解码滑窗帧数（>0 开启；0=关闭）")
+    ap.add_argument("--on-rel", type=float, default=None,
+                    help="onset 回溯吸附（0=关闭）")
+    ap.add_argument("--off-rel", type=float, default=None,
+                    help="off 回溯吸附（0=关闭）")
+    ap.add_argument("--thr", type=float, default=None,
+                    help="判决阈值（缺省跟随 ckpt['thr_note']，R16）")
+    ap.add_argument("--tol-on-ms", type=float, default=pk_contract.TOL_ON_MS)
+    ap.add_argument("--tol-off-ms", type=float, default=pk_contract.TOL_OFF_MS)
     ap.add_argument("--hop-ms", type=float, default=0.0,
                     help="特征/事件换算的 hop（0=按 ckpt 契约自适应）")
-    ap.add_argument("--init", default="zero",
-                    help="去噪初始化：zero（默认，全掩码）| aux（aux 正例当先验）")
-    ap.add_argument("--agg-win", type=int, default=0,
-                    help="hybrid 解码滑窗帧数（>0 开启聚合先验重打分；0=关闭）")
-    ap.add_argument("--on-rel", type=float, default=0.6,
-                    help="onset 回溯吸附：上升沿回溯到 p>=thr*on_rel（0=关闭；"
-                         "0.6=2026-10-24 定的复述协议，与 echo_bridge 一致）")
-    ap.add_argument("--off-rel", type=float, default=0.0,
-                    help="off 回溯吸附：下降沿回溯到 p<=thr*off_rel 之后的帧（0=关闭）")
     args = ap.parse_args()
 
-    wavs = sorted(glob.glob(os.path.join(args.root, "**", "out.wav"), recursive=True))
-    wavs = [w for w in wavs if os.path.exists(
-        os.path.join(os.path.dirname(w), "events.jsonl"))]
-    if args.tail:
-        wavs = wavs[-args.limit:]
-    else:
-        wavs = wavs[:args.limit]
+    prof = pk_contract.load_profile()
+    decode = {"mode": prof.get("mode", "denoise"),
+              "rounds": int(args.rounds if args.rounds is not None
+                            else prof.get("rounds", 1)),
+              "commit": args.commit or prof.get("commit", "pos"),
+              "init": args.init or prof.get("init", "zero"),
+              "on_rel": float(args.on_rel if args.on_rel is not None
+                              else prof.get("on_rel", 0.0)),
+              "off_rel": float(args.off_rel if args.off_rel is not None
+                               else prof.get("off_rel", 0.0)),
+              "agg_win": int(args.agg_win if args.agg_win is not None
+                             else prof.get("agg_win", 0)),
+              "min_on": int(prof.get("min_on", 6)),
+              "min_off": int(prof.get("min_off", 3)),
+              "off_from": prof.get("off_from", "edge"),
+              "profile_md5": prof.get("profile_md5", "")}
+    label = args.label or pk_contract.decode_label(prof)
 
-    eng = PianoInference(args.ckpt, args.stats, rounds=args.rounds,
+    root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
+    segs = dev_test_wavs(root)
+    skipped = [{"name": n, "reason": "缺 out.wav/events.jsonl"}
+               for n, w in segs if w is None]
+    todo = [(n, w) for n, w in segs if w is not None]
+    if args.limit > 0:
+        todo = todo[:args.limit]
+    if not todo:
+        print("dev_test 没有可评测的段（root=%s）" % root, flush=True)
+        return 1
+    split_md5 = pk_contract.file_md5(
+        os.path.join(root, "split_manifest.json"))
+
+    ckpt_path = args.ckpt if os.path.isabs(args.ckpt) \
+        else os.path.join(HERE, args.ckpt)
+    eng = PianoInference(ckpt_path, (args.stats or None),
                          hop_ms=(args.hop_ms or None),
-                         init=(args.init or "zero"), commit=args.commit,
-                         agg_win=args.agg_win, on_rel=args.on_rel,
-                         off_rel=args.off_rel)
+                         rounds=decode["rounds"], init=decode["init"],
+                         commit=decode["commit"], agg_win=decode["agg_win"],
+                         on_rel=decode["on_rel"], off_rel=decode["off_rel"],
+                         thr=args.thr,
+                         min_on=decode["min_on"], min_off=decode["min_off"])
     eng.load()
-    print("ckpt=%s  epoch=%s  ready=%s" % (os.path.basename(os.path.dirname(args.ckpt)),
-                                           getattr(eng, "epoch", "?"), eng.ready),
-          flush=True)
+    decode["thr_note"] = eng.thr    # 实效阈值（显式 --thr 覆盖记录在 manifest）
+    print("ckpt=%s  epoch=%s  thr=%s  ready=%s"
+          % (os.path.basename(os.path.dirname(ckpt_path)),
+             getattr(eng, "epoch", "?"), eng.thr, eng.ready), flush=True)
+
+    # R21：warmup 段先跑（丢弃），正式计时从下一段开始
+    if args.warmup > 0:
+        w0 = todo[0][1]
+        pcm0, sr0 = load_wav_mono(w0)
+        t0 = time.time()
+        for _ in range(args.warmup):
+            eng.infer(pcm0, sr0)
+        print("warmup %d 段完成（%.1fs，延迟不进统计）"
+              % (args.warmup, time.time() - t0), flush=True)
 
     rows = []
-    for i, w in enumerate(wavs, 1):
+    for i, (name, w) in enumerate(todo, 1):
         pcm, sr = load_wav_mono(w)
         r = eng.infer(pcm, sr)
         if not r.get("ok"):
-            print("  %s 推理失败: %s" % (w, r.get("error")), flush=True)
+            print("  %s 推理失败: %s" % (name, r.get("error")), flush=True)
+            skipped.append({"name": name, "reason": str(r.get("error"))})
             continue
         gt = load_gt(os.path.join(os.path.dirname(w), "events.jsonl"))
-        g = EchoBridge._gap(_Ctx(), r["events"], gt, sr)     # noqa: SLF001
-        g["clip"] = os.path.basename(os.path.dirname(w))
+        g = pk_stats.gap_metrics(r["events"], gt, sr,
+                                 tol_on_ms=args.tol_on_ms,
+                                 tol_off_ms=args.tol_off_ms)
+        g["name"] = name
+        g["clip"] = name
         g["frames"] = r.get("frames")
         g["ms"] = r.get("latency_ms")
+        g["gt_off_notes"] = sum(1 for e in gt if not e.get("on"))
         rows.append(g)
-        print("  [%d/%d] %-26s pred=%3d gt=%3d F1=%.3f Δt=%s vel=%s (%.0fms)" %
-              (i, len(wavs), g["clip"][:26], g["pred_notes"], g["gt_notes"],
-               g["f1"], g["dt_ms"], g["vel_mae"], g["ms"] or 0), flush=True)
+        print("  [%d/%d] %-26s pred=%3d gt=%3d F1=%.3f Δt=%s vel=%s (%.0fms)"
+              % (i, len(todo), name[:26], g["pred_notes"], g["gt_notes"],
+                 g["f1"], g["dt_ms"], g["vel_mae"], g["ms"] or 0), flush=True)
 
     if not rows:
         print("没有可用结果", flush=True)
         return 1
-    def m(k):
-        v = [r[k] for r in rows if r[k] is not None]
-        return float(np.mean(v)) if v else float("nan")
-    print("\n=== 汇总（%d 段）===" % len(rows), flush=True)
+    summ = pk_stats.summarize(rows)
+    summ["coverage"]["skipped"] = skipped
+    worst = pk_stats.worst_segments(rows)
+
+    print("\n=== 汇总（%d 段，tol=%.0f/%.0fms）==="
+          % (summ["coverage"]["n_segments_eval"], args.tol_on_ms,
+             args.tol_off_ms), flush=True)
+    m = summ["mean"]
     print("on  : F1=%.3f  precision=%.3f  recall=%.3f  Δt=%.1fms  力度MAE=%.1f"
-          % (m("f1"), m("precision"), m("recall"), m("dt_ms"), m("vel_mae")),
+          % (m["f1"], m["precision"], m["recall"], m["dt_ms"], m["vel_mae"]),
           flush=True)
     print("off : F1=%.3f  recall=%.3f  时长MAE=%.1fms  no_off=%d/%d"
-          % (m("off_f1"), m("off_recall"), m("dur_mae_ms"),
-             sum(r.get("no_off", 0) for r in rows),
-             sum(r.get("pred_notes", 0) for r in rows)), flush=True)
-    print("平均推理 %.0fms/段" % m("ms"), flush=True)
-    out = os.path.join(os.path.dirname(args.ckpt), "echo_gap.json")
-    keys = ("f1", "precision", "recall", "dt_ms", "vel_mae", "ms",
-            "off_f1", "off_recall", "dur_mae_ms", "off_dt_ms")
+          % (m["off_f1"], m["off_recall"], m["dur_mae_ms"],
+             summ["coverage"]["no_off_total"],
+             summ["coverage"]["n_events_pred"]), flush=True)
+    print("F1 95%%CI=%s  Δt 95%%CI=%s" % (m["f1_ci95"], m["dt_ms_ci95"]),
+          flush=True)
+    print("延迟: p50=%.0fms  p95=%.0fms  max=%.0fms"
+          % (m["ms_p50"], m["ms_p95"], m["ms_max"]), flush=True)
+    if summ["coverage"]["null_cells"]:
+        print("null_cells（R9 显式）: %s" % summ["coverage"]["null_cells"],
+              flush=True)
+    if worst:
+        print("worst-10（R12）: " + ", ".join(
+            "%s F1=%.3f[%s]" % (w["name"], w["f1"], "/".join(w["tags"]))
+            for w in worst[:5]) + (" …" if len(worst) > 5 else ""), flush=True)
+
+    # ---- 附录 B schema v2 组装 ----
+    info = (eng.compat or {}).get("info") or {}
+    git = pk_contract.git_info()
+    doc = {
+        "schema": pk_contract.SCHEMA_VERSION,
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "git": {"repo": git.get("repo", ""), "rev": git.get("rev", ""),
+                "dirty": git.get("dirty")},
+        "ckpt": {"path": args.ckpt,
+                 "sha256": pk_contract.file_sha256(ckpt_path),
+                 "stage": info.get("stage"),
+                 "thr_note": eng.thr,
+                 "gain_sig": info.get("gain_sig"),
+                 "hop_ms": eng.hop_ms,
+                 "contract_md5": getattr(eng, "contract_md5", None),
+                 "epoch": eng.epoch},
+        "decode": decode,
+        "match": {"tol_on_ms": float(args.tol_on_ms),
+                  "tol_off_ms": float(args.tol_off_ms)},
+        "data": {"root": args.root,
+                 "pack_sha256": info.get("pack_sha256"),
+                 "split_md5": split_md5,
+                 "n_segments_gt": summ["coverage"]["n_segments_eval"],
+                 "test_scope": "dev_test"},
+        "env": pk_contract.env_info(),
+        "rows": rows,
+        "mean": summ["mean"],
+        "micro": summ["micro"],
+        "coverage": summ["coverage"],
+        "mcnemar": None,          # 交叉评估后用 pk_stats --mcnemar 补算（A.4）
+        "worst": worst,
+    }
+
+    # ---- 版本化输出（R6/G15：禁止覆盖历史）----
+    if args.out:
+        eval_dir = args.out if os.path.isabs(args.out) \
+            else os.path.join(HERE, args.out)
+    else:
+        tag = os.path.basename(os.path.dirname(ckpt_path))
+        stage = os.path.basename(os.path.dirname(os.path.dirname(ckpt_path)))
+        eval_dir = os.path.join(HERE, "runs", stage, tag, "eval",
+                                "%s_%s" % (time.strftime("%Y%m%dT%H%M%SZ",
+                                                         time.gmtime()), label))
+    os.makedirs(eval_dir, exist_ok=True)
+    out = os.path.join(eval_dir, "echo_gap.json")
     with open(out, "w", encoding="utf-8") as f:
-        json.dump({"ckpt": args.ckpt, "rounds": args.rounds,
-                   "commit": args.commit, "init": args.init,
-                   "rows": rows, "mean": {k: m(k) for k in keys}},
-                  f, ensure_ascii=False, indent=2)
+        json.dump(doc, f, ensure_ascii=False, indent=2)
+    # R17 运行清单（缺指纹的评测结果视为无效）
+    pk_contract.write_manifest(eval_dir, vars(args), extra={
+        "kind": "eval_echo_gap", "schema": pk_contract.SCHEMA_VERSION,
+        "output": out,
+        "data": {"root": args.root, "split_md5": split_md5,
+                 "n_segments": len(todo)}})
+    # latest.json 指针（同级 eval/ 目录下）
+    latest = os.path.join(os.path.dirname(eval_dir), "latest.json")
+    try:
+        with open(latest, "w", encoding="utf-8") as f:
+            json.dump({"echo_gap": os.path.relpath(out, os.path.dirname(latest))
+                       .replace(os.sep, "/"), "updated_at": doc["created_at"]},
+                      f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
     print("写入 %s" % out, flush=True)
+    print("manifest: %s" % os.path.join(eval_dir, "manifest.json"), flush=True)
     return 0
 
 

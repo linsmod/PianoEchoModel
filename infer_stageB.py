@@ -527,7 +527,10 @@ def main():
     ap.add_argument("--commit", default="pos", choices=["pos", "all"],
                     help="提交口径：pos=只提交正例（默认）；all=旧口径按 |p-0.5| "
                          "提交 0/1（负例先被写死，实测把输出吃掉）")
-    ap.add_argument("--thr_note", type=float, default=0.5)
+    ap.add_argument("--thr_note", type=float, default=None,
+                    help="note 判决阈值（R16：默认跟随 ckpt['thr_note']——"
+                         "train_bridge 在 calib split 上扫出的最优；显式给数字"
+                         "才覆盖。旧默认 0.5 是离线旁路，会系统性偏差，已废除）")
     ap.add_argument("--init", default="zero", choices=["zero", "aux"],
                     help="初始 MIDI：zero=全掩码（默认）；aux=用音频辅助头"
                          "正例给 note logit 加先验（不再写死可见 MIDI）")
@@ -550,6 +553,14 @@ def main():
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     model, ck = load_ckpt(args.ckpt if os.path.isabs(args.ckpt)
                           else os.path.join(HERE, args.ckpt), args.device)
+    # R16 阈值旁路封堵：CLI 默认跟随 ckpt["thr_note"]（与 PianoInference/
+    # echo_bridge 同口径），显式 --thr_note 才覆盖——离线自评不再绕过校准
+    thr_note = args.thr_note
+    if thr_note is None:
+        thr_note = float(ck.get("thr_note") or 0.5)
+        print("[thr] 未显式给 --thr_note：跟随 ckpt['thr_note']=%.3f%s"
+              % (thr_note, "" if ck.get("thr_note")
+                 else "（ckpt 没记录，回退 0.5——建议用新链路重训）"), flush=True)
     tr = ck.get("args") or {}
     hop_ms = (ck.get("data") or {}).get("hop_ms", 5.0)
     ds = PianoDataset(root, split=args.split, window_sec=args.window_sec,
@@ -570,7 +581,7 @@ def main():
 
     if not args.no_audio:
         m, names = run(model, loader, args.device, args.rounds, use_audio=True,
-                       thr_note=args.thr_note, hop_ms=hop_ms, save_midi=save,
+                       thr_note=thr_note, hop_ms=hop_ms, save_midi=save,
                        init=args.init, thr_init=args.thr_init,
                        onset_from_note=args.onset_from_note,
                        min_on=args.min_on, min_off=args.min_off,
@@ -581,7 +592,7 @@ def main():
             print("已写 %d 个 .mid 到 %s" % (len(names), save), flush=True)
 
     m2, _ = run(model, loader, args.device, args.rounds, use_audio=False,
-                thr_note=args.thr_note, hop_ms=hop_ms, save_midi=None)
+                thr_note=thr_note, hop_ms=hop_ms, save_midi=None)
     print(format_metrics(m2, tag="不给音频（对照，应明显更差）"), flush=True)
     return 0
 

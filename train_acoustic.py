@@ -38,6 +38,7 @@ sys.path.insert(0, HERE)
 
 import trainlog                                  # noqa: E402
 import packio                                    # noqa: E402
+import pk_contract                               # noqa: E402
 from ckpt_meta import make_contract      # noqa: E402
 
 N_KEYS = 88
@@ -46,13 +47,18 @@ NOTE_MIN = 21
 
 def set_seed(seed):
     """全局种子：初始化/DataLoader/窗口采样可复现（seed 记进 args ->
-    ckpt 契约的 train_hparams，换 seed 的 run 指纹会不同）。"""
+    ckpt 契约的 train_hparams，换 seed 的 run 指纹会不同）。
+    R15：cudnn deterministic 开启后「训练轨迹逐位一致」从观测事实变成
+    机制保证（关掉用 --deterministic 0，会记进 manifest）。"""
     seed = int(seed)
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    if getattr(set_seed, "deterministic", True):
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
 
 
 # ---------------------------------------------------------------- 数据
@@ -61,11 +67,12 @@ def _rel_to_key(rel):
 
 
 class GridDataset(torch.utils.data.Dataset):
-    """PACKv01 单文件（音频网格 + MIDI 帧）。"""
+    """PACKv01 单文件（音频网格 + MIDI 帧）。切分读 split_manifest.json（R2
+    切分单一权威：train/val/calib/dev_test 显式段名清单，与 pack 段集强
+    对账；旧「按段名排序硬切」已废除，缺清单直接报错）。"""
 
     def __init__(self, cache_dir, root, split="train", window=512, stride=256,
-                 seed=0, ratios=(0.9, 0.05, 0.05), preload=True,
-                 vel_mode="last_onset", pack=None):
+                 seed=0, preload=True, vel_mode="last_onset", pack=None):
         if not pack:
             raise RuntimeError("--pack 参数必填（已全面转向 pack 格式）")
         self.cache_dir = cache_dir
@@ -75,16 +82,23 @@ class GridDataset(torch.utils.data.Dataset):
         self.split = split
         self.vel_mode = vel_mode
         self.pack = packio.PackReader(pack)
-        # pack 是显式数据源：段名一律取自 pack 索引
-        segs = sorted(self.pack.segs.keys())
-        n = len(segs)
-        n_tr = int(round(n * ratios[0]))
-        n_va = int(round(n * ratios[1]))
-        sl = {"train": segs[:n_tr],
-              "val": segs[n_tr:n_tr + n_va],
-              "test": segs[n_tr + n_va:]}[split]
-        self.segs = sl
-        print("数据源：pack=%d 段" % n, flush=True)
+        # R2：切分单一权威。manifest 缺失/与 pack 不一致直接报错退出。
+        import split_manifest as _sm
+        man = _sm.load(root)
+        _problems = _sm.check_against_pack(man, pack)
+        if _problems:
+            raise RuntimeError(
+                "split_manifest 与 pack 不一致：\n  - " + "\n  - ".join(_problems))
+        sp = man["splits"]
+        if split == "test":               # 旧名兼容 -> dev_test
+            split = "dev_test"
+        if split not in sp:
+            raise RuntimeError("split_manifest 没有 split=%r（有 %s）"
+                               % (split, ", ".join(sp.keys())))
+        self.segs = list(sp[split])
+        print("数据源：pack=%d 段  split=%s: %d 段（manifest md5=%s）"
+              % (len(self.pack), split, len(self.segs),
+                 man.get("names_md5", "?")[:8]), flush=True)
         # 窗口索引（先在 __init__ 里读一遍长度，避免 __getitem__ 反复打开）
         self.idx = []
         for i, seg in enumerate(self.segs):
@@ -365,7 +379,11 @@ def main():
     ap.add_argument("--pack", required=True,
                     help="单文件打包数据（packio PACKv01，必填）")
     ap.add_argument("--log_every", type=int, default=20, help="每多少 step 报一次进度")
+    ap.add_argument("--deterministic", type=int, default=1,
+                    help="R15 确定性机制：cudnn deterministic=True / "
+                         "benchmark=False（0=关闭，会记进 manifest.json）")
     args = ap.parse_args()
+    set_seed.deterministic = bool(args.deterministic)
     set_seed(args.seed)
 
     cache = args.cache if os.path.isabs(args.cache) else os.path.join(HERE, args.cache)
@@ -398,10 +416,10 @@ def main():
             return 2
     if not args.hop_ms:
         args.hop_ms = float(norm.get("hop_ms", 6.0))
-    if abs(args.hop_ms - 6.0) > 1e-6:
-        print("!! 缓存 hop=%.1fms，与 features.npz 的 6ms 网格不一致："
-              "帧 t 会和 MIDI 帧错位（监督整体错位）。\n"
-              "   请用同口径 hop 重建特征与缓存" % args.hop_ms, flush=True)
+    try:
+        pk_contract.check_hop_ms(args.hop_ms, where="train_acoustic")
+    except ValueError as e:
+        print("!! %s" % e, flush=True)
         return 2
     # 归一化统计快照落 run 目录（契约 stats_md5 的指纹对象；stats 随 ckpt 走，
     # 不再依赖 cache/ 目录）
@@ -422,6 +440,14 @@ def main():
     if pack and not os.path.exists(pack):
         print("!! --pack 指定的文件不存在：%s" % pack, flush=True)
         return 2
+    # R1/R2/R17 数据指纹与运行清单：pack sha256 + split manifest md5 进
+    # 契约与 manifest.json（pack 重生成后指纹校验照样通过的缺口封住）
+    pack_sha = pk_contract.file_sha256(pack) if pack else ""
+    split_md5 = pk_contract.file_md5(os.path.join(root, "split_manifest.json"))
+    man_path = pk_contract.write_manifest(out_dir, vars(args), extra={
+        "data": {"root": root, "pack": pack, "pack_sha256": pack_sha,
+                 "split_md5": split_md5},
+        "deterministic": bool(args.deterministic)})
     ds_tr = GridDataset(cache, root, "train", args.window, args.stride, seed=1,
                         preload=bool(args.preload), vel_mode=args.vel_mode,
                         pack=pack)
@@ -560,7 +586,8 @@ def main():
                   "contract": make_contract(
                       "acoustic", model, args=vars(args),
                       stats_path=os.path.join(out_dir, "norm.json"),
-                      preset=None, model_cfg=acfg, hop_ms=args.hop_ms),
+                      preset=None, model_cfg=acfg, hop_ms=args.hop_ms,
+                      pack_sha=pack_sha, split_md5=split_md5),
                   "mean": mean_np, "std": std_np, "norm": norm,
                   "val": vm, "epoch": ep, "best": best, "history": history,
                   "opt": opt.state_dict(),
@@ -591,6 +618,8 @@ def main():
                 break
     print("DONE best val wMAE %.2f dB（选模口径=加权 MAE，与 masked_db_loss "
           "同口径）  %s" % (best, out_dir), flush=True)
+    pk_contract.finish_manifest(man_path, {
+        "result": {"best_val_wmae_db": best, "epochs_run": len(history)}})
     return 0
 
 

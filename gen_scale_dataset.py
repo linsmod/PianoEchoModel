@@ -316,6 +316,22 @@ def main():
             pass
     print("完成：ok=%d skip=%d 错=%d 用时 %.1fmin"
           % (ok, skip, err, (time.time() - t0) / 60.0), flush=True)
+    # R1 数据契约溯源：生成命令/种子/参数/生成器指纹落 <root>/gen_meta.json，
+    # audio_grid --build-cache 自动并入 pack trailer 的 norm.gen_meta
+    import pk_contract
+    _gm = {"generator": "gen_scale_dataset.py",
+           "generator_md5": pk_contract.file_md5(
+               os.path.join(HERE, "gen_scale_dataset.py")),
+           "command": " ".join(sys.argv),
+           "args": {k: v for k, v in vars(args).items()},
+           "git": pk_contract.git_info(),
+           "n_segments": len(tasks), "n_probes": len(tasks) - args.melodies,
+           "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    with open(os.path.join(out_dir, "gen_meta.json"), "w",
+              encoding="utf-8") as f:
+        json.dump(_gm, f, ensure_ascii=False, indent=2)
+    print("gen_meta 已写 %s" % os.path.join(out_dir, "gen_meta.json"),
+          flush=True)
     return 1 if err else 0
 
 

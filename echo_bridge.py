@@ -24,29 +24,42 @@ import numpy as np
 
 from inference import PianoInference
 from asio_engine import PORT_ECHO
+from pk_contract import load_profile, TOL_ON_MS  # noqa: E402
 
 
 def _perr(msg):
     """错误打到控制台：页面卡片上的错误会被下一次成功刷新掉，控制台能回看。"""
     print("[echo] %s" % msg, flush=True)
 
+
+_PROFILE = load_profile()          # R22：解码配置单一来源（decode_profile.json）
+
 DEFAULTS = {
     "seconds": 5.0,           # REC窗（REC范围）= 模型输入窗；模型就绪前
                               # 的占位，_sync_seconds 就绪后按 ckpt 窗改写
+    # 以下解码参数全部来自 decode_profile.json（R22）：线上 echo_bridge、
+    # 离线 eval_echo_gap、CLI 三处同一份默认值，不再各写各的。
     # rounds=1：真实数据实测，迭代去噪（>1 轮）会在已确定的音符上继续加正例，
     # 反而过触发/吃掉音符（帧 F1 0.746 -> 0.037，且各输入收敛到同一串音）
-    "rounds": 1,
-    "init": "zero",
+    "rounds": int(_PROFILE.get("rounds", 1)),
+    "init": _PROFILE.get("init", "zero"),
     # 提交口径：pos=只提交正例（默认，负例不写进可见上下文）；
     # all=旧口径按 |p-0.5| 提交 0/1（"不管输入都吐同样内容"的成因）
-    "commit": "pos",
-    # None = 跟随 ckpt["thr_note"]（训练时在 val 上扫出来的最优判决阈值）；
-    # 填数字则强制覆盖（自动 pos_weight 让概率压在 0.5，0.5 直出会大量误触发）
+    "commit": _PROFILE.get("commit", "pos"),
+    # None = 跟随 ckpt["thr_note"]（训练时在 calib 上扫出来的最优判决阈值，
+    # R14）；填数字则强制覆盖（自动 pos_weight 让概率压在 0.5，0.5 直出会
+    # 大量误触发）
     "thr": None,
-    "min_on": 6,
-    "min_off": 3,
+    "min_on": int(_PROFILE.get("min_on", 6)),
+    "min_off": int(_PROFILE.get("min_off", 3)),
+    # onset 迟滞双阈值回溯（hybrid 解码）：上升沿回溯到 p>=thr*on_rel，
+    # off 侧时长守恒平移；0=关闭
+    "on_rel": float(_PROFILE.get("on_rel", 0.6)),
+    "off_rel": float(_PROFILE.get("off_rel", 0.0)),
+    "agg_win": int(_PROFILE.get("agg_win", 0)),
     "lead_ms": 150,
-    "tol_ms": 50.0,
+    # 事件匹配容差（R8）：与离线 eval / CLI 同一常量（pk_contract）
+    "tol_ms": float(_PROFILE.get("tol_on_ms", TOL_ON_MS)),
     "max_notes": 400,
     "auto_gap": 0.7,        # 停手多久算一句结束
     "cooldown": 1.0,        # 两次复述的最小间隔
@@ -92,7 +105,8 @@ class EchoBridge(object):
                  else float(self.cfg["thr"])),
             min_on=int(self.cfg["min_on"]), min_off=int(self.cfg["min_off"]),
             commit=self.cfg.get("commit") or "pos",
-            on_rel=float(self.cfg.get("on_rel") or 0.6),
+            agg_win=int(self.cfg.get("agg_win") or 0),
+            on_rel=float(self.cfg.get("on_rel") or 0.0),
             off_rel=float(self.cfg.get("off_rel") or 0.0))
         # API 显式设过的REC窗（秒）；None = 没设过 -> 跟随模型整窗。
         # REC窗 = 模型输入窗（ckpt args.window × hop）：大小由模型定死，
@@ -227,7 +241,8 @@ class EchoBridge(object):
                 "model": m,
                 "cfg": {k: self.cfg.get(k) for k in
                         ("seconds", "rounds", "init", "commit", "thr", "lead_ms",
-                         "tol_ms", "max_notes", "auto_gap", "cooldown")},
+                         "tol_ms", "max_notes", "auto_gap", "cooldown",
+                         "on_rel", "off_rel", "agg_win")},
                 "last": last,
                 "batches": batches}
 
@@ -393,104 +408,22 @@ class EchoBridge(object):
         return t0
 
     # ---------------- gap ----------------
-    def _gap(self, pred, user, sr, tol_ms=None):
+    def _gap(self, pred, user, sr, tol_ms=None, tol_off_ms=None):
         """pred: 模型事件（t_sec 相对音频起点）；user: 引擎记录的按键。
 
-        note_on 的 P/R/F1 之外还算 off（止音）侧的 P/R/F1、时长 MAE，以及
-        no_off（预测起了音却整窗没有止音的音数）——没有这些，"模型该 off
-        不 off"的缺陷在线上完全看不见（on 侧 F1 再好也可能是常亮不灭）。
+        指标口径全部委托 pk_stats.gap_metrics（附录 A 唯一权威实现，与离线
+        eval_echo_gap 逐位同源，R6/R7）：on/off 侧 P/R/F1、Δt、力度 MAE、
+        时长 MAE、no_off——没有 off 侧指标，"模型该 off 不 off"的缺陷在
+        线上完全看不见（on 侧 F1 再好也可能是常亮不灭）。
         """
-        tol = float(tol_ms if tol_ms is not None else self.cfg["tol_ms"]) \
-            * sr / 1000.0
-
-        def match(pl, ul):
-            """按 (时刻, 音高) 贪心就近匹配，返回 (tp, dts, pairs)。"""
-            pl = sorted(pl)
-            ul = sorted(ul)
-            used = [False] * len(ul)
-            tp, dts, pairs = 0, [], []
-            for it in pl:
-                best, bd = -1, tol + 1
-                for i, u in enumerate(ul):
-                    if used[i] or u[1] != it[1]:
-                        continue
-                    d = abs(u[0] - it[0])
-                    if d < bd:
-                        bd, best = d, i
-                if best >= 0:
-                    used[best] = True
-                    tp += 1
-                    dts.append(bd / sr * 1000.0)
-                    pairs.append((it, ul[best]))
-            return tp, dts, pairs
-        p_on = [e for e in pred if e.get("status") == "note_on"]
-        u_on = [e for e in user if e.get("on")]
-        p = [(float(e.get("t_sec", 0.0)) * sr, int(e["note"]),
-              int(e.get("velocity", 100))) for e in p_on]
-        u = [(float(e["sample"]), int(e["note"]), int(e.get("velocity", 100)))
-             for e in u_on]
-        p.sort()
-        u.sort()
-        used = [False] * len(u)
-        tp = 0
-        dts = []
-        vels = []
-        for pt, pn, pv in p:
-            best, bd = -1, tol + 1
-            for i, (ut, un, uv) in enumerate(u):
-                if used[i] or un != pn:
-                    continue
-                d = abs(ut - pt)
-                if d < bd:
-                    bd, best = d, i
-            if best >= 0:
-                used[best] = True
-                tp += 1
-                dts.append(bd / sr * 1000.0)
-                vels.append(abs(pv - u[best][2]))
-        prec = tp / len(p) if p else 0.0
-        rec = tp / len(u) if u else 0.0
-        f1 = 2 * prec * rec / (prec + rec) if (prec + rec) > 0 else 0.0
-
-        # ---- off（止音）侧：模型 off 能力的直接度量 ----
-        p_off = [(float(e.get("t_sec", 0.0)) * sr, int(e["note"]))
-                 for e in pred if e.get("status") == "note_off"]
-        u_off = [(float(e["sample"]), int(e["note"]))
-                 for e in user if not e.get("on")]
-        off_tp, off_dts, off_pairs = match(p_off, u_off)
-        off_prec = off_tp / len(p_off) if p_off else 0.0
-        off_rec = off_tp / len(u_off) if u_off else 0.0
-        off_f1 = 2 * off_prec * off_rec / (off_prec + off_rec) \
-            if (off_prec + off_rec) > 0 else 0.0
-        # 时长 MAE：on、off 都匹配上的音，比较 (off - on) 的时长
-        pon = {}
-        for pt, pn, _pv in p:
-            pon.setdefault(pn, []).append(pt)
-        uon = {}
-        for ut, un, _uv in u:
-            uon.setdefault(un, []).append(ut)
-        durs = []
-        for (p_off_t, pn), (u_off_t, _un) in off_pairs:
-            pons = [t for t in pon.get(pn, []) if t <= p_off_t]
-            uons = [t for t in uon.get(pn, []) if t <= u_off_t]
-            if pons and uons:
-                durs.append(abs((p_off_t - max(pons))
-                                - (u_off_t - max(uons))))
-        # no_off：预测起了音、整窗却没有对应止音的音数（模型缺陷的直接计数）
-        off_notes = {n for _t, n in p_off}
-        no_off = sum(1 for _t, n, _v in p if n not in off_notes)
-        return {"pred_notes": len(p), "gt_notes": len(u), "matched": tp,
-                "precision": round(prec, 4), "recall": round(rec, 4),
-                "f1": round(f1, 4),
-                "dt_ms": round(float(np.mean(dts)), 1) if dts else None,
-                "vel_mae": round(float(np.mean(vels)), 1) if vels else None,
-                "off_f1": round(off_f1, 4),
-                "off_recall": round(off_rec, 4),
-                "off_dt_ms": round(float(np.mean(off_dts)), 1)
-                if off_dts else None,
-                "dur_mae_ms": round(float(np.mean(durs)) / sr * 1000.0, 1)
-                if durs else None,
-                "no_off": no_off}
+        import pk_stats
+        return pk_stats.gap_metrics(
+            pred, user, sr,
+            tol_on_ms=float(tol_ms if tol_ms is not None
+                            else self.cfg["tol_ms"]),
+            tol_off_ms=float(tol_off_ms if tol_off_ms is not None
+                             else self.cfg.get("tol_off_ms")
+                             or self.cfg["tol_ms"]))
 
     # ---------------- 主流程 ----------------
     def trigger(self, play=True, auto=False, request_id=None,

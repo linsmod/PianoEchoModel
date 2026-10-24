@@ -17,7 +17,8 @@
    [note,onset,vel,pedal,mel_in,cqt_in]   (划分/归一化/统计指纹)
         │                                         ▲
         │ audio_grid.py --build-cache             │
-        │ (CQT 3bin/半音 295 bin, hop=5ms, 清 NaN)│
+        │ (CQT 3bin/半音 295 bin, hop=6ms, 清 NaN)│
+        │ norm 嵌 pack trailer（不再写 norm.json）│
         ▼                                         │
    cache/grid_<set>/*.npz + norm.json ────────────┘
         │
@@ -117,7 +118,11 @@ trainlog.setup(out_dir)      # stdout/stderr 同时进 runs/<stage>/<tag>/train.
 - 换 tag = 从头训；要热启动上一阶段的权重用 `--init`（如 stageB 吃 stageA 的 `best.pt`），那不是 resume。
 - 换了数据/架构/统计（AGENTS.md §2 四种"模型变了"）时不要 resume 旧 last.pt，直接新 tag。
 
-### 4.4 现行基线命令（全量数据，2026-10 起）
+### 4.4 旧基线命令（ardour8 全量数据，5ms 时代——**已过期，仅留档**）
+
+> 2026-10 起 seoul_aug 管线统一 hop=6ms，norm 嵌 pack trailer（不再写
+> cache/norm.json），数据切分读 split_manifest.json（R2）。本节命令是
+> 5ms 旧口径的留档，现行链路照 AGENTS.md §3.0 六步走。
 
 缓存：`cache/grid_prog_all`（5280 段，hop=5ms，norm.json 全量统计）：
 
@@ -153,7 +158,7 @@ H:\Python\Python310\python.exe train_stageB.py --root dataset/ardour8/progressio
 ## 5. 每个场景的固定出口（和 §1 落盘规则对齐）
 
 - S1 → `dataset/ardour8/**` + 各自 `manifest.json`/`dataset_stats.json`
-- S2 → `cache/grid_<set>/`（hop 必须 5ms）
+- S2 → pack（`F:\packs\<set>.pack`，hop 必须 6ms，norm/norm_scope 嵌 trailer；旧 cache/ 目录模式仅遗留链路）
 - S3 → `runs/{stageA,stageB,acoustic,bridge}/<tag>/`（`train.log`、`contract`、`last.pt` 可 `--resume`，见 §4）
 - S4 → 指标 JSON 放**被评估 ckpt 的同目录**
 - S5/S6 → 无磁盘产物（除 `recordings/`）

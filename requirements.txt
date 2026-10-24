@@ -1,1 +1,9 @@
-numpy>=1.20
+# PianoLLM 训练/评测链路真实依赖（R17：两侧补齐到具体版本）
+# 训练环境：H:\Python\Python310（python 3.10.7 / torch 2.6.0+cu126 / GTX 1080 Ti 实测）
+numpy==2.2.4
+torch==2.6.0            # +cu126 wheel；CPU 亦可跑（device=cpu）
+pretty_midi==0.2.10     # infer_stageB.write_midi / roll 导出
+matplotlib==3.10.0      # eval_acoustic_png 可视化（其余链路不依赖）
+
+# 服务端（server.py + 页面）为纯标准库（http.server/socketserver/threading），
+# 不在本清单；VST/ASIO 宿主走 pythonnet/ctypes 的本机库，见 INFRA.md。

@@ -1,0 +1,106 @@
+# PK 合规改造说明（PianoLLM @ 9bfcec3 → 合规化改造）
+
+- 日期：2026-10-24
+- 依据：《docs/PK_规范_v1.0.md》（R1–R24）、《docs/PK_运作手册_v1.0.md》、《docs/PK_评比评测报告模板_v1.0.md》
+- 范围：本仓库（PianoLLM 队）侧的全部 P0 代码/数据改造；委员会流程项（W0.x/W1.x 中需要主席/对方的动作）与下一轮数据扩量（R4/R5）单列于文末「待办」。
+
+## 0. 指纹登记（报告第 0 节 / 中检对账用）
+
+| 项 | 值 |
+|---|---|
+| 规范文档 md5（docs/PK_规范_v1.0.md） | `3ff7a7c2ac155b41532e4fded6762478` |
+| 模板 md5（docs/PK_评比评测报告模板_v1.0.md） | `eab27141208164581ba98de2704a2fa4` |
+| 运作手册 md5（docs/PK_运作手册_v1.0.md） | `d5c2ae29a917e9351ff78512b8eb11df` |
+| pk_contract.py md5（双库必须同源） | `f406ce6cee16edd430904b2e0cb72d1e` |
+| decode_profile.json md5 | `89a5254db06511cc6f584391e7eeb98d` |
+| golden_expected.json md5 | `17efd33e0548eca792b13b8b140292b1` |
+| golden_gt.json md5 | `0ecf3b5783ff779c7c1c5188a464b3eb` |
+| golden_inputs.npz md5 | `f6060a0a5e3acede2933b20d2dab2d1f` |
+| scale12b pack sha256（norm 收窄重打后） | `9c36d17216d1a5d2182f74c72a34b40f5a4a6366746abc386e63f8b1eadbed2d` |
+| scale7b pack sha256（norm 收窄重打后） | `9a60e688fd3a01c0a491c815435aaa5f935eb4350743bd8509433748ea7c937b` |
+| scale12b split_manifest md5 | `d56625c26d36d754a525ef2ee530f689` |
+| scale7b split_manifest md5 | `1ec9dacae42224a723d6183e1dcbc445` |
+
+> 注意：pack 收窄重打（W2.3/R3）只重写 trailer，数据区不动，但 **pack_sha256
+> 会变**——以上是重打后的最终值，委员会登记以此为准，重打前旧值作废。
+
+## 1. 落地的 R 条款（P0）
+
+| R# | 内容 | 实现 |
+|---|---|---|
+| R1 | 数据契约与哈希 | `pk_contract.file_sha256`；ckpt 契约新增 `pack_sha256`/`split_md5`（`ckpt_meta.make_contract`）；生成器命令/种子/指纹经 `<root>/gen_meta.json` 嵌入 pack trailer（`gen_scale_dataset` + `audio_grid --gen-meta`） |
+| R2 | 切分单一权威 | `split_manifest.py`（生成/校验/对账）；`train_acoustic.GridDataset`、`train_bridge.BridgeDataset`、`eval_echo_gap` 全部改读 `<root>/split_manifest.json`，与 pack 段集强对账，缺失/不一致直接报错；旧「排序 90/5/5」「glob+tail」三套定义废除。已生成 scale12b/scale7b/scale7 三份 manifest（探针 p* 恒归 dev_test） |
+| R3 | norm 防泄漏 | `audio_grid --build-cache --split-manifest`（构建时只累计 train+val + 嵌 norm_scope）；`pack_stats --stamp --split-manifest`（存量 pack 收窄重打）。**scale12b/scale7b.pack 已重打并通过 norm_scope 审计**（scope=540 段 = manifest train+val） |
+| R6 | schema v2 | `eval_echo_gap` 输出附录 B v2（schema/created_at/git/ckpt/decode/match/data/env/rows/mean/micro/coverage/mcnemar/worst）；版本化输出目录 `runs/bridge/<tag>/eval/<UTC>_<decode标签>/echo_gap.json` + `latest.json` 指针，禁止覆盖历史；指标/匹配/汇总唯一实现在 `pk_stats.py` |
+| R7 | golden 一致性 | `tests/golden/`（确定性合成输入 + 期望值）；`test_golden_parity` 逐位对齐；`_make_golden.py` 为再生成入口。对角自检（S6）按 R7 容差 0.005 执行 |
+| R8 | 容差统一 50ms | `pk_contract.TOL_ON_MS/TOL_OFF_MS=50`；线上 `_gap`、离线 eval、CLI 三处同源；eval json `match` 字段可对账；硬编码 100ms 已清除（`train_bridge.event_f1` 默认容差同步 50ms） |
+| R9 | 覆盖率显式 | `pk_stats.summarize`：coverage（n_eval/n_skip/n_events/no_off_total/null_cells+段名）；全错 fixture 测试 `test_eval_coverage` |
+| R11 | 统计效力 | bootstrap 95% CI 内嵌 mean（段级重采样 1000 次，A.4）；McNemar（GT 检出配对 + 误报侧）在 `pk_stats.mcnemar` + CLI（`pk_stats.py a.json b.json`）；3 seeds 属运行规程（`SEEDS=(1234,2345,3456)` 已入契约） |
+| R13 | 多种子产物 | 目录约定 `<tag>_s<seed>`；选模规则唯一并写入 manifest.json（`pk_contract.SELECTION_RULE`：val 事件级 F1 @ calib 阈值） |
+| R14 | 选模/校准分离 | `train_bridge`：THR_SWEEP 只跑 **calib** loader；val 只算「事件级 F1 @ calib 阈值」用于 best/早停；dev_test 只读。校准曲线每 epoch 记进 history（`calib_ev_f1_by_thr`） |
+| R15 | 确定性机制 | `set_seed` 统一开 cudnn deterministic/benchmark=False（`--deterministic 0` 可关并记 manifest）；`test_determinism_smoke` 同 seed 两跑 history 逐位一致 |
+| R16 | 阈值旁路封堵 | `infer_stageB` CLI `--thr_note` 默认 None → 跟随 `ckpt["thr_note"]`（显式给数字才覆盖）；PianoInference/echo_bridge 原本已跟随 |
+| R17 | 运行清单 | `pk_contract.write_manifest/finish_manifest`：训练/评测自动落盘 manifest.json（python/torch/cuda/cudnn/gpu/hostname/pip/git+dirty/args/pack_sha256/split_md5/起止时间）；requirements.txt 补齐真实版本；缺指纹的评测无效（manifest 随 eval 目录落盘） |
+| R18 | run_checks + 修复腐化 | `run_checks.ps1`（红线测试全量 + pk_contract/profile 指纹 + split/norm_scope 审计 + thr_note 存在性）；`eval_acoustic_png.py` 的 `ds.pairs` 必崩引用已修（改按 pack 段名搜） |
+| R19 | 红线测试化 | 8 项全部落地：denoise_proto（已有）、thr_calibration（新）、f16_feature_parity（新）、hop_mismatch_raises（新）、packio_roundtrip（新）、gain_sig_mismatch（新）、eval_coverage（新）、golden_parity（新） |
+| R21 | 延迟协议 | eval 先跑 `--warmup 10`（丢弃）再全量计时；rows[*].ms 齐全；p50/p95/max 由 rows 复算入 mean |
+| R22 | 解码单一来源 | `decode_profile.json` + `pk_contract.load_profile`：echo_bridge / eval_echo_gap / infer_stageB / PianoInference 四处默认值同源；profile_md5 嵌 eval json；decode_label 进输出目录名 |
+| R24 | 提交包 | `make_submission.py` 按 R24 结构组装（ckpt×seeds+manifest、profile、v2 echo_gap、report 骨架、code_sha.txt） |
+
+## 2. 口径变化（与旧数字对比须知）
+
+1. **匹配算法微调**：附录 A.2 规定候选按 |Δt| 升序贪心配对、off 只在 on
+   已配对的键上评估；旧 `_gap` 是「按预测顺序就近配、off 全集评估」。线上
+   页面与离线 eval 同步切到新口径（同一实现 `pk_stats.gap_metrics`），旧
+   报告数字与新数字**不可直接比**（偏差通常在 1e-3 量级）。
+2. **dev_test 变了**：R2 生效后评测段集 = manifest 的 dev_test（scale12b：
+   48 段 = 12 探针 + 36 旋律段），与旧「排序尾部 31 段」不同。**AGENTS.md
+   §4.3 的验收线数字（on F1 0.956 等）是旧口径旧段集，作为历史参照保留；
+   新基线须在新 dev_test 上用 v2 口径重新跑一次**（S5）。
+3. **hop 常量 5.0→6.0**：`ckpt_meta.ECHO_HOP_MS`、`inference.HOP_MS` 统一
+   引用 `pk_contract.HOP_MS=6.0`。5ms 旧数据集的 ckpt 在 verify 中会得到
+   hop warning（此前是 6ms ckpt 被警告，方向反了）。
+4. **THR_SWEEP 挪到 calib**：新训练的 `thr_note` 在 calib 上扫出；旧 ckpt
+   的 thr_note 是旧 val 口径扫的（信息保留在各自 history 里，不追溯）。
+
+## 3. 新基线（v2 口径，scale12b_b1 @ ep19，dev_test 全量 48 段）
+
+2026-10-24 全量自评（`runs/bridge/scale12b_b1/eval/20261024T125316Z_…/echo_gap.json`）：
+
+| 指标 | 值 |
+|---|---|
+| on F1 | **0.954**（P 0.944 / R 0.969），95%CI [0.935, 0.971] |
+| Δt | 5.6ms（CI [5.0, 6.3]） |
+| 力度 MAE | 3.0 |
+| off F1 | 0.571（recall 0.583） |
+| dur MAE | 44.5ms |
+| no_off | 1/289 |
+| 延迟 | p50 34ms / p95 52ms / max 54ms |
+
+**off F1 与历史 0.825 的差距归因（A/B 实证，非匹配算法退化）**：同一段集、
+同一推理输出，只改容差——
+```
+tol 50ms: off_f1=0.604  on_f1=0.967
+tol100ms: off_f1=0.920  on_f1=0.974
+```
+历史验收线（on F1 0.956 / off 0.825）是在**离线 100ms 容差**（G3 的旧口径）
+下测的；R8 统一到与线上一致的 50ms 后，off 边界真实误差（off_dt ~30-45ms）
+就贴着容差线，off 指标自然回落。**推论**：在统一 50ms 口径下想达委员会
+off F1 ≥0.80 的否决门槛，off 定时精度需再压 ~20ms——这是下一轮模型改进
+的明确目标（off 回溯 off_rel / dur 头精调方向），不是本轮合规改造引入的
+回归（on 侧 0.954 与历史 0.956 同水平）。
+
+## 4. 待办（委员会流程项 / 下一轮数据）
+
+- [ ] W0.1 回执：本文件 + 三份文档的 md5 回传委员会（W0.2 异议窗口 48h）。
+- [ ] W1.1/W1.3：`pk_contract.py` 与 golden vectors 与 py-asio-sse 侧对齐
+      （md5 互认；golden 由顾问参考实现复核后双库分发）。
+- [ ] W2.1（R4/R5）：scale25b 造数（C3–B5 两八度、≥1000 段、8 档力度、
+      2 音和弦/踏板/连击/跨八度/纯静音段，探针 ≥8 类×≥3 段）——生成器
+      `gen_scale_dataset.py` 需扩 `--scale 25` 与新探针类，**主席在场见证**
+      渲染后 pack_sha256 登记封存。
+- [ ] W2.2：split_manifest 由委员会脚本执行封存（本仓库脚本已就绪）。
+- [ ] S3 起训练按 `<tag>_s<seed>` 三种子跑（SEEDS 已入契约）。
+- [ ] R23 盲测集：委员会封存，本仓库无动作。
+- [ ] 存量 ckpt（music_c1/c2、scale7_b1/b2、scale7b_b1）无 thr_note：
+      run_checks 有提示，正式提交只用新链路重训的 ckpt。

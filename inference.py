@@ -24,14 +24,22 @@ import time
 
 import numpy as np
 
+from pk_contract import HOP_MS as _PK_HOP_MS, load_profile  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-HOP_MS = 5.0
+# hop 兜底常量 = pk_contract.HOP_MS（6ms）：只在 ckpt 契约没记 hop 时用
+# （R20/G13：旧 5.0 常量与现行 6ms 管线冲突，已废除）
+HOP_MS = _PK_HOP_MS
+_PROFILE = load_profile()      # R22：解码默认值单一来源（decode_profile.json）
 
 
 class PianoInference(object):
-    def __init__(self, ckpt=None, stats=None, device=None, rounds=1, init="zero",
-                 thr=None, min_on=6, min_off=3, hop_ms=None, chunk=1024,
-                 commit="pos", agg_win=0, on_rel=0.0, off_rel=0.0):
+    def __init__(self, ckpt=None, stats=None, device=None, rounds=None,
+                 init=None, thr=None, min_on=None, min_off=None, hop_ms=None,
+                 chunk=1024, commit=None, agg_win=None, on_rel=None,
+                 off_rel=None):
+        # 解码默认值 = decode_profile.json（R22）：线上 echo_bridge、离线
+        # eval、CLI 三处同一份；调用方显式传参才覆盖
         self.ckpt = ckpt or os.path.join(
             "runs", "stageB", "prog_audio2", "best.pt")
         self.stats = stats or os.path.join(
@@ -40,24 +48,31 @@ class PianoInference(object):
         # rounds=1 + commit="pos"（2026-10-24 实测）：迭代去噪里"先提交负例"
         # 会把可见上下文变成一片静音，模型据此把后面的音符也判静音，
         # 不同输入最终收敛到同一串音（真实模型帧 F1 0.746 -> 0.037）。
-        self.rounds = int(rounds)
-        self.init = init
-        self.commit = commit
+        self.rounds = int(_PROFILE.get("rounds", 1)
+                          if rounds is None else rounds)
+        self.init = _PROFILE.get("init", "zero") if init is None else init
+        self.commit = (_PROFILE.get("commit", "pos")
+                       if commit is None else commit)
         # hybrid 解码（2026-10-24 对照实验）：>0 时 note 概率先乘滑窗聚合先验
         # 再过阈值——on/off 仍走边沿 + thr 校准，不增加前向轮数。0=关闭。
-        self.agg_win = int(agg_win)
+        self.agg_win = int(_PROFILE.get("agg_win", 0)
+                           if agg_win is None else agg_win)
         # onset 回溯吸附（迟滞双阈值）：>0 时每个上升沿向前回溯到第一个
         # p >= thr*on_rel 的帧，抵消高判决阈值造成的起音滞后。0=关闭。
-        self.on_rel = float(on_rel)
+        self.on_rel = float(_PROFILE.get("on_rel", 0.0)
+                            if on_rel is None else on_rel)
         # off 侧对称回溯：下降沿回溯到第一个 p <= thr*off_rel 之后的帧。
-        self.off_rel = float(off_rel)
-        # 判决阈值：显式给了就用它；否则跟随 ckpt["thr_note"]（训练时在 val 上
-        # 扫出来的最优阈值）。自动 pos_weight 让正例概率压在 ~0.5 附近，0.5
-        # 直出会大量误触发（事件 F1 0.65 vs 0.9 的 0.97）。
+        self.off_rel = float(_PROFILE.get("off_rel", 0.0)
+                             if off_rel is None else off_rel)
+        # 判决阈值：显式给了就用它；否则跟随 ckpt["thr_note"]（训练时在
+        # calib 上扫出来的最优阈值，R14/R16）。自动 pos_weight 让正例概率
+        # 压在 ~0.5 附近，0.5 直出会大量误触发（事件 F1 0.65 vs 0.9 的 0.97）。
         self._thr_user = None if thr is None else float(thr)
         self.thr = 0.5 if self._thr_user is None else self._thr_user
-        self.min_on = int(min_on)
-        self.min_off = int(min_off)
+        self.min_on = int(_PROFILE.get("min_on", 6)
+                          if min_on is None else min_on)
+        self.min_off = int(_PROFILE.get("min_off", 3)
+                           if min_off is None else min_off)
         # 特征/事件换算的 hop：显式传入 > ckpt 契约 > 模块常量（5ms 旧管线）
         self._hop_override = float(hop_ms) if hop_ms else None
         self.hop_ms = self._hop_override or HOP_MS
@@ -88,6 +103,7 @@ class PianoInference(object):
         self.epoch = None            # 在用模型的训练 epoch（ckpt 里记录的）
         self._reloading = False
         self.compat = None           # 最近一次校验结果（ckpt 契约）
+        self.contract_md5 = None     # 在用模型的契约 md5（评测 json 用）
         self._watch = None
         self._watch_thread = None
 
@@ -198,12 +214,17 @@ class PianoInference(object):
         max_seconds = (max_frames * (hop or self.hop_ms) / 1000.0
                        if max_frames else None)
         thr_note = ck_cpu.get("thr_note")
+        # 契约 md5（评测 json 的 ckpt 块用）：契约内容变一改就换指纹
+        from pk_contract import text_md5
+        con_md5 = text_md5(json.dumps(ck_cpu.get("contract") or {},
+                                      sort_keys=True, ensure_ascii=False))
         del ck_cpu
         return {"torch": torch, "model": model, "device": dev,
                 "denoise": denoise, "frames_to_events": frames_to_events,
                 "stats": stats, "sec": time.time() - t0, "epoch": ep,
                 "hop_ms": hop, "max_frames": max_frames,
-                "max_seconds": max_seconds, "thr_note": thr_note}
+                "max_seconds": max_seconds, "thr_note": thr_note,
+                "contract_md5": con_md5}
 
     def _swap(self, new):
         """把新模型换上去（锁内）：正在跑的推理用旧模型跑完，之后的请求用新的。"""
@@ -220,6 +241,7 @@ class PianoInference(object):
             self.error = ""
             self._loaded_sig = self._file_sig()
             self.epoch = new["epoch"]
+            self.contract_md5 = new.get("contract_md5")
             self.max_frames = new.get("max_frames")
             self.max_seconds = new.get("max_seconds")
             # 去噪分块也收进训练窗：块内位置 0..window-1 才全在训练分布内

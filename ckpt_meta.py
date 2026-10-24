@@ -31,10 +31,14 @@ import json
 import os
 import time
 
+from pk_contract import HOP_MS as _PK_HOP_MS  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FORMAT = 1
 ECHO_STAGE = "B"          # 复述只接受「音频条件」模型
-ECHO_HOP_MS = 5.0
+# hop 唯一事实源 = pk_contract.HOP_MS（6ms，R20/G13：旧 5.0 常量与训练强制
+# 6ms 冲突已废除；5ms 旧数据集的 ckpt 在 verify 里给出 warning）
+ECHO_HOP_MS = _PK_HOP_MS
 ECHO_N_VEL = 32
 
 # 训练口径超参：这些键「变了 = 同架构同数据训出来的模型也不可直接对比/
@@ -119,8 +123,13 @@ def hparams_sig(hp):
 
 
 def make_contract(stage, model, args=None, stats_path=None, preset=None,
-                  model_cfg=None, hop_ms=ECHO_HOP_MS, extra=None):
-    """训练侧调用：生成要写进 ckpt 的契约。"""
+                  model_cfg=None, hop_ms=ECHO_HOP_MS, extra=None,
+                  pack_sha=None, split_md5=None):
+    """训练侧调用：生成要写进 ckpt 的契约。
+
+    pack_sha/split_md5（R1/R2）：训练数据 pack 的 sha256 与切分清单 md5——
+    pack 重生成后旧指纹校验照样通过的缺口（G6）由此封住；评测 json 与
+    报告第 2 节对账委员会登记值用。"""
     sd = model.state_dict() if hasattr(model, "state_dict") else {}
     gsig, ginfo = gain_info()
     hp = hparams_from_args(args)
@@ -148,6 +157,10 @@ def make_contract(stage, model, args=None, stats_path=None, preset=None,
         "hparams_sig": hparams_sig(hp),
         "trained_at": round(time.time(), 3),
     }
+    if pack_sha:
+        c["pack_sha256"] = pack_sha
+    if split_md5:
+        c["split_md5"] = split_md5
     if extra:
         c.update(extra)
     return c
@@ -266,6 +279,12 @@ def verify(ck, stats_path=None, expect_stage=ECHO_STAGE, need_torch=True):
     elif not ck_sig:
         warnings.append("旧 ckpt 没记录渲染标定（gain_sig），"
                         "无法确认训练数据的绝对电平尺度")
+
+    # 6.5) 数据契约指纹（R1/R2，信息项不告警）：新契约带 pack_sha256 与
+    # split_md5（评测 json/报告对账委员会登记值用）；旧 ckpt 没有属正常
+    for k in ("pack_sha256", "split_md5"):
+        if con.get(k):
+            info[k] = con[k]
 
     if not con:
         warnings.append("旧 ckpt 没有契约字段，只能按架构判断（建议重训）")

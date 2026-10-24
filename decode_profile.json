@@ -1,0 +1,25 @@
+{
+  "schema": "decode_profile/v1",
+  "mode": "denoise",
+  "rounds": 1,
+  "commit": "pos",
+  "init": "zero",
+  "thr": null,
+  "on_rel": 0.6,
+  "off_rel": 0.0,
+  "agg_win": 0,
+  "off_from": "edge",
+  "min_on": 6,
+  "min_off": 3,
+  "tol_on_ms": 50.0,
+  "tol_off_ms": 50.0,
+  "_notes": {
+    "rounds/commit": "复述协议红线（AGENTS.md §4.3-4）：rounds=1 + commit=pos；迭代提交负例会造出「可见全 0」上下文，实测帧 F1 0.746->0.037",
+    "thr": "null=跟随 ckpt['thr_note']（train_bridge 在 calib split 上扫出的最优判决阈值）；显式数字才覆盖（R16）",
+    "on_rel/off_rel": "onset 迟滞双阈值回溯（2026-10-24 hybrid 解码）：上升沿回溯到 p>=thr*on_rel，off 侧时长守恒平移；0=关闭",
+    "agg_win": "滑窗聚合先验重打分（>0 开启）；0=关闭",
+    "off_from": "edge=note 下降沿（实测 off F1 0.89 vs dur 派生 0.52）；dur=时长头派生（旧口径）",
+    "tol_*_ms": "事件匹配容差（R8）：线上/离线/CLI 三处统一取 pk_contract.TOL_ON_MS/TOL_OFF_MS",
+    "变更规则": "改这里 = 改三个入口的默认行为；须双库同步并记录到评测报告第 0 节"
+  }
+}
