@@ -69,6 +69,11 @@ else:
 # 缺校准只列入报告第 0 节声明，不判 run_checks 失败（存量 ckpt 过渡期）
 Write-Host ""
 
+# tag 命名规范（AGENTS §8）：正则 + 数据集登记表 + role/目录一致性（强制）
+Write-Host "== taglint（run tag 命名规范，AGENTS §8）"
+& $py taglint.py --scan 2>&1 | Select-Object -Last 2
+if ($LASTEXITCODE -ne 0) { $failed += "tag 命名规范（taglint --scan）" }
+
 if ($failed.Count -gt 0) {
     Write-Host "!! run_checks 失败：$($failed -join ', ')"
     exit 1

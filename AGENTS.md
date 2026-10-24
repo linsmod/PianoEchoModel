@@ -253,6 +253,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `trainlog.py` | stdout/stderr tee 进 run 目录 `train.log` |
 | `model_index.py` | 扫 `runs/**/*.pt` 给页面列表（含兼容性判定） |
 | `check_ckpts.py` | CLI：按「能否直接用于复述」列出所有 ckpt |
+| `taglint.py` | run tag 命名规范校验（AGENTS §8）：正则 `^.+_[ab]\d+(-\w+)?(_s\d+)?$` + 数据集特征字母登记表 `DATASETS` + role 位/目录一致性；`--scan` 扫 runs/，**run_checks 集成（不合规=红）** |
 | `inference.py` | 复述推理（加载/热替换/`infer(pcm)`）。三个硬口径：① 特征先落 **float16** 再归一化（训练侧 pack 就是 f16；float32 直算会让 std 极小的 bin 放大千级噪声，实测把上行音阶全判成 C4）；② note 判决阈值跟随 `ckpt["thr_note"]`（train_bridge 在 **calib** 上扫出来的，R14/R16），显式传 thr 才覆盖；③ 解码默认值读 `decode_profile.json`（R22）。**CR2 runner 接口的参考适配基于它——动接口须过 intake/canary 一致性（H2/H4）** |
 | `infer_stageB.py` | `denoise`（rounds=1 + commit=pos，见 4.3 第 4 条）+ `frames_to_events`（off 默认走 note 下降沿 `off_from="edge"`：实测 off F1 0.89 vs dur 派生 0.52；边沿求解已向量化，推理 137→42ms/段）。CLI `--thr_note` 默认跟随 ckpt（离线旁路已封堵，R16） |
 
@@ -359,3 +360,54 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 - **Warm Start（跨 tag 初始化，≠ --resume 续训）**：只改日志/history 格式
   且模型结构兼容时，可用 `train_acoustic --init <旧tag>/last.pt --ft_lr <lr>`
   从既有权重起步（历史示例见 git 旧 README，原命令工作目录已失效）。
+
+---
+
+## 8. run tag 与数据集命名规范（2026-10-25 定，taglint 正则校验强制）
+
+新训练 run 的 tag 一律：
+
+```
+<dataset>_<role><gen>[-<variant>][_s<seed>]
+```
+
+**字母含义**（role 位固定，只有以下两个）：
+
+| 字母 | 含义 | 产物位置 |
+|---|---|---|
+| `a` | **a**coustic 声学代理（`train_acoustic`） | `runs/acoustic/<tag>/` |
+| `b` | **b**ridge ECHO 主模型（`train_bridge`） | `runs/bridge/<tag>/` |
+| `<gen>` 数字 | 谱系代数：换数据版本 / 换 proxy / 改 model_cfg 才 +1 | — |
+| `-<variant>` | 消融/尝试短标签（`-e200`/`-lam03`/`-d384`），**不占代数位** | 写进该 run 的 manifest.json |
+| `_s<seed>` | R11 正式种子（`pk_contract.SEEDS`=1234/2345/3456） | 正式提交/多种子宣称 |
+
+**解析规则（消歧关键）**：从右往左——先剥 `_s<seed>`，再剥 `-variant` 与
+`_<role><gen>`，剩余**全部**是数据集名。数据集名可含下划线与自己的代数/
+特征字母（`scale7b`、`scale12h`、`chroma12v2`），永远在数据集名内部，
+与 role 位不冲突。
+
+**数据集特征字母必须登记**（先登记、再开训；`taglint.py` 的 `DATASETS`
+表与本表同步维护）：
+
+| 数据集名 | 特征字母 | 含义 | 状态 |
+|---|---|---|---|
+| `scale7` | —（无标记 = 第一代 v1 profile） | 紧贴、固定力度 | 已归档 `H:\pk_archive` |
+| `scale7b` | `b` | 第二代数据集口径（v2 profile：音间留隙 60–120ms、4 档力度） | 现行（run_checks 审计依赖） |
+| `scale12b` | `b` | 同 `scale7b`，12 半音 | 现行 |
+| `scale12h` | `h` | **h**alf：训练集减半精选（`curation_plan.json` 溯源） | 实验 |
+| `single` | — | 单音训练集 | 现行 |
+| `music` | — | 组合生成音乐（music_composed 链） | 归档 |
+| `chroma12` | —（升版用 `v2` 后缀，如 `chroma12v2`） | chroma12 轮场景族数据集 | 待生成 |
+
+**校验（强制）**：正则 `^.+_[ab]\d+(-\w+)?(_s\d+)?$`；`taglint.py` 校验
+正则 + 数据集登记表 + role 位与所在目录一致性，`--scan` 扫 `runs/`，
+**已集成 run_checks（不合规 = 提交门红）**。
+
+纪律：
+1. 代数位只留给谱系迭代；消融一律 `-variant`，且参数写进该 run 的
+   manifest.json 可追溯；
+2. 历史 tag 不回改（eval json / ckpt 契约引用路径）；存量孤例
+   `music_c1`/`music_c2`（c=bridge 规范前字母）在 taglint 白名单，
+   **只许存量、不许新增**；
+3. 未登记的数据集前缀（含新特征字母）直接 FAIL——新数据集先在本表与
+   `taglint.DATASETS` 登记，再开训。
