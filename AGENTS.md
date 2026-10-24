@@ -1,28 +1,50 @@
 # AGENTS.md
 
-一些旧例或约束
+仓库操作规则。本仓库**双角色**：委员会 harness 源 + 参赛方工作区（见 §0）。
+
+---
+
+## 0. 角色声明与文档层级
+
+本仓库身兼两职：**委员会 harness 源**（口径与评测代码的权威实现，动它 = 动标准）
++ **参赛方工作区**（模型研发、造数、提交）。
+
+上位治理文档（冲突时以上位为准；本文件是仓库层实施规则）：
+
+| 文档 | 管什么 | 位置（权威源 / 本仓库拷贝） |
+|---|---|---|
+| chroma12 评比内容定义 v1.0（CR） | 评什么：场景族、指标、门槛 | `F:\ModelPK-chroma12v1\` / `docs/PK_chroma12_内容定义_v1.0.md` |
+| chroma12 运作模式建议 v1.0（OM） | 怎么运转：提交、反馈、榜单、双角色治理 | `F:\ModelPK-chroma12v1\` / `docs/PK_chroma12_运作模式_v1.0.md` |
+| chroma12 harness 建设方案 v1.0（H） | 用什么代码保证：三层架构、版本发布 | `F:\ModelPK-chroma12v1\` / `docs/PK_chroma12_harness建设方案_v1.0.md` |
+| PK 规范 v1.0（R1–R24） | 历史规范，继续有效 | `docs/PK_规范_v1.0.md` |
+
+接手任务先判断角色（§5）；**动 §4.1A 口径/评测层文件之前先看其义务三件套**。
 
 ---
 
 ## 1. 数据放哪
 
-声学模型 runs/acoustic/<tag> 
+声学模型 runs/acoustic/<tag>
 主模型 runs/bridge/<tag>
 输入数据 dataset/ 也放预处理后的输入数据
 
-
 一切"训练/评估产生的文件"只允许落在下面这些位置，**不许散落到项目根目录**：
+
+| 用途 | 位置 | 产物 / 规则 |
+|---|---|---|
 | 主模型 + 声学桥接 | `runs/bridge/<tag>/` | 同上 + `echo_gap.json`（`eval_echo_gap.py` 的输出） |
 | 声学代理 | `runs/acoustic/<tag>/` | 同上 |
 | 数据集（单音） | `dataset/single/<段名>/` | `out.wav` `events.jsonl` `meta.json` `features.npz`；段名与内容无关（train/val 按段名排序切分，名字按音高排会让 val 全是最高音） |
-| 数据集（scale 最小判定集） | `dataset/scale7b|scale12b/<段名>/` | `out.wav` `events.jsonl` `meta.json` + `dataset_stats.json`（pack_stats 生成）；m*=train/val、p*=探针必落 test |
+| 数据集（scale 最小判定集） | `dataset/scale7b\|scale12b/<段名>/` | `out.wav` `events.jsonl` `meta.json` + `dataset_stats.json`（pack_stats 生成）；m*=train/val、p*=探针必落 test |
 | 减半精选集（2026-10-25） | `dataset/scale12h/` | train=scale12b 精选 m*×143 + ardour8 新料 `a_prog\|a_chords`×39（679s=50.1% baseline）；val/calib/dev_test 与 scale12b 原样硬链；溯源=`curation_plan.json`+`gen_meta.json`；pack=`F:\packs\scale12h.pack` |
 | ardour8 OOD 保留集（只评不训） | `dataset/ardour8_ood/` | 48 段（与训练新料按源文件不相交）；split_manifest 仅 dev_test；`eval_echo_gap --root dataset/ardour8_ood` 量未登录泛化 |
+| chroma12 数据集（chroma12 轮，待生成） | `dataset/chroma12/` → `F:\packs\chroma12.pack` | 场景族构成与覆盖下限见内容定义 CR3；登记 pack_sha256 后按下面规则 7 管理 |
 | 旧合成数据（保留作对照） | `dataset/chords/` | 同上 |
 | 组合生成音乐（主模型数据） | `dataset/music_composed/progressions/*.mid` → `dataset/music_composed/<composed_XXXX>/` | `out.wav` `events.jsonl` `meta.json`（**不产 features.npz**，pack 时由 events.jsonl 就地派生）；`cache/norm.json` |
+| ardour8 外部素材库（按需读取） | `H:\Program Files\Ardour8\share\ardour8\media`（**项目外**） | 按需读取渲染（Progressions/Chords 可用，Beats 为鼓轨不用）；**禁整体拷入项目**——`dataset/ardour8/` 只留 README 指路 |
+| 外部/自选训练数据（申报制，CR7） | 参赛方自定 | 允许，须 `data_manifest.json`（来源/生成参数/指纹）+ gain_sig/hop 契约；**禁盲测/dev_test 派生** |
 | 实时采集 | `recordings/` | `recorder.py` 的产物 |
-| 渲染标定（项目级） | `gain_config.json` | 全局固定增益的标定记录（ref_peak/target_peak/gain/标定内容/VST/时间）；接口在 `gain_config.py` |
-
+| 渲染标定（项目级） | `gain_config.json` | 全局固定增益的标定记录（ref_peak/target_peak/gain/标定内容/VST/时间）；接口在 `gain_config.py`；**换标定 = 换数据集版本**（CR3） |
 | MIDI 时间线导出 | `recordings/roll_*.mid` | 页面卷轴传输停止时一句一档（`POST /api/roll/save`；format 0，通道 0/1 = 本页/MIDI 键盘） |
 | 复述结果导出 | `recordings/echo_*.mid` | 一次复述结果一档（`POST /api/echo/save`；通道 2 = 模型这一批的输出）——1 个结果 - 1 个文件。模型的批次边界和"句"的边界对不上，不混进 `roll_*.mid` |
 
@@ -55,11 +77,12 @@
    改动；norm 收窄重打（`pack_stats --stamp --split-manifest`）只重写 trailer
    但**也会改变 pack_sha256**——重打须在登记前完成并重新登记（scale12b/
    scale7b 已于 2026-10-24 收窄重打，最终指纹见 docs/PK_合规改造说明.md §0）。
+8. **盲测纪律（chroma12 轮）**：盲测资产（`b*` 段名、盲测 pack 指纹、生成种子）
+   只存在委员会 vault（`F:\ModelPK-chroma12v1\_vault\`），**禁入本仓库任何
+   位置**；代码与数据不引用 vault 路径；盲测窗口期 vault 只读；`pk_audit`
+   （建成后）可自扫工作区对账。
 
 ---
-
-
-该方法也可用于基于某个模型做新tag再训练，但注意确保模型格式兼容。
 
 ## 2. 先训练声学模型
 
@@ -70,6 +93,9 @@
 允许存在多个配对的声学模型+主模型，训练时给tags区分。
 
 ## 3. 常用命令
+
+（以下流程均在实现层 §4.1B；切分/pack/评测的口径由 §4.1A 定义——动口径先看
+§4.1A 的义务三件套。）
 
 ### 3.0 标准训练流程（scale 系最小判定集，从零到验收七步）
 
@@ -142,12 +168,41 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 
 ---
 
-## 4. 脚本清单（用途 + 时效）
+## 4. 脚本清单（按层归属）
 
-标注 **可能过期了** 的：跑之前先看文件头上的结论日期，或直接问用户是否还需要；
-它们**不许**被当成现行链路的依据，也不要在回答里引用其结论。
+- **4.1A 口径/评测层 = 委员会资产，动 = 动标准**。义务三件套：
+  ①指标/口径改动 golden 先行（R7：`tests/golden/` + `_make_golden.py`，报告
+  第 0 节声明）；②`run_checks.ps1` 全绿；③harness 指纹登记 + 变更流（H7：
+  双库同步 → 版本发布制；赛季中变更走规范 §5.2）。
+- **4.1B 实现层 = 参赛自由**。不变的红线只有：落盘规则（§1）与应用层兼容
+  （`server.py`+`echo_bridge.py` 实链路验证）。
+- 旧脚本（原"可能过期"清单）已归档至 `docs/脚本考古.md`，不作为现行依据。
 
-### 4.1 现行链路（有效）
+### 4.1A 口径与评测层（委员会资产）
+
+| 脚本 | 用途 |
+|---|---|
+| `pk_contract.py` | **PK 共享契约常量（双库 md5 同源，run_checks 校验）**：HOP_MS=6/TOL=50ms/SCHEMA_VERSION/SEEDS/数据集下限 + 文件指纹/env/git 助手 + `check_hop_ms` 硬闸 + `load_profile`（R20）。改常量 = 走规范 §5.2 变更流，双库同步 |
+| `pk_stats.py` | **附录 A 指标唯一实现**：事件匹配（\|Δt\| 升序贪心、off 只在 on 已配对键上评）、v2 汇总/覆盖率（None 显式）、bootstrap 95% CI、McNemar（CLI：`pk_stats.py a.json b.json`）、失败案例归因标签。线上 `_gap` 与离线 eval 都委托它（R6/R7/R9/R11） |
+| `split_manifest.py` | **切分单一权威（R2）**：生成/校验 `<root>/split_manifest.json`（train/val/calib/dev_test 段名清单，探针 p* 恒归 dev_test）；`--pack` 强对账段集；`--check --audit-norm` 做 R3 norm_scope 审计。训练侧与 eval 全部读它，缺失/不一致直接报错 |
+| `packio.py` | PACKv01 单文件读写：`PackWriter`（**唯一写入口**：续传对账/每段双 flush/结构自检）+ `PackReader`（mmap 视图）；trailer 可**内嵌整包 norm**（hop/mean/std/gain_sig/norm_scope，随 pack 走，训练/推理不用再找 cache/norm.json），`stamp_norm()` 给旧 pack 补录（只重写尾部 JSON）；`pack_dataset()` 是旧 cache 目录模式（npz+features.npz）的适配层 |
+| `pack_stats.py` | 从 PACKv01 pack 就地算归一化统计：写 `<root>/dataset_stats.json`（兼容产物，inference 的 ckpt 绑定口径用）；`--stamp` 把 mel/cqt **输入特征**统计补录进 pack trailer（单一事实源；注意与 trailer 里 295 bin 网格的 `mean/std`（train_acoustic 目标口径）是两套键：`mel_mean/mel_std`、`cqt_mean/cqt_std`）。chroma12 轮兼作分布审计取数源（CR3 覆盖下限） |
+| `eval_echo_gap.py` | 离线量复述 gap（与页面同口径，**附录 B schema v2**）：wav → `PianoInference.infer` → pk_stats 指标（on/off 双侧 P/R/F1、Δt、力度 MAE、dur MAE、no_off、95% CI、p50/p95 延迟、覆盖率）。段集 = split_manifest 的 dev_test；容差 50ms；输出版本化目录 `eval/<UTC>_<decode标签>/` + latest.json，禁止覆盖历史 |
+| `ckpt_meta.py` | ckpt 契约（阶段/架构/hop/统计指纹/**渲染标定指纹**）与校验 |
+| `decode_profile.json` | **解码配置单一来源（R22）**：rounds/commit/init/on_rel/off_rel/agg_win/min_on/min_off/tol_*。线上 echo_bridge、离线 eval、CLI 三处默认值同源；改动须双库同步并记录到报告第 0 节 |
+| `gain_config.py` / `gain_config.json` | 全局渲染增益标定：py 是接口+标定入口（`--calibrate` 实测并写回 json），json 是标定数据（ref_peak/target_peak/gain/标定内容/VST/时间）。渲染统一乘 `gain_config.GAIN`；换 VST 或改插件参数后必须重标；**换标定 = 换数据集版本**（CR3） |
+| `run_checks.ps1` | **一键检查（R18）**：红线测试全量 + pk_contract/decode_profile 指纹 + split manifest/norm_scope 审计 + thr_note 存在性；提交前必须全绿 |
+| `test_denoise_proto.py` | R19 红线：`denoise` 提交口径单测（无数据/无硬件）——pos 不写负例、aux 不写可见 MIDI、rounds=1 前向次数 |
+| `test_thr_calibration.py` | R19 红线：0.5 直出 F1 必须劣于扫描阈值（守护 R16 校准义务） |
+| `test_f16_feature_parity.py` | R19 红线：训练/推理特征 f16 口径一致 |
+| `test_hop_mismatch_raises.py` | R19 红线：hop 不一致报错退出 |
+| `test_packio_roundtrip.py` | R19 红线：pack 写读往返 + 掉电对账可恢复 |
+| `test_gain_sig_mismatch.py` | R19 红线：渲染标定不一致告警 |
+| `test_eval_coverage.py` | R19 红线：eval 覆盖率/空值显式（R9 全错 fixture） |
+| `test_golden_parity.py` | R19 红线：金标准逐位一致（R7；夹具在 `tests/golden/`） |
+| `test_determinism_smoke.py` | R15：同 seed 两次 2ep 训练 history 逐位一致 |
+
+### 4.1B 实现层（参赛自由；两条不变红线：落盘规则、应用层兼容）
 
 | 脚本 | 用途 |
 |---|---|
@@ -155,9 +210,8 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `asio_engine.py` | ASIO 引擎核心：回调、缓冲、MIDI 转发、电平统计（含 NaN 清零） |
 | `vst_host.py` | VST3 宿主：AEffect 虚表分发、processReplacing、程序/参数 |
 | `vst_render.py` | 离线批量渲染 MIDI→WAV（数据集在用，写盘前清 NaN）；**固定增益**（不再是逐段峰值归一化） |
-| `gain_config.py` / `gain_config.json` | 全局渲染增益标定：py 是接口+标定入口（`--calibrate` 实测并写回 json），json 是标定数据（ref_peak/target_peak/gain/标定内容/VST/时间）。渲染统一乘 `gain_config.GAIN`；换 VST 或改插件参数后必须重标 |
 | `gen_chord_dataset.py` | 一对一数据生成：`--preset ardour8` 两套源目录，深度照搬命名 |
-| `gen_scale_dataset.py` | 最小可判定数据集。`--scale 7`（默认）= do..xi 七音；`--scale 12` = C4..B4 半音阶含黑键（12 音扩分布，声学代理 scale12b_a1 / 主模型 scale12b_b1）。`--profile v2`（默认）：音间留 60~120ms 空隙（同音连击可度量）、时值 0.18~0.42s、力度 4 档 —— **事件级/off/力度指标只有在 v2 上才有意义**；`v1`=旧口径（紧贴、固定力度）仅供复现。探针段名 p* 必落 test 划分。产物：`dataset/scale7b|scale12b` → `F:\packs\scale7b|scale12b.pack` |
+| `gen_scale_dataset.py` | 最小可判定数据集。`--scale 7`（默认）= do..xi 七音；`--scale 12` = C4..B4 半音阶含黑键（12 音扩分布，声学代理 scale12b_a1 / 主模型 scale12b_b1）。`--profile v2`（默认）：音间留 60~120ms 空隙（同音连击可度量）、时值 0.18~0.42s、力度 4 档 —— **事件级/off/力度指标只有在 v2 上才有意义**；`v1`=旧口径（紧贴、固定力度）仅供复现。探针段名 p* 必落 test 划分。产物：`dataset/scale7b\|scale12b` → `F:\packs\scale7b\|scale12b.pack` |
 | `gen_single_note_dataset.py` | 单音训练集生成（每段一个音；音高 21..108 × 5 力度档 × 4 时长档全覆盖；**不归一化**渲染，否则力度标签被峰值归一化抹掉；前置静音随机，防位置捷径） |
 | `aug_mids.py` | seg mid 派生「节奏不变」的随机变体曲（音高八度×五度 / 力度 / 抖动），内存拼装只落盘成品 |
 | `split_midi_silence.py` | 按静音间隙把长 MIDI 切成小段（seoul 数据源的来源） |
@@ -165,18 +219,11 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `test_acoustic_loss.py` | `masked_db_loss` 算子单测（dbfs 门控 / db_floor / 相对阈值） |
 | `make_dataset.py` | 一键：渲染两套 → 重建 manifest/stats → 汇总（断点续跑、fail-fast） |
 | `build_dataset.py` | 递归扫录制目录 → `features.npz` + `manifest.json` + `dataset_stats.json` |
-| `pack_stats.py` | 从 PACKv01 pack 就地算归一化统计：写 `<root>/dataset_stats.json`（兼容产物，inference 的 ckpt 绑定口径用）；`--stamp` 把 mel/cqt **输入特征**统计补录进 pack trailer（单一事实源；注意与 trailer 里 295 bin 网格的 `mean/std`（train_acoustic 目标口径）是两套键：`mel_mean/mel_std`、`cqt_mean/cqt_std`） |
 | `serialize.py` | 单录制序列化（note/onset/velocity/pedal + mel/cqt） |
 | `make_subset.py` | 从大数据集抽 N 段做小根（快速判定实验） |
 | `audio_feats.py` | 纯 numpy 音频前端：`log_mel` / `log_cqt` |
 | `audio_grid.py` | 离线 CQT 网格（3 bin/半音）、`keyenv()` 逐键包络、`--build-cache`；`--build-cache --pack` 收尾把归一化统计（295 bin 网格 mean/std + **mel/cqt 输入特征统计**）**只嵌进 pack trailer**（2026-10-24 起不再写 `cache/norm.json`，`--cache` 参数废弃仅兼容签名） |
 | `cqt_spectrum.py` | CQT 频谱核心（常量 Q 核 + 分组矩阵 + 抽取），被 `audio_grid` 复用 |
-| `packio.py` | PACKv01 单文件读写：`PackWriter`（**唯一写入口**：续传对账/每段双 flush/结构自检）+ `PackReader`（mmap 视图）；trailer 可**内嵌整包 norm**（hop/mean/std/gain_sig/norm_scope，随 pack 走，训练/推理不用再找 cache/norm.json），`stamp_norm()` 给旧 pack 补录（只重写尾部 JSON）；`pack_dataset()` 是旧 cache 目录模式（npz+features.npz）的适配层 |
-| `pk_contract.py` | **PK 共享契约常量（双库 md5 同源，run_checks 校验）**：HOP_MS=6/TOL=50ms/SCHEMA_VERSION/SEEDS/数据集下限 + 文件指纹/env/git 助手 + `check_hop_ms` 硬闸 + `load_profile`（R20）。改常量 = 走规范 §5.2 变更流，双库同步 |
-| `split_manifest.py` | **切分单一权威（R2）**：生成/校验 `<root>/split_manifest.json`（train/val/calib/dev_test 段名清单，探针 p* 恒归 dev_test）；`--pack` 强对账段集；`--check --audit-norm` 做 R3 norm_scope 审计。训练侧与 eval 全部读它，缺失/不一致直接报错 |
-| `pk_stats.py` | **附录 A 指标唯一实现**：事件匹配（|Δt| 升序贪心、off 只在 on 已配对键上评）、v2 汇总/覆盖率（None 显式）、bootstrap 95% CI、McNemar（CLI：`pk_stats.py a.json b.json`）、失败案例归因标签。线上 `_gap` 与离线 eval 都委托它（R6/R7/R9/R11） |
-| `decode_profile.json` | **解码配置单一来源（R22）**：rounds/commit/init/on_rel/off_rel/agg_win/min_on/min_off/tol_*。线上 echo_bridge、离线 eval、CLI 三处默认值同源；改动须双库同步并记录到报告第 0 节 |
-| `run_checks.ps1` | **一键检查（R18）**：红线测试全量 + pk_contract/decode_profile 指纹 + split manifest/norm_scope 审计 + thr_note 存在性；提交前必须全绿 |
 | `make_submission.py` | **提交包组装（R24）**：`submission_<队名>_<日期>/`（ckpt×seeds + manifest、decode_profile、v2 echo_gap、report 骨架、code_sha.txt） |
 | `dataset_torch.py` | torch Dataset（整段/滑窗、变长 collate、pad_mask） |
 | `model.py` | `PianoSoundLLM`：4 头 + 可选音频分支与 aux 头 |
@@ -187,56 +234,30 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `train_acoustic.py` | 声学代理：MIDI 帧 → 295 bin CQT dB |
 | `train_bridge.py` | 主模型 + 冻结代理的声学损失（含 aux、`contract`） |
 | `trainlog.py` | stdout/stderr tee 进 run 目录 `train.log` |
-| `ckpt_meta.py` | ckpt 契约（阶段/架构/hop/统计指纹/**渲染标定指纹**）与校验 |
 | `model_index.py` | 扫 `runs/**/*.pt` 给页面列表（含兼容性判定） |
 | `check_ckpts.py` | CLI：按「能否直接用于复述」列出所有 ckpt |
-| `inference.py` | 复述推理（加载/热替换/`infer(pcm)`）。三个硬口径：① 特征先落 **float16** 再归一化（训练侧 pack 就是 f16；float32 直算会让 std 极小的 bin 放大千级噪声，实测把上行音阶全判成 C4）；② note 判决阈值跟随 `ckpt["thr_note"]`（train_bridge 在 **calib** 上扫出来的，R14/R16），显式传 thr 才覆盖；③ 解码默认值读 `decode_profile.json`（R22） |
+| `inference.py` | 复述推理（加载/热替换/`infer(pcm)`）。三个硬口径：① 特征先落 **float16** 再归一化（训练侧 pack 就是 f16；float32 直算会让 std 极小的 bin 放大千级噪声，实测把上行音阶全判成 C4）；② note 判决阈值跟随 `ckpt["thr_note"]`（train_bridge 在 **calib** 上扫出来的，R14/R16），显式传 thr 才覆盖；③ 解码默认值读 `decode_profile.json`（R22）。**CR2 runner 接口的参考适配基于它——动接口须过 intake/canary 一致性（H2/H4）** |
 | `infer_stageB.py` | `denoise`（rounds=1 + commit=pos，见 4.3 第 4 条）+ `frames_to_events`（off 默认走 note 下降沿 `off_from="edge"`：实测 off F1 0.89 vs dur 派生 0.52；边沿求解已向量化，推理 137→42ms/段）。CLI `--thr_note` 默认跟随 ckpt（离线旁路已封堵，R16） |
-| `echo_bridge.py` | 复述桥：触发、播放回弹、gap 统计（默认值来自 decode_profile.json：rounds=1 / init=zero / commit=pos / on_rel=0.6 / thr 跟随 ckpt；`_gap` 委托 pk_stats，与离线 eval 逐位同源） |
+| `echo_bridge.py` | 复述桥：触发、播放回弹、gap 统计（默认值来自 decode_profile.json：rounds=1 / init=zero / commit=pos / on_rel=0.6 / thr 跟随 ckpt；`_gap` 委托 pk_stats，与离线 eval 逐位同源）。**改动必须过 test_echo_bridge + 线上实链路验证** |
 | `eval_stageA.py` | 阶段A 三种掩码口径评估 |
-| `eval_echo_gap.py` | 离线量复述 gap（与页面同口径，**附录 B schema v2**）：wav → `PianoInference.infer` → pk_stats 指标（on/off 双侧 P/R/F1、Δt、力度 MAE、dur MAE、no_off、95% CI、p50/p95 延迟、覆盖率）。段集 = split_manifest 的 dev_test；容差 50ms；输出版本化目录 `eval/<UTC>_<decode标签>/` + latest.json，禁止覆盖历史 |
-| `test_thr_calibration.py` | R19 红线：0.5 直出 F1 必须劣于扫描阈值（守护 R16 校准义务） |
-| `test_f16_feature_parity.py` | R19 红线：训练/推理特征 f16 口径一致 |
-| `test_hop_mismatch_raises.py` | R19 红线：hop 不一致报错退出 |
-| `test_packio_roundtrip.py` | R19 红线：pack 写读往返 + 掉电对账可恢复 |
-| `test_gain_sig_mismatch.py` | R19 红线：渲染标定不一致告警 |
-| `test_eval_coverage.py` | R19 红线：eval 覆盖率/空值显式（R9 全错 fixture） |
-| `test_golden_parity.py` | R19 红线：金标准逐位一致（R7；夹具在 `tests/golden/`） |
-| `test_determinism_smoke.py` | R15：同 seed 两次 2ep 训练 history 逐位一致 |
 | `recorder.py` | 实时采集（RMS 触发、MIDI+音频同时钟） |
 | `midi_input.py` | MIDI 输入（会话+槽位、幂等） |
 | `sessions.py` | 会话/TTL 管理 |
 | `test_echo_bridge.py` | 复述桥自测（无硬件） |
-| `test_denoise_proto.py` | `denoise` 提交口径单测（无数据/无硬件）：pos 不写负例、aux 不写可见 MIDI、rounds=1 前向次数 |
 | `test_fake_vst.py` | 伪造 AEffect，自测 `vst_host` 代码路径 |
 | `test_fake_vtable.py` | 伪造 IASIO 虚表，自测 `asio_engine` 分发与回调 |
 
-### 4.2 可能过期了
+### 4.2 已归档
 
-| 脚本 | 曾经的用途 | 为什么可能过期 |
-|---|---|---|
-| `render_vst.py` | 离线把插件输出渲染成 WAV | 现行渲染走 `vst_render.py`（经 `gen_chord_dataset`）；本文件**没有 NaN 清零**，且写盘口径旧 |
-| `record.py` | 一键录制（默认设备+VST+键盘+RMS 触发） | 现行采集走页面/`recorder.py`；脚本里的默认值早于当前会话机制 |
-| `analyze_render.py` | 检查渲染结果"每块接缝断点" | 针对当年 `mains on` 瞬态问题；`asio_engine` 已加 prime block 抑制，结论未必仍成立 |
-| `smoke_serialize.py` | 合成录制冒烟序列化 | `recorder.py`/`serialize.py` 的字段口径此后改过（例如 `audio_out_dup`） |
-| `probe_exit.py` | Kontakt 各加载路径下的进程退出行为 | 一次性调查，结论写在文件头；`vst_host` 生命周期已改 |
-| `probe_reinstantiate.py` | VST 实例化/卸载行为受控验证 | 同上；其"并发竞态才是崩因"的结论已被 `--workers`/锁机制吸收 |
-| `test_vst_config.py` `test_vst_state.py` | VST 配置/状态断言 | 早于 `audio_grid`/NaN 防护等改动，断言可能已不匹配 |
-| `test_session*.py`（5 个） | 会话/TTL/HTTP 行为 | `sessions.py` 与 `server.py` 已改（TTL 可配、端点变动） |
-| `test_midi*.py`（5 个） | MIDI 队列/TTL/积压/双通道 | 早于当前"会话+槽位+索引幂等"实现 |
-| `test_open_idempotent.py` `test_switch_api.py` | open 幂等 / 驱动切换 | 与当前 `doConnect`/`doVstLoad` 顺序假设可能不一致 |
-| `test_concurrent_load.py` `test_parallel_init.py` `test_stress_concurrency.py` | 并发加载压测 | 结论形成于旧的加载路径；并发策略已变 |
-| `test_resource_lifecycle.py` | 资源生命周期 | 同上 |
-| `test_note_visual.py` | 旧的可视化自测 | 页面已重写，选择器/类名大概率对不上 |
-| `_conv_npy.py` | npz转npy转换工具 | 已删除（2026-10-23）：全面转向 pack 格式 |
-| `slim_dataset.py` | npz瘦身工具 | 已删除（2026-10-23）：全面转向 pack 格式 |
-| `_pack_dataset.py` | 旧 cache 目录模式（npz/npy + features.npz）打 pack 的 CLI | 现行链路走 `audio_grid --build-cache --pack` 从 wav 直出；仅保留给旧 cache 手工打包（内部即 `packio.PackWriter`） |
-| `_fix_pack_trailer.py` | 一次性把旧布局 trailer 的 pack 重写成新布局 | 已完成；现存 pack 均为新布局（[JSON][4B len]），除非再发现旧文件否则不用 |
+原"可能过期"清单已迁至 `docs/脚本考古.md`；动归档脚本前自行检查确认，
+不作为现行依据，不引用其结论。
 
 ### 4.3 使用规则
 
-1. 回答里**只引用 4.1 的脚本**作为现行依据；要动 4.2 的脚本，需要自行检查确认。
-2. 新建脚本一律进 4.1（写用途），并遵守第 1 节的落盘规则。
+1. 回答里**只引用 4.1A/4.1B 的脚本**作为现行依据；要动归档脚本
+   （docs/脚本考古.md），需要自行检查确认。
+2. 新建脚本一律登记进 4.1A（仅当属于口径/评测层）或 4.1B（实现层，写用途），
+   并遵守第 1 节的落盘规则。
 3. 临时脚本如果后续有用建议保留，下划线前缀，使用一眼能看出意义的命名。可以登记到清单。
 
    已保留的下划线脚本（2026-10-24）：
@@ -259,8 +280,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
    造出「可见全 0」的上下文，模型据此把后续音符也判静音（真实模型帧
    F1 0.746→0.037，且不同输入收敛成同一串音——这就是"复述不管输入都吐
    一样内容"的根因）。动这两个默认值之前先跑 `test_denoise_proto.py` 与
-   `_diag_fix.py`，改完须双库同步（PK 变更流）。
-
+   `_diag_fix.py`，改完须 harness 版本发布 + 双库同步（PK 变更流，H7）。
 5. **note 判决阈值必须从数据里扫（不是 0.5）**：自动 `pos_weight=(1-q)/q`
    把正例概率压在 0.5 附近（贝叶斯最优 p*≈0.5），边界糊 → 0.5 直出大量
    误触发（`test_thr_calibration` 固化为红线测试）。`train_bridge` 每个
@@ -268,44 +288,44 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
    dev_test 只读），把事件级 F1 最优的阈值写进 `ckpt["thr_note"]`，
    `inference`/`echo_bridge`/`infer_stageB` CLI 自动跟随（显式 thr 才覆盖）。
    实测 scale7b：thr 0.5→0.98，事件级 on F1 0.65→0.92。
-
-6. **验收口径**（"一般水平"的线，2026-10-24 scale7b_b2 实测达到）：
-   `eval_echo_gap.py --limit 30`（18 随机旋律 + 12 探针，全 test 划分）→
-   on F1 0.920（P 0.933/R 0.930）、Δt 10.1ms、力度 MAE 9.4、off F1 0.829、
-   dur MAE 55.6ms、no_off 0/164、42ms/段。低于这条线先查
-   `thr_note`/特征 f16 对齐/off_from，再动模型。
-   12 音（scale12b_b1，2026-10-24）达 on F1 0.956 / Δt 13.5ms / vel 8.7 /
-   off F1 0.825 / no_off 0/172 —— 扩分布不低于此线即视为通过。
-   **（PK 合规注，2026-10-24）** 以上数字是旧切分（排序尾部 31 段）+ 旧
-   匹配口径的历史基线，仅作参照。R2/R6/R8 生效后：评测段集 = split_manifest
-   的 dev_test（scale12b 48 段）、匹配走附录 A（off 只在 on 已配对键上评）、
-   容差 50ms——新基线须在新口径上重跑（见 docs/PK_合规改造说明.md §3）。
-
+6. **验收口径（chroma12 轮起）**：验收线由内容定义 **CR5 锚定机制**决定——
+   门槛 = 参考实现逐族成绩 − 容许带（当期公示），另有**不回退条款**：
+   F1 mono 族盲测 on F1（3 种子均值）≥ scale12 轮 fresh 3 种子基线均值
+   − 2×CI 半宽 ≈ **0.93**。低于线先查 `thr_note`/特征 f16 对齐/`off_from`，
+   再动模型。历史基线数字（旧口径参照）见 docs/PK_合规改造说明.md §3、
+   docs/乱按泛化升级计划_v1.md 附录 A。
 7. **PK 红线与提交**：提交前 `run_checks.ps1` 全绿（R19 八项红线 + 契约/
    切分/norm_scope 审计）；指标代码改动必须先更新 golden（`tests/golden/`
    + `_make_golden.py`）并在报告第 0 节声明；统计宣称规则（≥3 seeds、
    bootstrap CI、McNemar）见 docs/PK_规范_v1.0.md §R11/第 4 章。
+8. **调度随数据量缩放（2026-10-25 实验固化）**：训练数据量 ×k ⇒ 每 epoch
+   步数 ×k，epoch 需按 ~k× 补偿且 patience ≥20（数据减半时 20ep/patience8
+   三种子 0.70–0.93 大方差，120ep/patience20 后 0.93–0.96）；声学代理同理
+   （30→200ep，val wMAE 4.66→3.09dB）。扩分布方案与实验证据见
+   docs/乱按泛化升级计划_v1.md。
 
-8. **指标代码变更记录（R7 声明，2026-10-25）**：`pk_stats.summarize` 的
-   micro `off_f1` 在 op+orr==0（有 GT off 但零预测）时改为显式 `None`
-   （原除零崩溃，R9 违例）；golden 增 `empty_pred` 用例（`_make_golden.py`
-   与 `test_golden_parity.py` 同步，重生成过）；`eval_echo_gap` 汇总打印
-   对 None 输出 n/a（纯显示，不动指标）。触发场景：基线模型在
-   ardour8_ood 上 48 段全部零预测。
+---
 
-9. **训练集减半实验结论（2026-10-25，scale12h，"取精华/去糟粕/加新料"）**：
-   train 数据量 1355s→679s（50.1%），val/calib/dev_test 原样。分布内
-   （scale12b dev_test 48 段，v2 口径）3 种子 on F1 0.958/0.952/0.934
-   （基线 fresh 3 种子 0.966/0.952/0.969；McNemar 2/3 种子不可区分），
-   off F1 0.58-0.65 反超基线 0.43-0.46；OOD（ardour8_ood，多音+低音域）
-   F1 0.19-0.27，基线 3 种子全零预测——未登录泛化是质变。**训练调度
-   教训：数据减半=每 epoch 步数减半，epoch 数要按 ~4× 补且 patience
-   8→20**（20ep 时 3 种子只到 0.70-0.93 且方差大，120ep/20patience 后
-   0.93-0.96）。注意：ardour8 源力度全部 100（单值），力度多样性只能靠
-   scale12b 侧精选承担。**解除预算限制后的扩分布改造方案（乱按/多音/
-   长音，含诊断证据与落地顺序）见 docs/乱按泛化升级计划_v1.md。**
+## 5. 双角色操作规程（委员会 = 参赛方之一）
 
-## 协助用户处理模型问题
+1. **身份纪律**：委员会动作（harness 发布、vault 读写、盲测执行、榜单登记）
+   只落 `F:\ModelPK-chroma12v1\`；参赛动作（造数/训练/提交包）落本仓库。
+   两边产物与提交信息标明身份，不混写。
+2. **盲测纪律**：`b*` 段名与盲测 pack 指纹禁入本仓库（§1 规则 8）；代码不
+   引用 vault 路径；盲测窗口期 vault 只读；`pk_audit`（建成后）可自扫工作区。
+3. **提交通道（dogfood）**：本队提交与外部参赛方走同一 intake 通道
+   （`pk_intake` 建成前按 R24 提交包结构，`make_submission.py` 组装），
+   一视同仁，intake 记录公开。
+4. **外部数据**：自选数据须 `data_manifest.json` 申报 + gain_sig/hop 契约；
+   禁盲测/dev_test 派生（CR7/OM6）。
+5. **证据回流**：我们的实验优先走标准链路（split_manifest → pack → 训练 →
+   校准 → eval → McNemar），结论归档 docs/；经评审后进上位文档/规范——
+   这是"检验过的流程升格为标准"的日常通道。
+
+---
+
+## 6. 协助用户处理模型问题
+
 - 要判定模型性能，不得偏信注释，需要用事实说话，
 - 解决模型性能问题时，需要先从模型定位的角度思考性能目标，从目标导向产生技术或函数选型。
 - 会话总结时，不向用户推荐任务关联度弱的提议。
