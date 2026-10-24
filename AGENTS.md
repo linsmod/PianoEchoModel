@@ -228,10 +228,8 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `make_submission.py` | **提交包组装（R24）**：`submission_<队名>_<日期>/`（ckpt×seeds + manifest、decode_profile、v2 echo_gap、report 骨架、code_sha.txt） |
 | `dataset_torch.py` | torch Dataset（整段/滑窗、变长 collate、pad_mask） |
 | `model.py` | `PianoSoundLLM`：4 头 + 可选音频分支与 aux 头 |
-| `stageA_loss.py` | 掩码 + 4 头损失（`pos_weight`） |
-| `metrics_stageA.py` | `MaskSampler` + P/R/F1/AP、事件级匹配、velocity 指标 |
-| `train_stageA.py` | 阶段A 训练（epoch/val/早停/ckpt/history） |
-| `train_stageB.py` | ECHO模型 训练（音频条件 + aux + 有/无音频对比） |
+| `echo_loss.py` | ECHO 模型 4 头掩码损失（note/onset/dur/velocity/pedal，pos_weight + dur_over 未 close 惩罚；2026-10-25 自 stageA_loss 收敛，掩码课程 make_masks/sample_rate 随 train_stageA 退役） |
+| `echo_metrics.py` | ECHO 模型训练/推理指标（`MaskSampler` 评估掩码、`BinPRF` 阈值无关 PR/AP、`MetricAccumulator` 帧级+事件级、`format_metrics`；2026-10-25 自 metrics_stageA 更名，train_bridge/infer_stageB 共用） |
 | `train_acoustic.py` | 声学代理：MIDI 帧 → 295 bin CQT dB |
 | `train_bridge.py` | 主模型 + 冻结代理的声学损失（含 aux、`contract`） |
 | `trainlog.py` | stdout/stderr tee 进 run 目录 `train.log` |
@@ -240,7 +238,6 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `inference.py` | 复述推理（加载/热替换/`infer(pcm)`）。三个硬口径：① 特征先落 **float16** 再归一化（训练侧 pack 就是 f16；float32 直算会让 std 极小的 bin 放大千级噪声，实测把上行音阶全判成 C4）；② note 判决阈值跟随 `ckpt["thr_note"]`（train_bridge 在 **calib** 上扫出来的，R14/R16），显式传 thr 才覆盖；③ 解码默认值读 `decode_profile.json`（R22）。**CR2 runner 接口的参考适配基于它——动接口须过 intake/canary 一致性（H2/H4）** |
 | `infer_stageB.py` | `denoise`（rounds=1 + commit=pos，见 4.3 第 4 条）+ `frames_to_events`（off 默认走 note 下降沿 `off_from="edge"`：实测 off F1 0.89 vs dur 派生 0.52；边沿求解已向量化，推理 137→42ms/段）。CLI `--thr_note` 默认跟随 ckpt（离线旁路已封堵，R16） |
 | `echo_bridge.py` | 复述桥：触发、播放回弹、gap 统计（默认值来自 decode_profile.json：rounds=1 / init=zero / commit=pos / on_rel=0.6 / thr 跟随 ckpt；`_gap` 委托 pk_stats，与离线 eval 逐位同源）。**改动必须过 test_echo_bridge + 线上实链路验证** |
-| `eval_stageA.py` | 阶段A 三种掩码口径评估 |
 | `recorder.py` | 实时采集（RMS 触发、MIDI+音频同时钟） |
 | `midi_input.py` | MIDI 输入（会话+槽位、幂等） |
 | `sessions.py` | 会话/TTL 管理 |

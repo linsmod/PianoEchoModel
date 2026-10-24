@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from dataset_torch import PianoDataset, collate
-from metrics_stageA import MetricAccumulator, format_metrics
+from echo_metrics import MetricAccumulator, format_metrics
 from model import build_model
 
 VEL_BUCKETS = 32

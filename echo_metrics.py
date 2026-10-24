@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-metrics_stageA.py -- 阶段 A 的量化评估（PianoSoundLLM.md §9）
+echo_metrics.py -- ECHO 模型的训练/推理指标（原 metrics_stageA.py，2026-10-25 更名）
+
+现行调用方：train_bridge.py（MaskSampler 评估掩码）、infer_stageB.py
+（MetricAccumulator / format_metrics）。历史见 docs/脚本考古.md
+（2026-10-25 二阶段遗留清理）。
 
 评估口径：只在「被掩 & 真实帧」的位置上算指标，即“模型必须自己补出来的部分”。
 

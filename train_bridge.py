@@ -42,9 +42,9 @@ import trainlog                                 # noqa: E402
 import packio                                   # noqa: E402
 import pk_contract                              # noqa: E402
 from ckpt_meta import make_contract             # noqa: E402
-from metrics_stageA import MaskSampler          # noqa: E402
+from echo_loss import _wmean, compute_loss       # noqa: E402
+from echo_metrics import MaskSampler             # noqa: E402
 from model import build_model                   # noqa: E402
-from stageA_loss import _wmean, compute_loss    # noqa: E402
 
 
 def set_seed(seed):

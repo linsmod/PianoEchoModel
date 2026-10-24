@@ -1,52 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-stageA_loss.py -- 阶段 A 的掩码生成与损失（PianoSoundLLM.md §3.3）
+echo_loss.py -- ECHO 模型的 4 头掩码损失（原 stageA_loss.py，2026-10-25 收敛）
 
-从 train_stageA.py 拆出来，供 train / eval 共用，避免两份实现漂移：
-  make_masks      混合粒度掩码 + 连续 span 增强
-  sample_rate     掩码率课程 U(0.15,1.0)，10% 全掩码
-  compute_loss    4 头损失，只算被掩位置；velocity 只在 onset 处算 CE
+现行唯一调用方：train_bridge.py（声学代理损失之外的 4 头监督）。
+历史：从 train_stageA.py 拆出、曾供 stageA/B 训练共用；两阶段入口退役后
+（2026-10-25 清理，见 docs/脚本考古.md），只保留被 train_bridge 引用的
+`_wmean` 与 `compute_loss`；`make_masks` / `sample_rate`（掩码课程）随
+train_stageA 一并退役——bridge 侧掩码在其训练循环内自建。
+
+  compute_loss    4 头损失，只算被掩位置；velocity 只在 onset 处算 CE；
+                  dur 头 log 域回归 + dur_over 未 close 单边惩罚
+  _wmean          keep=1 处的加权平均（损失与指标共用的小算子）
 """
 import torch
 import torch.nn.functional as F
-
-
-def make_masks(note, onset, velocity, pedal, rate, p_span=0.3):
-    """返回各子流的 bool 掩码（True=被掩，需预测）。
-    - 基础：对每个 (t, key) 独立 Bernoulli(rate)，天然混合 帧/子流/键 级粒度；
-    - span 增强：以 p_span 概率额外掩一段连续时间（所有子流），覆盖连续 span；
-    - velocity 掩码 = onset 掩码（力度只在 onset 处有目标，见 §3.2）。
-    """
-    B, T, N = note.shape
-    base = torch.rand(B, T, N, device=note.device) < rate
-    mask_note = base
-    mask_onset = base
-    mask_vel = base
-    mask_pedal = torch.rand(B, T, pedal.shape[-1], device=note.device) < rate
-
-    if torch.rand(()).item() < p_span:
-        t0 = int(torch.randint(0, max(1, T), ()).item())
-        L = max(1, int((torch.rand(()).item() * 0.5) * T))
-        t1 = min(T, t0 + L)
-        mask_note[:, t0:t1, :] = True
-        mask_onset[:, t0:t1, :] = True
-        mask_vel[:, t0:t1, :] = True
-        mask_pedal[:, t0:t1, :] = True
-
-    return {
-        "note": mask_note,
-        "onset": mask_onset,
-        "vel": mask_onset,        # = onset 掩码
-        "pedal": mask_pedal,
-    }
-
-
-def sample_rate(r_min=0.15, full_p=0.1):
-    """掩码率课程：U(r_min,1.0)，full_p 概率取 1.0（全掩码，对齐推理起点）。"""
-    r = r_min + (1.0 - r_min) * float(torch.rand(()).item())
-    if torch.rand(()).item() < full_p:
-        r = 1.0
-    return r
 
 
 def _wmean(loss_elem, keep):
