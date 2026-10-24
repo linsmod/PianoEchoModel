@@ -239,7 +239,7 @@
   .mv-body tr[data-path]:hover { background: #1d2430; }
   .mv-body tr.current { background: rgba(90, 160, 255, .10); }
   .mv-body tr.current td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
-  .mv-path { color: var(--dim); font-size: 11px; max-width: 320px;
+  .mv-path { font-size: 12px; max-width: 260px;
              overflow: hidden; text-overflow: ellipsis; }
   .mv-metric { color: #9fd6b0; }
   .mv-bad { color: var(--err); }
@@ -419,12 +419,13 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
       <table>
         <thead><tr>
           <th data-sort="mtime">训练时间<span class="ar">▼</span></th>
+          <th title="ckpt 路径（只显示末两段，完整路径看悬停）">模型</th>
           <th data-sort="stage">阶段</th>
           <th data-sort="epoch">ep</th>
+          <th data-sort="ctx_frames" title="ctx = 输入帧 / 输出帧（帧同步，两侧同长）= ckpt args.window">ctx</th>
           <th data-sort="params">参数量</th>
           <th>指标（val）</th>
           <th data-sort="size">大小</th>
-          <th>路径</th>
         </tr></thead>
         <tbody id="mv-tbody"></tbody>
       </table>
@@ -2400,25 +2401,43 @@ function paintModelCard(st) {
   const m = st.model || {};
   if (svc.starting) {
     refreshCard('echo', 'busy', '模型加载中…');
+    $('i-echo').style.display = '';
     $('i-echo').textContent = '加载中…';
     $('i-echo-sub').textContent = m.ckpt || '';
     return;
   }
   if (!st.service_ok) {
     refreshCard('echo', 'err', svc.error || '模型未加载，点击卡片加载');
+    $('i-echo').style.display = '';
     $('i-echo').textContent = svc.error ? '模型出错' : '未加载';
     $('i-echo-sub').textContent = svc.error ? '看服务端控制台' : '点击加载';
     echoLogErr('模型服务', svc.error || '模型未加载');
     return;
   }
   refreshCard('echo', 'ok', '模型已就绪 · 点击切换模型');
-  $('i-echo').textContent = '就绪 · ' + (m.device || 'cuda') +
-    (m.load_sec != null ? ' · ' + echoNum(m.load_sec, 1) + 's' : '');
+  // 与其他 card 一致：第一行 = 名称（就绪状态交给绿点），第二行 = 参数。
+  // 名称只取路径末两段（mvShort），全路径放 title。
+  const ck = m.ckpt || '';
+  const top = $('i-echo');
+  top.style.display = '';
+  top.textContent = mvShort(ck) || '已加载';
+  top.title = ck;
   const w = m.watch || {};
   if (w.error) echoLogErr('热替换模型', w.error);
-  $('i-echo-sub').textContent = [(m.ckpt || ''), echoStamp(m),
-                                 (w.error ? '换模型失败(用旧模型)' : '')]
+  // ctx = 输入帧 / 输出帧：ckpt args.window 就是模型能吃的最大帧数，模型
+  // 帧同步（model.py forward：T 帧进 → T 帧出），两侧同长。不折秒。
+  // 模型没报窗（旧 ckpt 无 args.window）就不写这一段——不拿默认值冒充。
+  const ctxFrames = (m.max_frames || 0) | 0;
+  const ctxTxt = ctxFrames > 0 ? ('ctx=' + ctxFrames + '/' + ctxFrames) : '';
+  const sub = $('i-echo-sub');
+  sub.textContent = [echoStamp(m), ctxTxt,
+                     (w.error ? '换模型失败(用旧模型)' : '')]
     .filter(Boolean).join(' · ');
+  // 悬浮看帧口径（hop 决定 REC 窗截断到 0.1s 后实际喂多少帧）
+  sub.title = ctxFrames
+    ? ('ctx = 输入 ' + ctxFrames + ' 帧 / 输出 ' + ctxFrames + ' 帧（ckpt args.window，帧同步）'
+       + ' · hop ' + echoNum(m.hop_ms, 1) + 'ms')
+    : '这个 ckpt 没记录训练窗（args.window），ctx 未知';
 }
 function paintAutoCtl(st, errText) {
   if (!st) return;
@@ -2491,8 +2510,16 @@ async function echoTriggerOnce() {
       $('echo-status').textContent = '推理超时';
     }
   }, 15000);
+  // 把 REC 窗**实际捕获到的那一段**交给后端：监听窗冻结时刻（submitT）就是
+  // 这一句的右缘，窗口宽 rollListenMs。后端按这个回溯取音频，句边界才和页面
+  // 上看到的对得上（否则后端按自己的 cfg.seconds 取最近 N 秒，两边窗口错位，
+  // 页面会判「本句未复述，未存档」）。没冻结（还在弹）时 endMs=0 = 取最近。
+  const winMs = Math.round(rollListenMs || 0) || null;
+  const endMs = rollListen.submitT
+    ? Math.max(0, Math.round(Date.now() - rollListen.submitT)) : 0;
   try {
-    const r = await post('/api/echo/trigger', { request_id: rid });
+    const r = await post('/api/echo/trigger',
+                         { request_id: rid, win_ms: winMs, end_ms: endMs });
     if (r && r.ok) {
       echoLastT = r.t;
       rollPrediction({ last: r });   // 手动复述：响应里直接带预测批，立即画到右侧
@@ -2532,6 +2559,61 @@ function mvTime(t) {
          p(d.getHours()) + ':' + p(d.getMinutes());
 }
 
+// 模型名：路径末两段（runs/bridge/minimal_b2/last.pt → minimal_b2/last.pt）
+function mvShort(p) {
+  const seg = String(p || '').split('/').filter(Boolean);
+  return seg.length > 1 ? seg.slice(-2).join('/') : String(p || '');
+}
+
+function mvEsc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+                  .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// 悬停整行看全部参数：/api/models 的每一行就是 ckpt 的全量透传（args/val/
+// contract/model_cfg…），这里按组摊开成多行文本塞进 tr.title——不再挑字段
+function mvParams(m) {
+  const fmt = v => (v === null || v === undefined) ? '-'
+    : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+  const pairs = obj => {
+    const out = [];
+    let line = '';
+    for (const k of Object.keys(obj)) {
+      const piece = k + '=' + fmt(obj[k]);
+      if (line && line.length + piece.length + 2 > 88) { out.push(line); line = piece; }
+      else line = line ? line + '  ' + piece : piece;
+    }
+    if (line) out.push(line);
+    return out;
+  };
+  const lines = [m.path,
+    'ep ' + fmt(m.epoch) + ' · ' + (m.stage || '-') + ' · '
+    + (m.params ? (m.params / 1e6).toFixed(2) + 'M' : '-') + ' · ' + fmt(m.size_mb) + 'MB'];
+  if (m.ctx_frames) {
+    lines.push('ctx ' + m.ctx_frames + ' 帧（输入=输出）· hop ' + fmt(m.hop_ms) + 'ms');
+  }
+  const head = new Set(['path', 'name', 'dir', 'mtime', 'size_mb', 'epoch',
+                        'stage', 'params', 'ctx_frames', 'hop_ms']);
+  for (const k of Object.keys(m)) {
+    if (head.has(k)) continue;
+    const v = m[k];
+    if (v === null || v === undefined || v === '') continue;
+    if (typeof v === 'object' && !Object.keys(v).length) continue;
+    // 逐 epoch 的训练曲线不是「参数」，只报条数，否则 tooltip 上千字
+    if (Array.isArray(v) && v.length && typeof v[0] === 'object') {
+      lines.push('', k + ': ' + v.length + ' 条记录（略）');
+      continue;
+    }
+    lines.push('', k + ':');
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      pairs(v).forEach(l => lines.push('  ' + l));
+    } else {
+      lines.push('  ' + fmt(v));
+    }
+  }
+  return lines.join('\n');
+}
+
 function mvMetrics(m) {
   const v = m.val || {};
   if (v.mae_db !== undefined && v.mae_db !== null) {
@@ -2544,6 +2626,16 @@ function mvMetrics(m) {
   if (v.vel_mae !== undefined) parts.push('vel ' + Number(v.vel_mae).toFixed(1));
   if (v.cond_dep !== undefined && v.cond_dep !== null) parts.push('Δcond ' + Number(v.cond_dep).toFixed(3));
   return parts.join(' · ');
+}
+
+// ctx 列：输入帧 / 输出帧，按帧记账不折秒。模型帧同步（T 帧进 → T 帧出），
+// 两侧同长；窗小于 512 帧的是诊断用的小模型，标琥珀色好认。
+// 不加自己的 title——整行悬停时给全量参数（mvParams）
+function mvCtx(m) {
+  const n = m.ctx_frames;
+  if (!n) return '<span style="color:var(--dim)">-</span>';
+  const small = n < 512 ? ' style="color:#f5a524"' : '';
+  return '<span' + small + '>ctx=' + n + '/' + n + '</span>';
 }
 
 function mvRender() {
@@ -2578,15 +2670,17 @@ function mvRender() {
     const warn = (c.warnings && c.warnings.length)
       ? '<span title="' + c.warnings.join('&#10;') + '"> ⚠</span>' : '';
     return '<tr data-path="' + m.path + '" data-ok="' + (usable ? '1' : '0') + '"' +
-      (cls ? ' class="' + cls + '"' : '') + '>' +
+      (cls ? ' class="' + cls + '"' : '') +
+      ' title="' + mvEsc(mvParams(m)) + '">' +
       '<td>' + mvTime(m.mtime) + '</td>' +
+      '<td class="mv-path" title="' + m.path + '">' + mvShort(m.path) + '</td>' +
       '<td><span class="' + (usable ? 'mv-ok' : 'mv-no') + '">●</span> ' + m.stage + warn + '</td>' +
       '<td>' + (m.epoch === null || m.epoch === undefined ? '-' : m.epoch) + '</td>' +
+      '<td>' + mvCtx(m) + '</td>' +
       '<td>' + p + '</td>' +
       '<td class="mv-metric">' + metric + '</td>' +
-      '<td>' + m.size_mb + 'MB</td>' +
-      '<td class="mv-path" title="' + m.path + '">' + m.path + '</td></tr>';
-  }).join('') || '<tr><td colspan="7" style="color:var(--dim);padding:14px">' +
+      '<td>' + m.size_mb + 'MB</td></tr>';
+  }).join('') || '<tr><td colspan="8" style="color:var(--dim);padding:14px">' +
     (MV.tab === 'ok' ? '没有可用模型——切到「全部」看不可用的原因'
                      : '没有匹配的模型') + '</td></tr>';
   document.querySelectorAll('#models-ov th[data-sort]').forEach(th => {

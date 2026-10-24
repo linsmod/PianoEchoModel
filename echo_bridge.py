@@ -146,13 +146,14 @@ class EchoBridge(object):
 
     # ---------------- REC窗 ↔ 模型训练窗 ----------------
     def _clamp_seconds(self, sec):
-        """秒数裁剪到模型输入窗：模型输入帧数 × hop 折合秒数，向下取整到
-        整秒（512 帧 × 6ms = 3.072s → 3.0s，实际约 497 帧，留足余量）。
+        """秒数裁剪到模型输入窗：模型输入帧数 × hop 折合秒数，向下截断到
+        0.1s 粒度（512 帧 × 6ms = 3.072s → 3.0s，约 500 帧；256 帧 =
+        1.536s → 1.5s，约 250 帧 —— 不把 0.5s 白扔成 1.0s）。
         模型输入大小定死，前端/API 只能比它小（LLM 上下文同一个语义）。
         模型没记录输入窗（旧 ckpt 无 args.window）时原样返回。"""
         mx = getattr(self.infer, "max_seconds", None)
         if mx:
-            sec = min(sec, max(1.0, math.floor(mx)))
+            sec = min(sec, max(0.5, math.floor(mx * 10 + 1e-9) / 10.0))
         return sec
 
     def _sync_seconds(self):
@@ -490,8 +491,15 @@ class EchoBridge(object):
                 "no_off": no_off}
 
     # ---------------- 主流程 ----------------
-    def trigger(self, play=True, auto=False, request_id=None):
+    def trigger(self, play=True, auto=False, request_id=None,
+                win_ms=None, end_ms=None):
         """复述一次。request_id 供前端关联异步结果帧（推理中/完成/出错都带它）。
+
+        win_ms / end_ms：前端提交的「REC 窗实际捕获到的」这一段——
+          win_ms = 监听窗宽（毫秒），end_ms = 窗口末尾距此刻多少毫秒。
+          前端在监听窗冻结那一刻就知道这一句真正是哪段；由它提交，句边界
+          才和页面看到的对得上（否则后端按自己的 cfg.seconds 取，两边窗口
+          不同步，页面会判「本句未复述」）。None = 后端按自身配置取最近 N 秒。
 
         auto 参数保留（调用方与状态帧口径），但**不再做命中判定取消回放**：
         以前「推理期间用户又弹了就整批枪毙」，是因为没有混音台、两路声音搅
@@ -523,8 +531,14 @@ class EchoBridge(object):
         t_start = time.monotonic()
         try:
             self._sync_seconds()   # 模型就绪/热替换后把REC窗收进训练窗
-            sec = self._eff_seconds()
-            pcm, s0, sr = self.engine.echo_audio(sec)
+            # 前端提交了实际窗口就用它（前后端句边界一致）；否则按自身配置
+            if win_ms:
+                sec = max(0.5, float(win_ms) / 1000.0)
+                end_ago = max(0.0, float(end_ms or 0) / 1000.0)
+            else:
+                sec = self._eff_seconds()
+                end_ago = 0.0
+            pcm, s0, sr = self.engine.echo_audio(sec, end_ago=end_ago)
             if pcm.size < sr * 0.5:
                 self._err_req = rid
                 return {"ok": False, "error": "音频不足 0.5 秒"}

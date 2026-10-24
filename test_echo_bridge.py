@@ -33,9 +33,12 @@ class FakeEngine(object):
     def set_echo_mute(self, on):
         self.echo_mute = bool(on)
 
-    def echo_audio(self, seconds):
+    def echo_audio(self, seconds, end_ago=0.0):
         n = min(int(seconds * self.sample_rate), len(self._pcm))
-        return self._pcm[-n:].copy(), int(self._echo_samples - n), int(self.sample_rate)
+        back = min(int(end_ago * self.sample_rate),
+                   max(0, len(self._pcm) - n))
+        return (self._pcm[-n - back:len(self._pcm) - back].copy(),
+                int(self._echo_samples - back - n), int(self.sample_rate))
 
     def echo_notes(self, s0, s1, ports=(PORT_USER, PORT_WEB)):
         out = []

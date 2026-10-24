@@ -1435,19 +1435,30 @@ class AsioEngine(object):
         """
         self._echo_mute = bool(on)
 
-    def echo_audio(self, seconds=6.0):
-        """取最近 seconds 秒的插件输出（单声道 float32）+ 该段起始的绝对样本号。"""
+    def echo_audio(self, seconds=6.0, end_ago=0.0):
+        """取 [now-end_ago-seconds, now-end_ago) 的插件输出（单声道 float32）
+        + 该段起始的绝对样本号。
+
+        end_ago: 窗口末尾距「现在」多少秒。0 = 最近 seconds 秒（旧行为）。
+          前端在监听窗冻结的那一刻就知道「这一句真正是哪一段」，把冻结偏移
+          提交上来，后端按它回溯取音频——否则前后端各按自己的窗取，句边界
+          对不上（页面显示「本句未复述」而模型其实复述了别的段）。
+        """
         sr = int(self.sample_rate or 48000)
         n = int(max(0.5, float(seconds)) * sr)
         n = min(n, int(self._echo_cap))
         pos = int(self._echo_pos)
+        # 回溯量不能越过环形缓冲的总长（留出窗口本身的长度）
+        back = int(max(0.0, float(end_ago)) * sr)
+        back = min(back, max(0, int(self._echo_cap) - n))
+        pos = (pos - back) % self._echo_cap
         start = (pos - n) % self._echo_cap
         if start < pos:
             data = self._echo_ring[start:pos].copy()
         else:
             data = np.concatenate([self._echo_ring[start:],
                                    self._echo_ring[:pos]])
-        s0 = int(self._echo_samples) - int(data.size)
+        s0 = int(self._echo_samples) - back - int(data.size)
         return data, s0, sr
 
     def echo_notes(self, s0, s1, ports=(PORT_USER, PORT_WEB)):
@@ -1902,7 +1913,12 @@ class AsioEngine(object):
             ctypes.c_void_p, ctypes.POINTER(ASIOTime),
             wintypes.LONG, wintypes.LONG)(on_switch_timeinfo)
         cb_rate = ctypes.PYFUNCTYPE(None, ctypes.c_double)(on_rate)
-        cb_msg = ctypes.PYFUNCTYPE(wintypes.LONG, wintypes.LONG, ctypes.c_void_p,
+        # asioMessage 是四个入参：(selector, value, message, opt)。
+        # 少写一个 LONG(value) 时 ctypes 只按原型塞 3 个值给 Python，
+        # 回调每调必抛 TypeError（ctypes 吞掉并返回 0），驱动据此认定宿主
+        # 连 kAsioEngineVersion / kAsioSupportsTimeInfo 都不支持。
+        cb_msg = ctypes.PYFUNCTYPE(wintypes.LONG, wintypes.LONG, wintypes.LONG,
+                                   ctypes.c_void_p,
                                    ctypes.POINTER(ctypes.c_double))(on_message)
         self._cb_refs = [cb_switch, cb_timeinfo, cb_rate, cb_msg]
         self.callbacks = ASIOCallbacks()

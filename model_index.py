@@ -15,12 +15,23 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, "runs", "models_index.json")
+# 缓存条目结构版本：加了新字段就 +1，老条目会自动重解析一次
+_SCHEMA = 3
 
-_VAL_KEYS = ("note_best_f1", "onset_best_f1", "pedal_best_f1", "vel_mae",
-             "loss", "mae_db", "cond_dep", "note_f1", "onset_f1", "pedal_f1",
-             "offset_best_f1", "note_ap", "onset_ap")
-_ARG_KEYS = ("root", "tag", "epochs", "batch", "window_sec", "hop_ms", "init",
-             "aux_w", "aux_pw", "lr", "preset", "ckpt_dir", "audio_dropout")
+# ckpt 里的这些键是权重/优化器状态，不是元信息，透传时跳过
+_HEAVY = ("model", "optim", "optimizer", "opt", "scheduler", "sched",
+          "scaler", "ema", "model_ema", "rng", "state")
+
+
+def _plain(v, limit=8000):
+    """把 ckpt 里的值转成能进 JSON 的普通对象：张量/大对象返 None（不透传）。"""
+    try:
+        s = json.dumps(v, ensure_ascii=False)
+    except Exception:            # noqa: BLE001  tensor / 自定义对象
+        return None
+    if len(s) > limit:           # 单个字段过大（如逐 epoch 日志）就别塞缓存了
+        return None
+    return json.loads(s)
 
 
 def _load_cache():
@@ -46,9 +57,9 @@ def _stage_of(ck):
         return "声学代理"
     args = ck.get("args") or {}
     if args.get("audio_dropout") is not None or args.get("aux_w") is not None:
-        return "阶段B(音频条件)"
+        return "ECHO模型"
     if (ck.get("model_cfg") or {}).get("audio_dim"):
-        return "阶段B(音频条件)"
+        return "ECHO模型"
     return "阶段A(MIDI)"
 
 
@@ -74,17 +85,30 @@ def _parse(path):
                 n += int(v.numel())
         out["params"] = n
         out["keys"] = len(sd)
-    val = ck.get("val") or {}
-    if isinstance(val, dict):
-        out["val"] = {k: val[k] for k in _VAL_KEYS if k in val}
-    args = ck.get("args") or {}
-    if isinstance(args, dict):
-        out["args"] = {k: args[k] for k in _ARG_KEYS if k in args}
-    cfg = ck.get("model_cfg") or {}
-    if isinstance(cfg, dict) and cfg:
-        out["cfg"] = {k: cfg[k] for k in ("d", "n_layers", "n_heads", "dropout",
-                                          "audio_dim", "n_bins", "window")
-                      if k in cfg}
+    # 其余元信息整体透传：args（训练参数）、val（校验指标）、contract（契约）、
+    # dataset_stats…… ckpt 里有什么就给什么，不再逐键维护白名单。
+    for k, v in ck.items():
+        if k in _HEAVY or k in out:
+            continue
+        pv = _plain(v)
+        if pv is not None:
+            out[k] = pv
+    args = out.get("args") if isinstance(out.get("args"), dict) else {}
+    cfg = out.get("model_cfg") if isinstance(out.get("model_cfg"), dict) else {}
+    con = out.get("contract") if isinstance(out.get("contract"), dict) else {}
+    # 上下文长度（ctx）：按帧记账，不折秒——模型能吃的最大帧数就是 ckpt 的
+    # args.window；模型是帧同步的（model.py forward：T 帧进 → 每帧出音符/起音/
+    # 力度/踏板 → T 帧出），所以输出侧与输入侧同长。
+    win = args.get("window")
+    if win is None:
+        win = cfg.get("window")
+    if win is None:
+        win = (con.get("train_hparams") or {}).get("window")
+    if win:
+        out["ctx_frames"] = int(win)
+    hop = con.get("hop_ms")
+    if hop:
+        out["hop_ms"] = float(hop)
     # 兼容性：能不能直接用于「复述」（阶段B + 架构/统计口径一致）
     try:
         from ckpt_meta import verify
@@ -120,29 +144,25 @@ def list_models(refresh=False, roots=None, max_files=400):
             continue
         key = os.path.relpath(p, HERE).replace(os.sep, "/")
         ent = cache.get(key)
-        if (ent is None or refresh or ent.get("mtime") != st.st_mtime
+        if (ent is None or refresh or ent.get("v") != _SCHEMA
+                or ent.get("mtime") != st.st_mtime
                 or ent.get("size") != st.st_size):
             meta = _parse(p)
-            ent = {"mtime": st.st_mtime, "size": st.st_size, "meta": meta}
+            ent = {"v": _SCHEMA, "mtime": st.st_mtime, "size": st.st_size,
+                   "meta": meta}
             cache[key] = ent
             changed = True
         meta = ent.get("meta") or {}
-        out.append({
-            "path": key,
-            "name": os.path.basename(p),
-            "dir": os.path.dirname(key),
-            "mtime": st.st_mtime,
-            "size_mb": round(st.st_size / 1048576.0, 1),
-            "epoch": meta.get("epoch"),
-            "stage": meta.get("stage") or ("解析失败" if meta.get("error") else "-"),
-            "params": meta.get("params"),
-            "preset": meta.get("preset"),
-            "val": meta.get("val") or {},
-            "args": meta.get("args") or {},
-            "compat": meta.get("compat") or {"ok": False, "errors": [],
-                                             "warnings": [], "has_contract": False},
-            "error": meta.get("error") or "",
-        })
+        row = {"path": key, "name": os.path.basename(p),
+               "dir": os.path.dirname(key), "mtime": st.st_mtime,
+               "size_mb": round(st.st_size / 1048576.0, 1)}
+        row.update(meta)          # 元信息整体透传（args/val/contract/ctx…）
+        row["stage"] = meta.get("stage") or ("解析失败" if meta.get("error") else "-")
+        row["params"] = meta.get("params")
+        row["compat"] = meta.get("compat") or {"ok": False, "errors": [],
+                                               "warnings": [], "has_contract": False}
+        row["error"] = meta.get("error") or ""
+        out.append(row)
     if changed:
         _save_cache(cache)
     out.sort(key=lambda m: m["mtime"], reverse=True)
