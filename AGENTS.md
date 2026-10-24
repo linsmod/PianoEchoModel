@@ -204,11 +204,29 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 
 ### 4.1B 实现层（参赛自由；两条不变红线：落盘规则、应用层兼容）
 
-| 脚本 | 用途 |
+**应用侧（App）**——模型研发一般不动。动它的验收：server 起得来、页面
+模型列表/复述可用（`check_ckpts` ✓ 的 ckpt 能加载）、`test_echo_bridge`
+过。与模型侧红线对称：模型改动不破坏 App，App 改动不破坏模型加载
+（加载只经 `inference.PianoInference`）。
+
+| 脚本/目录 | 用途 |
 |---|---|
-| `server.py` | HTTP 服务 + 页面 + 引擎门面（所有 `/api/*`） |
+| `server.py` | HTTP 服务 + 页面 + 引擎门面（所有 `/api/*`）；模型应用的唯一进程入口 |
+| `static/` | 页面前端资产：`piano.html`（单页应用——设备/VST 控制、模型列表、REC 采集窗、复述窗、卷帘）+ `piano-roll.js`（钢琴卷帘 canvas 组件）；产物经 `recordings/roll_*.mid`、`echo_*.mid` 落盘（见 §1 表） |
 | `asio_engine.py` | ASIO 引擎核心：回调、缓冲、MIDI 转发、电平统计（含 NaN 清零） |
 | `vst_host.py` | VST3 宿主：AEffect 虚表分发、processReplacing、程序/参数 |
+| `midi_input.py` | MIDI 输入（会话+槽位、幂等） |
+| `sessions.py` | 会话/TTL 管理 |
+| `recorder.py` | 实时采集（RMS 触发、MIDI+音频同时钟）；页面采集链路的采集端 |
+| `echo_bridge.py` | 复述桥：触发、播放回弹、gap 统计（默认值来自 decode_profile.json：rounds=1 / init=zero / commit=pos / on_rel=0.6 / thr 跟随 ckpt；`_gap` 委托 pk_stats，与离线 eval 逐位同源）——**模型推理的线上出口，改动必须过 test_echo_bridge + 线上实链路验证** |
+| `test_echo_bridge.py` | 复述桥自测（无硬件） |
+| `test_fake_vst.py` | 伪造 AEffect，自测 `vst_host` 代码路径 |
+| `test_fake_vtable.py` | 伪造 IASIO 虚表，自测 `asio_engine` 分发与回调 |
+
+**研发侧（数据 / 训练 / 推理）**：
+
+| 脚本 | 用途 |
+|---|---|
 | `vst_render.py` | 离线批量渲染 MIDI→WAV（数据集在用，写盘前清 NaN）；**固定增益**（不再是逐段峰值归一化） |
 | `gen_chord_dataset.py` | 一对一数据生成：`--preset ardour8` 两套源目录，深度照搬命名 |
 | `gen_ardour8_music.py` | Ardour8 批量渲染（保留目录结构与音乐语义，复用 `gen_chord_dataset` 的 run_pair 多进程 VST 渲染）；chroma12 的 ardour8 多力度/移调变体渲染候选工具（2026-10-25 登记） |
@@ -237,13 +255,6 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `check_ckpts.py` | CLI：按「能否直接用于复述」列出所有 ckpt |
 | `inference.py` | 复述推理（加载/热替换/`infer(pcm)`）。三个硬口径：① 特征先落 **float16** 再归一化（训练侧 pack 就是 f16；float32 直算会让 std 极小的 bin 放大千级噪声，实测把上行音阶全判成 C4）；② note 判决阈值跟随 `ckpt["thr_note"]`（train_bridge 在 **calib** 上扫出来的，R14/R16），显式传 thr 才覆盖；③ 解码默认值读 `decode_profile.json`（R22）。**CR2 runner 接口的参考适配基于它——动接口须过 intake/canary 一致性（H2/H4）** |
 | `infer_stageB.py` | `denoise`（rounds=1 + commit=pos，见 4.3 第 4 条）+ `frames_to_events`（off 默认走 note 下降沿 `off_from="edge"`：实测 off F1 0.89 vs dur 派生 0.52；边沿求解已向量化，推理 137→42ms/段）。CLI `--thr_note` 默认跟随 ckpt（离线旁路已封堵，R16） |
-| `echo_bridge.py` | 复述桥：触发、播放回弹、gap 统计（默认值来自 decode_profile.json：rounds=1 / init=zero / commit=pos / on_rel=0.6 / thr 跟随 ckpt；`_gap` 委托 pk_stats，与离线 eval 逐位同源）。**改动必须过 test_echo_bridge + 线上实链路验证** |
-| `recorder.py` | 实时采集（RMS 触发、MIDI+音频同时钟） |
-| `midi_input.py` | MIDI 输入（会话+槽位、幂等） |
-| `sessions.py` | 会话/TTL 管理 |
-| `test_echo_bridge.py` | 复述桥自测（无硬件） |
-| `test_fake_vst.py` | 伪造 AEffect，自测 `vst_host` 代码路径 |
-| `test_fake_vtable.py` | 伪造 IASIO 虚表，自测 `asio_engine` 分发与回调 |
 
 ### 4.2 已归档
 
