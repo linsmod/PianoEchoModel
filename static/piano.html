@@ -1369,19 +1369,23 @@ rollResize();
 // ---------------- 发音 ----------------
 const noteAt = new Map();   // note -> 本地按下时刻（等服务器回声期间防抖）
 
-async function press(note, source) {
+async function press(note, vel) {
   note = Math.max(0, Math.min(127, note));
+  // 力度：鼠标点键时由点击的纵向位置给出（velFromPoint，调试/试奏用），
+  // 没给（电脑键盘/滑条路径）则取力度滑条
+  const v = Math.max(1, Math.min(127, Math.round(
+    vel !== undefined ? vel : +$('velocity').value)));
   if (netDown) return;            // 断流遮罩挂着：先重连，别往死连接里塞请求
   // 防重只看本页层（port 2）：用户 MIDI 设备/模型回弹正响着同一个音，
   // 不挡本页的 note on——旧行为查合并集合，设备按着 C4 时本页点 C4 会被
   // 整个吞掉，松开还误发 off 把设备那路的音切掉（"一层影响另一层"的根）
   if (localNotes.has(note)) return;
-  localNotes.set(note, { ts: Date.now(), vel: +$('velocity').value });
+  localNotes.set(note, { ts: Date.now(), vel: v });
   noteAt.set(note, performance.now());
   applyActive();
   // MIDI 时间线不在这里画：卷轴统一由 /api/notes/log 绘制（引擎样本级时钟 +
   // port 归属），WebUI 与用户设备同一个入口、同一个时间基准，零差别
-  const j = await post('/api/note', { note, velocity: +$('velocity').value, on: true });
+  const j = await post('/api/note', { note, velocity: v, on: true });
   if (!j.ok) {
     // 切换/启动过程中按下的键会被服务端拒掉（防爆音），这属于正常情况：只记日志。
     // 真没音源时 VST 卡片的灯本来就是红的，不做任何自动补救。
@@ -1455,13 +1459,22 @@ function syncNotesFromServer(byPort) {
 
 // 鼠标 / 触摸
 const kb = $('keyboard');
+// 点击的纵向位置 -> 力度：键顶=最轻(1)，键底=最重(127)。同一键点不同
+// 高度能直观看出当前"力度->高亮"算法的实际效果（也顺便有真实强弱发音）。
+// 用 rect+clientY 算相对位置，不用 offsetY——target 可能是键内的
+// .kk/.nn 子元素，offsetY 相对的是子元素不是键
+function velFromPoint(e, key) {
+  const r = key.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+  return 1 + Math.round(126 * ratio);
+}
 kb.addEventListener('pointerdown', e => {
   const key = e.target.closest('.wkey, .bkey');
   if (!key) return;
   e.preventDefault();
   kb.setPointerCapture(e.pointerId);
   pointerNote = parseInt(key.dataset.note, 10);
-  press(pointerNote);
+  press(pointerNote, velFromPoint(e, key));
 });
 kb.addEventListener('pointermove', e => {
   if (pointerNote === null) return;
@@ -1472,7 +1485,9 @@ kb.addEventListener('pointermove', e => {
     const old = pointerNote;
     pointerNote = n;
     release(old);
-    if (n !== null) press(n);
+    // 滑奏换键：每个新键按当时指针在它上面的高度取力度（按住期间同键
+    // 内移动不重按，力度在按下瞬间定死）
+    if (n !== null) press(n, key ? velFromPoint(e, key) : undefined);
   }
 });
 window.addEventListener('pointerup', () => {
