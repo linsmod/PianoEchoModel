@@ -31,9 +31,11 @@ server.py -- ASIO -> SSE 服务器（仅 Python 标准库 + numpy）
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from asio_engine import AsioEngine, enumerate_drivers
@@ -58,9 +60,47 @@ SESSION_TTL = float(os.environ.get("ASIO_SESSION_TTL", "10"))
 # format 0 单轨、PPQ 480、120BPM（1s = 960 tick），时间相对本句第一个音。
 _ROLL_CH = {"local": 0, "midi": 1, "echo": 2}
 _ROLL_PPQ = 480
-# 已落盘的复述结果：request_id -> 文件路径。同一个结果重复送（页面重连后重放
-# 状态帧）不重复落盘——"1 个结果 - 1 个文件"。
+# 已落盘的复述结果：request_id -> {"in": path, "out": path}。同一个结果重复送
+# （页面重连后重放状态帧）不重复落盘——"1 个结果 - 1 组文件"。
 _ECHO_SAVED = {}
+# requestId 白名单：服务端生成的都是 p+hex8；来自请求体的 rid 先过这道闸，
+# 不合法（路径注入面）就地换新的，不让它进文件名
+_RID_RE = re.compile(r"^[a-z0-9]{1,16}$")
+
+
+def _safe_rid(rid):
+    rid = str(rid or "").strip()
+    return rid if _RID_RE.match(rid) else "p" + uuid.uuid4().hex[:8]
+
+
+def _rec_path(name):
+    """recordings 落盘路径：YYMMDD_<name>.mid；重名（uuid8 撞了/同 rid 重送）
+    加序号后缀，永不覆盖。日期只到天——文件系统时间属性已经到秒，文件名
+    里不再重复时间戳。"""
+    os.makedirs(RECORDINGS_DIR, exist_ok=True)
+    stem = "%s_%s" % (time.strftime("%y%m%d"), name)
+    out = os.path.join(RECORDINGS_DIR, stem + ".mid")
+    n = 1
+    while os.path.exists(out):
+        out = os.path.join(RECORDINGS_DIR, "%s_%d.mid" % (stem, n))
+        n += 1
+    return out
+
+
+def _echo_tag():
+    """模型身份（out 文件名用）：ckpt 相对路径末两段 → <tag>-<LAST|BEST>。
+    如 runs/bridge/chroma12_b1/last.pt → chroma12_b1-LAST。"""
+    ck = (echo.model_status() or {}).get("ckpt") or ""
+    parts = [p for p in str(ck).replace("\\", "/").split("/") if p]
+    if len(parts) >= 2:
+        tag, stem = parts[-2], parts[-1]
+    elif parts:
+        tag, stem = "model", parts[-1]
+    else:
+        tag, stem = "model", "ckpt"
+    if stem.lower().endswith(".pt"):
+        stem = stem[:-3]
+    return "%s-%s" % (tag, stem.upper()[:24])
 
 
 def _vlq(n):
@@ -444,75 +484,69 @@ class Handler(BaseHTTPRequestHandler):
                     threading.Thread(target=echo.infer.warmup,
                                      daemon=True).start()
             self._json({"ok": True, "state": echo.state()})
-        elif path == "/api/echo/trigger":
-            self._json(echo.trigger(play=bool(body.get("play", True)),
-                                    request_id=body.get("request_id"),
-                                    win_ms=body.get("win_ms"),
-                                    end_ms=body.get("end_ms")))
         elif path == "/api/echo/panic":
             echo.panic()
             self._json({"ok": True})
         elif path == "/api/roll/save":
-            # MIDI 时间线：一次传输（一句）停止时落盘（通道区分归属，见 write_roll_mid）
+            # MIDI 时间线：一次传输（一句）停止时落盘（通道区分归属，见 write_roll_mid）。
+            # 文件名 YYMMDD_<rid>-up-<N>n：rid = 这句关联的复述批 request_id
+            # （前端配对时带上）；孤儿句（没配上复述）由前端现造一个 rid，
+            # 格式与服务端一致，三份文件名规则统一
             notes = body.get("notes")
             if not isinstance(notes, list) or not notes:
                 self._json({"ok": False, "error": "没有音符"}, 400)
                 return
-            os.makedirs(RECORDINGS_DIR, exist_ok=True)
-            out = os.path.join(RECORDINGS_DIR,
-                               "roll_%s.mid" % time.strftime("%Y%m%d_%H%M%S"))
-            n = 1
-            while os.path.exists(out):      # 同一秒内存两句：加序号别覆盖
-                out = os.path.join(RECORDINGS_DIR, "roll_%s_%d.mid"
-                                   % (time.strftime("%Y%m%d_%H%M%S"), n))
-                n += 1
+            rid = _safe_rid(body.get("request_id"))
+            out = _rec_path("%s-up-%dn" % (rid, len(notes)))
             try:
                 write_roll_mid(notes, out, meta=body.get("meta") or "")
             except Exception as e:      # noqa: BLE001
                 self._json({"ok": False,
                             "error": "%s: %s" % (type(e).__name__, e)})
                 return
-            self._json({"ok": True, "path": out, "n": len(notes)})
+            self._json({"ok": True, "path": out, "n": len(notes), "rid": rid})
         elif path == "/api/echo/save":
-            # 一次复述结果 = 一个文件（1 个结果 - 1 个文件）：模型这一批的完整
-            # 输出单独落盘（echo_*.mid，通道 2 = PianoModel），不再混进"句"的
-            # roll_*.mid——句是用户弹的音的边界，模型结果有自己的边界，两者
-            # 对不上（一句可能没有复述，一批也可能跨句）。
+            # 一次复述 = 一组两份：in（这一窗用户实际弹的键，服务端在批上
+            # 精确切好、前端回送）+ out（模型输出，文件名带模型身份
+            # <tag>-<LAST|BEST>）。**out 为空也落盘**（0n）：模型判整窗静音
+            # 本身是调试要看的结果。in/out 同一坐标系（相对输入窗起点），
+            # 同 rid 与 up 三份文件名排序挨着。落盘由前端驱动（vsync 式：
+            # UI 看到了才算数——页面不在就没有输入，自然没有要存的）。
             notes = body.get("notes")
-            if not isinstance(notes, list) or not notes:
-                self._json({"ok": False, "error": "没有音符"}, 400)
+            if not isinstance(notes, list):
+                self._json({"ok": False, "error": "notes 缺失"}, 400)
                 return
-            rid = str(body.get("request_id") or "")
-            if rid and rid in _ECHO_SAVED:
-                # 同一个结果重复送（页面重连后重放状态帧）：还是原来那个文件，
+            rid = _safe_rid(body.get("request_id"))
+            if rid in _ECHO_SAVED:
+                # 同一个结果重复送（页面重连后重放状态帧）：还是原来那组，
                 # 别再落一份
-                self._json({"ok": True, "path": _ECHO_SAVED[rid],
-                            "n": len(notes), "dup": True})
+                self._json({"ok": True, **_ECHO_SAVED[rid], "dup": True})
                 return
-            os.makedirs(RECORDINGS_DIR, exist_ok=True)
-            out = os.path.join(RECORDINGS_DIR,
-                               "echo_%s.mid" % time.strftime("%Y%m%d_%H%M%S"))
-            n = 1
-            while os.path.exists(out):      # 同一秒内多批：加序号别覆盖
-                out = os.path.join(RECORDINGS_DIR, "echo_%s_%d.mid"
-                                   % (time.strftime("%Y%m%d_%H%M%S"), n))
-                n += 1
+            paths = {}
+            in_notes = body.get("in_notes")
+            if isinstance(in_notes, list) and in_notes:
+                paths["in"] = _rec_path("%s-in-%dn" % (rid, len(in_notes)))
+            tag = _echo_tag()
+            paths["out"] = _rec_path("%s-%s-%dn" % (rid, tag, len(notes)))
+            base = body.get("base")
+            base = float(base) if base is not None else None
             try:
-                # base = 模型批的 REC 窗起点（playFrom）：echo_*.mid 不做
-                # 「最早音=0」平移，音保留相对窗口的绝对位置，与 canvas 对齐
-                base = body.get("base")
-                write_roll_mid(notes, out, meta=body.get("meta") or "",
-                               base=(float(base) if base is not None else None))
+                if "in" in paths:
+                    write_roll_mid(in_notes, paths["in"],
+                                   meta=(body.get("in_meta") or ""), base=base)
+                # out 时间轴 = 相对输入窗起点（与 in 同轴，逐时刻可对照；
+                # 与 canvas 的回弹时刻坐标系不同，见前端 rollBatchArchive）
+                write_roll_mid(notes, paths["out"],
+                               meta=(body.get("meta") or ""), base=base)
             except Exception as e:      # noqa: BLE001
                 self._json({"ok": False,
                             "error": "%s: %s" % (type(e).__name__, e)})
                 return
-            if rid:
-                _ECHO_SAVED[rid] = out
-                if len(_ECHO_SAVED) > 200:
-                    for k in list(_ECHO_SAVED)[:100]:
-                        _ECHO_SAVED.pop(k, None)
-            self._json({"ok": True, "path": out, "n": len(notes)})
+            _ECHO_SAVED[rid] = paths
+            if len(_ECHO_SAVED) > 200:
+                for k in list(_ECHO_SAVED)[:100]:
+                    _ECHO_SAVED.pop(k, None)
+            self._json({"ok": True, **paths, "n": len(notes), "rid": rid})
         elif path == "/api/record/start":
             # 监听输入 RMS 超阈值自动录制训练数据（见 recorder.SessionRecorder）
             self._json(engine.rec_start(

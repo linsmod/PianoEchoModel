@@ -218,7 +218,7 @@ class EchoBridge(object):
         newest = self.batches[0] if self.batches else None
         for b in self.batches:
             e = {k: v for k, v in b.items()
-                 if k not in ("all_events", "_sent")}
+                 if k not in ("all_events", "in_events", "_sent")}
             seen = since_t is not None \
                 and float(b.get("t") or 0.0) <= float(since_t)
             # 最新那批永远带着事件：页面重连时靠它把卷帘上的模型输出重建
@@ -226,6 +226,7 @@ class EchoBridge(object):
             # 时带一次。
             if (not b.get("_sent") or b is newest) and not seen:
                 e["all_events"] = b.get("all_events") or []
+                e["in_events"] = b.get("in_events") or []
             batches.append(e)
         return {"enabled": self.enabled, "auto": self.auto, "busy": self.busy,
                 "count": self.count, "error": self.error,
@@ -457,7 +458,7 @@ class EchoBridge(object):
                     "error": st.get("error") or "模型未就绪"}
 
         self.busy = True
-        rid = request_id or uuid.uuid4().hex[:12]
+        rid = request_id or ("p" + uuid.uuid4().hex[:8])
         self._active_id = rid
         self._err_req = None
         # 推理中即时帧（带 active_request_id）：前端按 id 关联"推理中↔完成"，
@@ -493,6 +494,16 @@ class EchoBridge(object):
             s1 = s0 + int(pcm.size)
             user = self.engine.echo_notes(s0, s1)
             gap = self._gap(events, user, sr)   # gap 仍按整窗算，评估口径不变
+            # in = 这一窗**用户实际弹的键**（echo_notes 按音频窗样本位精确切，
+            # port1 设备 / port2 WebUI，不含模型回弹）：前端 echo/save 回送时
+            # 落成 <rid>-in-<N>n.mid。t_sec 相对输入窗起点，与 all_events
+            # （模型输出，帧同步）同一坐标系——两文件逐时刻可直接对照
+            in_events = [{"status": "note_on" if e["on"] else "note_off",
+                          "note": int(e["note"]),
+                          "velocity": int(e["velocity"]),
+                          "t_sec": round(e["sample"] / float(sr), 4),
+                          "port": int(e["port"])}
+                         for e in user]
             # 一批 = 一个 pair：这一批输入（音频窗口）↔ 这一批输出（整窗转写）。
             # **每批独立，不去关心前面那些批次**：输出就是模型对这一段输入的
             # 完整转写，整批从 now+lead 起回弹、整块画在时间线右边——和第一
@@ -520,6 +531,7 @@ class EchoBridge(object):
                      "play_t0": play_t0,
                      "n_played": sum(1 for e in events
                                      if e.get("status") == "note_on"),
+                     "in_events": in_events,
                      "all_events": [{"status": e.get("status"),
                                      "note": int(e["note"]),
                                      "velocity": int(e.get("velocity", 100)),

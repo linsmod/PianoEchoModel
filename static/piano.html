@@ -389,7 +389,8 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
       </select>
     </label>
     <button class="mini" id="echo-auto" title="开/关自动复述：停手判定满足时自动把这段交给模型复述">自动复述</button>
-    <button class="mini" id="echo-go" title="立刻把最近这段送去复述（不用等停手）">复述一次</button>
+    <!-- 手动"复述一次"已删：自动复述没有暂停窗口，手动触发来不及也用不到；
+         推理触发 100% 走服务端 auto_loop（rid 也全部服务端生成） -->
     <button class="mini" id="echo-stop" title="停掉模型正在弹的音">停</button>
     <span id="echo-status" title="自动复述状态与最近一次结果"></span>
   </div>
@@ -805,7 +806,7 @@ let rollActive = false;                  // 传输是否在走
 let rollNow = 0;                         // 渲染位置（墙钟 ms；停止时冻结）
 let rollIdleSince = 0;                   // 最后一次"还有音在播/待播"的时刻
 let rollPhraseStart = 0;                 // 本句起点（存档 meta 用）
-let rollPhraseEchoed = false;            // 当前这句有没有关联的复述批（绑到这句上）
+let rollPhraseEchoId = null;               // 当前这句关联的复述批 id（没配上=null）
 const rollPhrase = [];                   // 本句的音符（归档缓冲；显示用 rollRects)
 let rollSinceSeq = 0;                    // /api/notes/log 游标（记账序号 seq）
 let rollLastEchoT = 0;                   // 已见过的 last.t（兜底去重）
@@ -856,7 +857,7 @@ function rollStartTransport(now) {
 }
 function rollNewPhrase(now) {       // 新起一句（仅换归档缓冲，不动显示）
   rollPhrase.length = 0;
-  rollPhraseEchoed = false;        // 这句还没被复述（结果到了会标上）
+  rollPhraseEchoId = null;          // 这句还没配上复述批（配上了记批 id）
   rollPhraseStart = now;
   rollSetState('演奏中…');
 }
@@ -907,27 +908,38 @@ function rollFlush() {
     rollSetState('（本句无音符，未存档）');
     return;
   }
-  // 过了句边界：已经有绑定的复述批就直接存盘；没有就先**挂起**一小会儿
-  // （ROLL_FLUSH_GRACE）——模型结果比边界晚到（推理有延迟）。早判"未复述"
-  // 就把这句连用户音一起丢了；晚到的结果还会落到下一句头上（下一句被误标
-  // 成"已复述"）——状态必须绑到具体那一批上（见 rollPendingEcho）。
-  // 挂起期内等到关联的复述批就存盘（模型那批另有自己的文件，见
-  // rollBatchArchive）；等不到才按"未复述"丢弃。
-  if (rollPhraseEchoed) {
-    rollSavePhrase(closed, rollPhraseStart);
+  // 过了句边界：已经有绑定的复述批就直接存盘（rid 挂批 id，三份文件挨着）；
+  // 没有就先**挂起**一小会儿（ROLL_FLUSH_GRACE）——模型结果比边界晚到
+  // （推理有延迟）。早判"未复述"就把这句连用户音一起丢了；晚到的结果还会
+  // 落到下一句头上（下一句被误标成"已复述"）——状态必须绑到具体那一批上
+  // （见 rollPendingEcho）。挂起期内等到批就存；等不到按孤儿句存（宽限到期
+  // 或推理失败帧触发，meta 注明原因）。
+  if (rollPhraseEchoId) {
+    rollSavePhrase(closed, rollPhraseStart, rollPhraseEchoId);
     return;
   }
   rollPending.push({notes: closed, start: rollPhraseStart,
                     deadline: now + ROLL_FLUSH_GRACE, echoed: false});
   rollPendingSweep(now);
 }
-// 宽限到期还没等到关联的复述批：这句算"未复述"，丢弃
+// 宽限到期还没等到关联的复述批：这句算孤儿句——**照存**（带现造 rid，
+// meta 注明未复述）。孤儿句是"配对失败/复述没触发"的原始证据，丢了就没得查
 function rollPendingSweep(now) {
   for (let i = rollPending.length - 1; i >= 0; i--) {
     const p = rollPending[i];
     if (p.echoed || now < p.deadline) continue;
     rollPending.splice(i, 1);
-    rollSetState('（本句未复述，未存档）');
+    rollSavePhrase(p.notes, p.start, null, '未复述');
+  }
+}
+// 推理失败/超时帧到达（error_request_id）：挂起等结果的句子不会再有批了，
+// 立即按孤儿存（不等宽限）——保存由前端驱动，服务端只给"超时帧"信号
+function rollFailPending(reason) {
+  for (let i = rollPending.length - 1; i >= 0; i--) {
+    const p = rollPending[i];
+    if (p.echoed) continue;
+    rollPending.splice(i, 1);
+    rollSavePhrase(p.notes, p.start, null, reason);
   }
 }
 // 一组音的时间范围
@@ -961,22 +973,33 @@ function rollPendingEcho(batch) {
     if (p1 < w0 || p0 > w1) continue;    // 不在窗口里：不是这句的
     p.echoed = true;
     rollPending.splice(i, 1);
-    rollSavePhrase(p.notes, p.start);
+    rollSavePhrase(p.notes, p.start, batch.id);   // rid 挂批：三份文件同 id
   }
-  // 2) 正在弹的这句话（结果比边界早到是常态）
-  if (rollPhrase.length && !rollPhraseEchoed) {
+  // 2) 正在弹的这句话（结果比边界早到是常态）——记下批 id，句边界归档时挂上
+  if (rollPhrase.length && !rollPhraseEchoId) {
     const [p0, p1] = rollPhraseRange(rollPhrase);
-    if (p1 >= w0 && p0 <= w1) rollPhraseEchoed = true;
+    if (p1 >= w0 && p0 <= w1) rollPhraseEchoId = batch.id;
   }
 }
-// 一句存档：用户自己弹的音（ch0 本页 / ch1 MIDI 设备）。模型的输出另有
-// 自己的文件（1 个结果 - 1 个文件，见 rollBatchArchive）——句的边界和
-// 模型的批次边界对不上，混在一个文件里必然对不齐。
-function rollSavePhrase(notes, runStart) {
+// requestId（仅文件名用）：与服务端 trigger 的口径一致（p + 8 hex）。
+// 推理的 rid 全部服务端生成；前端只在**孤儿句**（没配上复述批、没有 rid
+// 可挂的句）落盘时现造一个，让三份文件名格式统一
+function newRid() {
+  const b = new Uint8Array(4);
+  crypto.getRandomValues(b);
+  return 'p' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+}
+// 一句存档：用户自己弹的音（ch0 本页 / ch1 MIDI 设备）。rid = 这句关联的
+// 复述批 request_id（三份文件同 rid 排序挨着）；孤儿句现造。模型的输出
+// 另有自己的文件（见 rollBatchArchive）——句的边界和模型的批次边界对不上，
+// 混在一个文件里必然对不齐。
+function rollSavePhrase(notes, runStart, rid, why) {
   rollSaveQ.push({
     notes: notes.map(r => ({ note: r.note, t0: r.t0, t1: r.t1,
                             velocity: r.vel, src: r.src })),
     runStart,
+    rid: rid || newRid(),
+    why: why || '',
   });
   rollSave();
 }
@@ -989,18 +1012,20 @@ async function rollSave() {
   try {
     while (rollSaveQ.length) {
       const p = rollSaveQ.shift();
-      const cnt = { local: 0, midi: 0, echo: 0 };
-      p.notes.forEach(n => { cnt[n.src] = (cnt[n.src] || 0) + 1; });
+      const cnt = { local: 0, midi: 0 };
+      p.notes.forEach(n => { if (cnt[n.src] !== undefined) cnt[n.src]++; });
       try {
         const j = await post('/api/roll/save', {
           notes: p.notes,
-          meta: 'web piano roll · ' + new Date(p.runStart).toLocaleString() +
+          request_id: p.rid,
+          meta: (p.why ? p.why + ' · ' : '') +
+                'user play · ' + new Date(p.runStart).toLocaleString() +
                 ' · ch0 WebUI(MIDI2) ' + cnt.local + ' / ch1 用户设备(MIDI1) ' +
                 cnt.midi,
         });
         if (j && j.ok) {
-          rollSetState('已存 ' + j.path + ' · ' + p.notes.length + ' 音（本页 ' +
-            cnt.local + ' / MIDI ' + cnt.midi + '）');
+          rollSetState('已存 ' + (j.path || '').split(/[\\/]/).pop() +
+                       (p.why ? '（' + p.why + '）' : ''));
         } else {
           rollSetState('保存失败: ' + ((j && j.error) || ''));
         }
@@ -1189,6 +1214,28 @@ function rollBatchAdd(b) {
       if (r) r.t1 = base + ts;
     }
   }
+  // in = 这一窗**用户实际弹的键**（服务端 echo_notes 按音频窗样本位精确切，
+  // port1 设备 / port2 WebUI）。t 相对输入窗起点——与 out 的 t_sec（模型帧
+  // 同步）同一坐标系，两文件逐时刻直接对照
+  const inNotes = [];
+  {
+    const ip = new Map();
+    for (const e of (b.in_events || [])) {
+      const ts = (e.t_sec || 0) * 1000;
+      if (e.status === 'note_on') {
+        const r = { note: e.note, t0: ts, t1: null, vel: e.velocity || 100,
+                    src: e.port === 1 ? 'midi' : 'local' };
+        inNotes.push(r);
+        if (!ip.has(e.note)) ip.set(e.note, []);
+        ip.get(e.note).push(r);
+      } else if (e.status === 'note_off') {
+        const r = (ip.get(e.note) || []).find(x => x.t1 === null);
+        if (r) r.t1 = ts;
+      }
+    }
+    // 挂音（窗截断时还开着）：补到窗尾，别让 in 文件凭空少音
+    for (const r of inNotes) if (r.t1 === null) r.t1 = r.t0 + 400;
+  }
   let tMin = Infinity, tMax = -Infinity;
   for (const r of notes) {
     tMin = Math.min(tMin, r.t0);
@@ -1197,7 +1244,7 @@ function rollBatchAdd(b) {
   const batch = {
     id, t: b.t || 0, playT0: base,
     seconds: b.seconds || 0,
-    notes, playing: new Set(), saved: false, path: '',
+    notes, inNotes, playing: new Set(), saved: false, path: '',
     gap: b.gap || null,
     rgb: ROLL_BATCH_RGB[(rollBatchColorIdx++) % ROLL_BATCH_RGB.length],
     // 实际发声区间：整批（这一批的输出从 now+lead 起整块回弹）。
@@ -1209,11 +1256,11 @@ function rollBatchAdd(b) {
   };
   rollPreds.push(batch);
   rollPendingEcho(batch);        // 这一批是不是某句的复述？（见 rollPendingEcho）
-  if (notes.length) rollBatchArchive(batch);   // 1 个结果 - 1 个文件（空批不落盘）
+  rollBatchArchive(batch);       // 一组两份 in+out（空输出也存 0n，调试要看）
   return batch;
 }
-// 一次复述结果：建批。同一批可能从三条路进来（/api/echo/trigger 的响应、
-// SSE 的 echo 帧、/api/echo/config 的回包），按 request_id 去重；状态帧里的
+// 一次复述结果：建批。同一批可能从两条路进来（SSE 的 echo 帧、
+// /api/echo/config 的回包），按 request_id 去重；状态帧里的
 // batches 是**列表**（卷帘上可能同时叠着几批），逐批建。
 function rollPrediction(st) {
   if (!st) return;
@@ -1246,33 +1293,41 @@ function rollBatchAt(t) {
   }
   return best;
 }
-// 1 个结果 - 1 个文件：模型这一批单独落盘（recordings/echo_*.mid，通道 2），
-// 不再混进"句"的 roll_*.mid——句是用户弹的音的边界，模型结果有自己的边界，
-// 两者对不上（一句可能没有复述，一批也可能跨句）。
+// 一次复述 = 一组两份（in + out，同 rid，与句的 up 三份文件名挨着）：
+//   in  = 这一窗用户实际弹的键（服务端按音频窗精确切好，这里只是回送）
+//   out = 模型输出（文件名由服务端按模型身份拼 <tag>-<LAST|BEST>）
+// **out 空也存（0n）**：模型判整窗静音本身是调试要看的结果。
+// in/out 时间轴 = 相对输入窗起点（服务端切窗的同一把尺子），两文件逐时刻
+// 可直接对照；注意与 canvas 上批的位置（回弹时刻 playT0）不是同一坐标系。
+// 落盘由前端驱动（vsync 式：UI 看到了才算数）。
 function rollBatchArchive(batch) {
   if (batch.saved) return;
   batch.saved = true;                       // 先占位，别重复发
   const notes = batch.notes.map(r => ({
     note: r.note,
-    t0: r.t0,
+    // 相对输入窗起点：t0 是回弹绝对时刻，减 playT0 回到模型的 t_sec 轴
+    t0: r.t0 - batch.playT0,
     // 模型没给止音的：按页面同样的口径补 400ms（画的时候也是这么画的，
     // 红短桩），免得这一批在文件里凭空少几个音
-    t1: r.t1 === null ? r.t0 + 400 : r.t1,
+    t1: r.t1 === null ? (r.t0 + 400) - batch.playT0 : r.t1 - batch.playT0,
     velocity: r.vel,
     src: 'echo',
   }));
   post('/api/echo/save', {
     request_id: batch.id,
     notes,
-    // base = REC 窗起点：echo_*.mid 不做「最早音=0」平移，音保留相对
-    // 窗口的绝对位置，与卷帘 canvas / 模型输出窗同一坐标系
-    base: batch.playFrom,
-    meta: 'PianoModel 复述结果 · ' + new Date(batch.t * 1000).toLocaleString() +
-          ' · ' + notes.length + ' 音',
+    in_notes: (batch.inNotes || []).map(r => ({
+      note: r.note, t0: r.t0, t1: r.t1, velocity: r.vel, src: r.src,
+    })),
+    base: 0,
+    meta: 'model out · ' + new Date(batch.t * 1000).toLocaleString() +
+          ' · ' + notes.length + ' 音 · 时间=相对输入窗起点（与 in 同轴）',
+    in_meta: 'model in（用户实弹）· ' + new Date(batch.t * 1000).toLocaleString() +
+             ' · ch0 WebUI(MIDI2) / ch1 用户设备(MIDI1) · 时间=相对输入窗起点',
   }).then(j => {
     if (j && j.ok) {
-      batch.path = j.path;
-      rollStateModel = '模型已存 ' + (j.path || '').split(/[\\/]/).pop();
+      batch.path = j.out;
+      rollStateModel = '模型已存 ' + String(j.out || '').split(/[\\/]/).pop();
       rollSetState('');
     }
   }).catch(e => { console.warn('[echo] 复述结果存档失败:', e); });
@@ -2456,9 +2511,10 @@ addEventListener('pagehide', () => {
 });
 
 // ---------------- 复述（echo）：我弹什么，模型弹什么 ----------------
-// 状态卡「LLM 复述」：点击启动/停止（启动即自动模式：停手 0.7s 后复述一句），
-// 双击立刻复述一次。服务端从引擎环形缓冲取音频 -> echo_service(8770, torch)
-// -> MIDI 回来重弹；同时用按键日志算 gap（note F1 / 起音 F1 / 力度 / 时延）。
+// 状态卡「LLM 复述」：点击启动/停止（启动即自动模式：停手 auto_gap 后复述
+// 一句）。服务端从引擎环形缓冲取音频 -> 推理 -> MIDI 回来重弹；同时用按键
+// 日志算 gap（note F1 / 起音 F1 / 力度 / 时延）。触发 100% 在服务端
+// auto_loop（手动"复述一次"已删，没有暂停窗口，手动来不及也用不到）。
 let echoOn = false;        // 本页认为复述是否开着（服务端为准，轮询会纠正）
 let echoLastT = 0;
 
@@ -2497,7 +2553,6 @@ function echoStamp(m) {
 }
 
 let echoHadResult = false;   // 已显示过"已复述"结果：后续空 last 帧不要回退成"等你弹"
-let echoPendingId = null;    // 手动触发在途的 request_id（响应/结果帧到达即消）
 let echoAppliedId = null;    // 已应用结果的 request_id：过期 busy 帧按此忽略
 let echoErrLogged = '';      // 已 console 过的错误文本（错误帧会反复推，按内容去重）
 function echoLogErr(where, msg) {
@@ -2574,20 +2629,17 @@ function paintAutoCtl(st, errText) {
   if (errText || st.error) {
     status.textContent = '出错: ' + (errText || st.error);
     echoLogErr('复述调用', errText || st.error);
+    // 推理失败/超时帧（error_request_id）：这句不会有批了——挂起等结果的
+    // 句子立即按孤儿存盘，不再空等宽限（保存仍由前端驱动，服务端只给信号）
     if (st.error_request_id) {
       echoAppliedId = st.error_request_id;
-      if (st.error_request_id === echoPendingId) echoPendingId = null;
-    } else if (errText) {
-      echoPendingId = null;      // 本地伪状态（手动请求失败）：立即消掉在途
+      rollFailPending('推理失败: ' + (errText || st.error));
     }
     return;
   }
   if (g && st.last) {
     const rid = st.last.request_id;
-    if (rid) {
-      echoAppliedId = rid;
-      if (rid === echoPendingId) echoPendingId = null;
-    }
+    if (rid) echoAppliedId = rid;
     echoHadResult = true;
     status.textContent = '已复述 · ' + echoGapText(g);
   } else if (!echoHadResult) {
@@ -2614,41 +2666,6 @@ async function echoSet(on) {
   return j;
 }
 
-async function echoTriggerOnce() {
-  const rid = String(Date.now()) + '-' + Math.floor(Math.random() * 1e4);
-  echoPendingId = rid;
-  paintAutoCtl({ enabled: echoOn, busy: true, active_request_id: rid });
-  // 兜底：结果/错误帧都丢了（流断又没触发重连）也不让"推理中"挂死
-  setTimeout(() => {
-    if (echoPendingId === rid) {
-      echoPendingId = null;
-      $('echo-status').textContent = '推理超时';
-    }
-  }, 15000);
-  // 把 REC 窗**实际捕获到的那一段**交给后端：监听窗冻结时刻（submitT）就是
-  // 这一句的右缘，窗口宽 rollListenMs。后端按这个回溯取音频，句边界才和页面
-  // 上看到的对得上（否则后端按自己的 cfg.seconds 取最近 N 秒，两边窗口错位，
-  // 页面会判「本句未复述，未存档」）。没冻结（还在弹）时 endMs=0 = 取最近。
-  const winMs = Math.round(rollListenMs || 0) || null;
-  const endMs = rollListen.submitT
-    ? Math.max(0, Math.round(Date.now() - rollListen.submitT)) : 0;
-  try {
-    const r = await post('/api/echo/trigger',
-                         { request_id: rid, win_ms: winMs, end_ms: endMs });
-    if (r && r.ok) {
-      echoLastT = r.t;
-      rollPrediction({ last: r });   // 手动复述：响应里直接带预测批，立即画到右侧
-      paintAutoCtl({ enabled: echoOn, last: r });
-    } else {
-      paintAutoCtl({ enabled: echoOn,
-                     error: (r && r.error) || '复述失败',
-                     error_request_id: (r && r.request_id) || rid });
-    }
-  } catch (e) {
-    paintAutoCtl({ enabled: echoOn, error: '请求失败: ' + String(e) });
-  }
-}
-
 $('echo-sec').onchange = () => {
   // 卷帘长度：纯视图。两侧各 (L+0.5)s，REC框仍按服务端REC窗画、不受影响
   rollUpdateRight();
@@ -2662,7 +2679,8 @@ $('echo-gap').onchange = () => {
   localStorage.setItem(LS.gap, $('echo-gap').value);
   if (echoOn) echoSet(true);
 };
-$('echo-go').onclick = () => echoTriggerOnce();
+// 手动"复述一次"（echoTriggerOnce）已删：自动复述没有暂停窗口，手动触发
+// 来不及也用不到；推理触发 100% 走服务端 auto_loop，rid 全部服务端生成。
 
 // ---------------- 模型选择 overlay ----------------
 const MV = { list: [], sort: 'mtime', desc: true, cur: '', tab: 'ok' };

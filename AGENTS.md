@@ -45,8 +45,8 @@
 | 外部/自选训练数据（申报制，CR7） | 参赛方自定 | 允许，须 `data_manifest.json`（来源/生成参数/指纹）+ gain_sig/hop 契约；**禁盲测/dev_test 派生** |
 | 实时采集 | `recordings/` | `recorder.py` 的产物 |
 | 渲染标定（项目级） | `gain_config.json` | 全局固定增益的标定记录（ref_peak/target_peak/gain/标定内容/VST/时间）；接口在 `gain_config.py`；**换标定 = 换数据集版本**（CR3） |
-| MIDI 时间线导出 | `recordings/roll_*.mid` | 页面卷轴传输停止时一句一档（`POST /api/roll/save`；format 0，通道 0/1 = 本页/MIDI 键盘） |
-| 复述结果导出 | `recordings/echo_*.mid` | 一次复述结果一档（`POST /api/echo/save`；通道 2 = 模型这一批的输出）——1 个结果 - 1 个文件。模型的批次边界和"句"的边界对不上，不混进 `roll_*.mid` |
+| MIDI 时间线导出 | `recordings/YYMMDD_<rid>-up-<N>n.mid` | 一次传输一句一档（`POST /api/roll/save`；ch0 本页/ch1 用户设备；`<rid>`=这句关联复述批的 request_id；孤儿句——没配上复述批的句——前端现造 rid 且 meta 注明原因，**照存不丢**） |
+| 复述结果导出 | `recordings/YYMMDD_<rid>-<in\|tag-LAST\|BEST>-<N>n.mid` | 一次复述一组两档（`POST /api/echo/save`）：`in`=输入窗内用户实弹键（服务端 `echo_notes` 按音频窗精确切，ch0/ch1）、`out`=模型输出（模型身份取 ckpt 路径末两段 `<tag>-<LAST\|BEST>`；ch2；**0 音也存 0n**——模型判静音是调试要看的结果）；in/out 同坐标系（相对输入窗起点）；落盘由前端驱动（vsync 式：UI 看到了才算数，页面不在就没有输入）；推理失败/超时由服务端 error 帧（`error_request_id`）触发前端把挂起句按孤儿存盘 |
 
 规则：
 
@@ -223,7 +223,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | 脚本/目录 | 用途 |
 |---|---|
 | `server.py` | HTTP 服务 + 页面 + 引擎门面（所有 `/api/*`）；模型应用的唯一进程入口 |
-| `static/` | 页面前端资产：`piano.html`（单页应用——设备/VST 控制、模型列表、REC 采集窗、复述窗、卷帘）+ `piano-roll.js`（钢琴卷帘 canvas 组件）；产物经 `recordings/roll_*.mid`、`echo_*.mid` 落盘（见 §1 表） |
+| `static/` | 页面前端资产：`piano.html`（单页应用——设备/VST 控制、模型列表、REC 采集窗、复述窗、卷帘）+ `piano-roll.js`（钢琴卷帘 canvas 组件）；产物经 `recordings/YYMMDD_<rid>-*.mid` 落盘（见 §1 表） |
 | `asio_engine.py` | ASIO 引擎核心：回调、缓冲、MIDI 转发、电平统计（含 NaN 清零） |
 | `vst_host.py` | VST3 宿主：AEffect 虚表分发、processReplacing、程序/参数 |
 | `midi_input.py` | MIDI 输入（会话+槽位、幂等） |
