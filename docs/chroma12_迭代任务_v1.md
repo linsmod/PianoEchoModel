@@ -101,7 +101,28 @@ H:\Python\Python310\python.exe train_bridge.py --root dataset/chroma12 --pack F:
 chroma12_b1 配对 McNemar p<0.05，同时 on F1 回退 ≤0.01（A.5 纪律）；
 获胜配置写回 decode_profile（若属口径改动走升版）。
 
-**B 结果**：（待填）
+**B 结果**：
+
+**B1 已完成（2026-10-25，详见合规说明 §-2 批次 22）**：
+- 前置小改（git 1e1c4b3）：eval_echo_gap 加 `--split`/`--min-off`/
+  `--off-from` 覆盖项（默认行为逐位不变，run_checks 全绿）；顺带修复
+  `off_from` 从未接进 PianoInference 的隐性断点（此前靠函数默认值巧合一致）。
+- 24 组合网格（chroma12_b1/best.pt，calib 102 段，产物
+  `runs/bridge/chroma12_b1/calib_sweep/`）：
+
+| 配置（off_rel/min_off/off_from） | off F1 | off recall | no_off |
+|---|---|---|---|
+| **0/3/edge（现行）** | **0.2211** | 0.2505 | 0.350 |
+| 0/6/edge | 0.1997 | 0.2111 | 0.367 |
+| 0/12/edge | 0.2051 | 0.2089 | 0.366 |
+| 0/3/dur | 0.1494 | 0.1693 | 0.350 |
+| 0/12/dur | 0.1419 | 0.1434 | 0.369 |
+
+- **off_rel 维度全网格逐位不变（死旋钮）**：显式 off 回溯是
+  frames_to_events 的 `elif` 备用口径，仅 on_rel≤0 时激活；现行
+  on_rel=0.6 下 off 走时长守恒平移，off_rel 不可达（设计使然非 bug）。
+- **结论**：现行配置即网格最优，**解码侧无红利，off 短板结构性**；
+  decode_profile 无写回（无口径改动、不升版），杠杆移至 B2 训练侧。
 
 ## 任务 C：低音区补强（视 B 后余量，~3h）
 

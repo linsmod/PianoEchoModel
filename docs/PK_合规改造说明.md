@@ -145,6 +145,29 @@
     下一轮候选按证据排序——off 侧监督/解码（off recall 0.219、
     dur MAE 226ms）、低音区（0.441 垫底）、多种子方差刻画。
 
+### 迭代二轮（批次 K，2026-10-25）：B1 off 解码扫描 + 扫描基建
+
+22. **B1 解码侧 off 网格扫描（calib，R14）——现行配置即最优，无口径
+    改动**：前置实现层小改（git 1e1c4b3）：eval_echo_gap 增
+    `--split`（默认仍 dev_test）/`--min-off`/`--off-from` 覆盖项；顺带
+    修复隐性断点——decode_profile 的 `off_from` 此前从未接进
+    `PianoInference`（靠 frames_to_events 函数默认 "edge" 巧合一致），
+    现已显式接线；run_checks 全绿，默认行为逐位不变（不触发升版）。
+    网格 off_rel {0,.3,.5,.7}×min_off {3,6,12}×off_from {edge,dur}
+    （24 组合，chroma12_b1/best.pt，calib 102 段，产物
+    `runs/bridge/chroma12_b1/calib_sweep/`）：
+    * **最优 = 现行 or0/mo3/edge（off F1 0.2211）**：mo6 0.1997、
+      mo12 0.2051 均劣；dur 派生全面劣于 edge（0.1494@mo3）——宽域
+      复证 scale12 窄域结论（edge 0.89 vs dur 0.52）。
+    * **off_rel 维度 24 组内逐位不变（死旋钮，设计使然）**：
+      frames_to_events 的显式 off 回溯是 `elif` 备用口径，仅在
+      on_rel≤0 时激活；现行 on_rel=0.6 时 off 走「时长守恒平移」，
+      off_rel 不可达。要在 on_rel=0 下独立测 off_rel 会牺牲 on 侧
+      （on_rel 存在的意义是抵消高阈值起音滞后），不在本网格。
+    * **结论**：off F1 0.174/0.169/0.181 的持平不是解码配置问题，
+      解码侧无红利，off 短板确认为结构性 → 杠杆移至 B2 训练侧
+      （dur_over_w 消融）。decode_profile 无写回 = 无 harness 升版。
+
 ## -1. P1 口径收口变更声明（报告第 0 节，2026-10-25）
 
 > **指标代码改动 golden 先行声明（R7）**：schema v2 终结于 git tag

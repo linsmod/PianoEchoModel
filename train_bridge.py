@@ -151,6 +151,20 @@ class BridgeDataset(torch.utils.data.Dataset):
     def __len__(self):
         return len(self.idx)
 
+    def seg_low_ratios(self):
+        """C1 低音区加权取数：每段低音区起音事件占比（边界 =
+        pk_contract.PITCH_BUCKETS low 桶；note 网格键序 = MIDI 21..108）。
+        pack mmap 视图现算，不依赖 preload。"""
+        n_low_keys = pk_contract.PITCH_BUCKETS[0][2] - 21 + 1
+        out = []
+        for seg in self.segs:
+            note = self.pack.arrays(seg)["note"]
+            rise = np.diff(note, axis=0, prepend=0) > 0
+            n_all = int(rise.sum())
+            out.append(int(rise[:, :n_low_keys].sum()) / n_all
+                       if n_all else 0.0)
+        return out
+
     def _load(self, i):
         if i in self._cache:
             return self._cache[i]
@@ -408,6 +422,11 @@ def main():
                          "（log1p 压缩）单边罚——over-hold 会让 off 迟到/出窗，"
                          "frames_to_events 里 off_t>=T 直接丢 note_off（黏音）。"
                          "0=关闭（旧行为，对称 smooth-L1）")
+    ap.add_argument("--low-w", type=float, default=0.0,
+                    help="C1 低音区采样加权：train 窗采样权重 = 1+(w-1)*段"
+                         "低音起音占比，WeightedRandomSampler 有放回、每 epoch "
+                         "窗数不变；0=关闭（默认行为不变）。低音区边界 = "
+                         "pk_contract.PITCH_BUCKETS low 桶")
     ap.add_argument("--tag", default="bridge1")
     ap.add_argument("--out", default="runs/bridge")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -555,8 +574,23 @@ def main():
               "pickle 给每个 worker（pack 越大越糟），自动改用 workers=0"
               % args.workers, flush=True)
         args.workers = 0
+    sampler = None
+    if args.low_w > 0:
+        # C1 低音区采样加权：不动 pack（R1），低音占比高的段采样概率放大
+        ratios = ds_tr.seg_low_ratios()
+        rw = np.asarray([ratios[i] for i, _s, _w in ds_tr.idx])
+        w = 1.0 + (args.low_w - 1.0) * rw
+        sampler = torch.utils.data.WeightedRandomSampler(
+            w.tolist(), num_samples=len(w), replacement=True)
+        print("low_w=%.2f：段低音起音占比 mean=%.3f p90=%.3f；低音窗期望占比 "
+              "%.1f%% -> %.1f%%"
+              % (args.low_w, float(np.mean(ratios)),
+                 float(np.percentile(ratios, 90)),
+                 100.0 * float(rw.mean()),
+                 100.0 * float((w * rw).sum() / w.sum())), flush=True)
     ld_tr = torch.utils.data.DataLoader(
-        ds_tr, batch_size=args.batch, shuffle=True, collate_fn=collate,
+        ds_tr, batch_size=args.batch, shuffle=(sampler is None),
+        sampler=sampler, collate_fn=collate,
         drop_last=True, num_workers=args.workers,
         persistent_workers=bool(args.workers > 0),
         prefetch_factor=4 if args.workers > 0 else None)
