@@ -74,12 +74,13 @@
   .wkey .kk { font-size: 12px; font-weight: 600; }
   .wkey .nn { font-size: 9px; opacity: .55; }
   /* 按下（note on）时的键面：竖向线性渐变，上浅下深，像被按下去的键。
-     透明度跟力度走：JS 在键元素上设 --vga（1~127 力度映射到 0.45~1），
-     轻按淡、重按浓；渐变每个 stop 都用同一 alpha，整体淡入淡出 */
+     力度 -> 渐变中心 stop 的位置（--vmid）：弱=靠 100%（整键几乎全是
+     上端浅色段），强=靠 0%（整键几乎全是下端深色段）。**全程实色不
+     透明**——键是层叠的（黑键压在白键上、白键下面是页面深底），透明
+     度会把底下的东西漏出来（黑键漏白、白键漏黑），方向不可控，弃用 */
   .wkey.active, .wkey:active {
     background: linear-gradient(180deg,
-      rgba(143,182,255,var(--vga,1)) 0%, rgba(79,140,255,var(--vga,1)) 45%,
-      rgba(42,95,196,var(--vga,1)) 100%);
+      #8fb6ff 0%, #4f8cff var(--vmid,45%), #2a5fc4 100%);
     color: #fff; }
   .bkey { position: absolute; top: 0; height: 62%; background: #10131a;
          border: 1px solid #000; border-radius: 0 0 4px 4px; cursor: pointer; z-index: 2;
@@ -89,22 +90,19 @@
   .bkey .nn { font-size: 8px; opacity: .5; }
   .bkey.active, .bkey:active {
     background: linear-gradient(180deg,
-      rgba(93,140,242,var(--vga,1)) 0%, rgba(43,95,217,var(--vga,1)) 55%,
-      rgba(20,48,122,var(--vga,1)) 100%);
+      #5d8cf2 0%, #2b5fd9 var(--vmid,45%), #14307a 100%);
     color: #fff; }
   /* 用户 MIDI 设备（port 1）按下的音用另一种颜色，便于区分本页弹的 */
   .wkey.active.midi, .bkey.active.midi {
     background: linear-gradient(180deg,
-      rgba(169,147,255,var(--vga,1)) 0%, rgba(122,92,255,var(--vga,1)) 55%,
-      rgba(70,41,176,var(--vga,1)) 100%);
+      #a993ff 0%, #7a5cff var(--vmid,45%), #4629b0 100%);
     color: #fff; }
   /* 模型回弹的音：颜色跟**那一批**走（内联样式，卷轴上同色的条）；
      这里是"批次还没认出来"时的兜底色（rgb 197,146,255），内联渐变
-     同样带力度 alpha */
+     同样带力度中心位 */
   .wkey.active.model, .bkey.active.model {
     background: linear-gradient(180deg,
-      rgba(201,146,255,var(--vga,1)) 0%, rgba(161,92,255,var(--vga,1)) 55%,
-      rgba(107,47,184,var(--vga,1)) 100%);
+      #c992ff 0%, #a15cff var(--vmid,45%), #6b2fb8 100%);
     color: #fff; }
   /* 76/88 键：白键很窄，隐藏音名，只保留电脑键盘字母 */
   #keyboard.dense .wkey .nn, #keyboard.dense .bkey .nn { display: none; }
@@ -491,8 +489,8 @@ const heldKeys = new Map();   // e.code -> note
 // 一层一个 Map：note -> {ts: 最近 onset 墙钟毫秒, vel: 力度 1~127}。
 // ts 与引擎按键日志的 e.t*1000、Date.now() 同域，可直接比，用于层序判决
 // ——同键多层同时响时，最近按下的那一层的颜色盖在上面，遮挡可接受，
-// 数据上绝不互相增删。vel 驱动按下高亮的透明度（轻按淡、重按浓，见
-// velAlpha）。各层颜色：local=蓝 / midi=紫 / model=批次色。
+// 数据上绝不互相增删。vel 驱动按下高亮的渐变中心位（弱=浅、强=浓，见
+// velMid）。各层颜色：local=蓝 / midi=紫 / model=批次色。
 //   localNotes = port 2（WebUI，含本页乐观更新；多标签页同端口同色）
 //   midiNotes  = port 1（用户 MIDI 设备）
 //   modelNotes = port 3（模型回弹，见下，已按批次再细分层）
@@ -506,10 +504,12 @@ const midiNotes = new Map();
 const modelNotes = new Map();
 const MODEL_RGB_DEFAULT = '197,146,255';
 const MODEL_VEL_DEFAULT = 90;      // 快照对账补加（无力度信息）时的缺省
-// 力度 1~127 -> 高亮透明度：下限 0.45 保最轻的音也看得清，上限全实
-function velAlpha(vel) {
+// 力度 1~127 -> 渐变中心 stop 位置：弱=90%（整键几乎全是上端浅色段，
+// 看起来淡），强=10%（几乎全是下端深色段，看起来浓）。线性贯穿，
+// vel≈70 时正好是原来的 45% 观感
+function velMid(vel) {
   const v = Math.max(1, Math.min(127, vel || MODEL_VEL_DEFAULT));
-  return (0.45 + 0.55 * v / 127).toFixed(3);
+  return (90 - 80 * v / 127).toFixed(1) + '%';
 }
 function modelNoteOn(note, batch, ts, vel) {
   let m = modelNotes.get(note);
@@ -560,14 +560,13 @@ function modelNoteTs(note) {
   return e ? e.ts : undefined;
 }
 // 批次颜色 → 琴键渐变（跟卷轴上那一批的条同色；上浅下深，和别的状态区分；
-// alpha = 力度透明度，与另三层同一口径——内联样式覆盖 .model 兜底色）
+// 中间 stop 位置 = 力度中心位 velMid，与另三层同一口径——内联样式覆盖
+// .model 兜底色）
 function modelKeyGradient(rgb, vel) {
   const p = String(rgb).split(',').map(x => parseInt(x, 10) || 0);
-  const a = velAlpha(vel);
-  const sh = k => 'rgba(' + p.map(v => Math.max(0, Math.min(255, Math.round(v * k)))).join(',') +
-                  ',' + a + ')';
+  const sh = k => 'rgb(' + p.map(v => Math.max(0, Math.min(255, Math.round(v * k)))).join(',') + ')';
   return 'linear-gradient(180deg, ' + sh(1.08) + ' 0%, ' + sh(0.72) +
-         ' 55%, ' + sh(0.42) + ' 100%)';
+         ' ' + velMid(vel) + ', ' + sh(0.42) + ' 100%)';
 }
 
 // 计算机键盘映射（e.code -> 相对基准 C 的半音数），与常见虚拟钢琴一致
@@ -736,11 +735,11 @@ function applyActive() {
     el.classList.toggle('active', kind !== null);       // local（含本页）= 蓝
     el.classList.toggle('midi', kind === 'midi');       // 用户 MIDI 设备 = 紫
     el.classList.toggle('model', kind === 'model');     // 模型回弹 = 批次色
-    const ga = kind !== null ? velAlpha(vel) : '';      // 无按下不写，渐变自然灭
-    if (el.dataset.vga !== ga) {
-      el.dataset.vga = ga;
-      if (ga) el.style.setProperty('--vga', ga);
-      else el.style.removeProperty('--vga');
+    const mid = kind !== null ? velMid(vel) : '';       // 无按下不写，渐变自然灭
+    if (el.dataset.vmid !== mid) {
+      el.dataset.vmid = mid;
+      if (mid) el.style.setProperty('--vmid', mid);
+      else el.style.removeProperty('--vmid');
     }
     // model = 模型回弹正在发的音：颜色跟**那一批**走（卷轴上同色的条）
     const want = kind === 'model' ? (modelNoteColor(n) || '') : '';
@@ -749,8 +748,8 @@ function applyActive() {
       if (want) el.style.background = modelKeyGradient(want, vel);
       else el.style.removeProperty('background');
     } else if (want) {
-      // 颜色没变但力度可能变了（同批 reattack）：刷新渐变的 alpha。
-      // 与 --vga 不同，这条是内联 background，得整条重写
+      // 颜色没变但力度可能变了（同批 reattack）：刷新渐变的中心位。
+      // 与 --vmid 不同，这条是内联 background，得整条重写
       const grad = modelKeyGradient(want, vel);
       if (el.dataset.mgrad !== grad) { el.dataset.mgrad = grad; el.style.background = grad; }
     }
