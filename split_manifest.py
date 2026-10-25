@@ -85,6 +85,11 @@ def generate(root, ratios=(0.85, 0.05, 0.04, 0.06), seed=1234, pack=None,
             segs = sorted(groups[g])
             perm = rng.permutation(len(segs))
             segs = [segs[i] for i in perm]
+            if g == "f8":
+                # CR8：F8 踏板是诊断族（不计分、不进 train/val/calib），
+                # 整组归 dev_test（内容定义 §2.2 行「不进 train，不计分」）
+                dt.extend(segs)
+                continue
             gmin = min(int(dev_test_min), max(0, len(segs) - 3))
             n_dt = max(int(round(len(segs) * ratios[3])), gmin)
             n_dt = min(n_dt, len(segs))
@@ -100,7 +105,8 @@ def generate(root, ratios=(0.85, 0.05, 0.04, 0.06), seed=1234, pack=None,
         splits = {"train": sorted(tr), "val": sorted(va), "calib": sorted(ca),
                   "dev_test": sorted(dt)}
         rule = ("探针 %s* 恒归 dev_test；其余按族前缀 f[1-8] 分组、组内按 "
-                "seed=%d 洗牌后按 ratios 切，每族 dev_test 保底 %d 段（CR3）"
+                "seed=%d 洗牌后按 ratios 切，每族 dev_test 保底 %d 段（CR3）；"
+                "f8 诊断族整组归 dev_test，不进 train/val/calib（CR8）"
                 % (PROBE_PREFIX, seed, dev_test_min))
     else:
         perm = rng.permutation(len(rest))

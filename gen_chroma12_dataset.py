@@ -129,17 +129,23 @@ def plan_f2(rng):
 
 
 def plan_f3(rng):
-    """扫奏：同向近邻键 30–80ms 串行（起点随机，自然跨音区）。"""
+    """扫奏：近邻键 **onset 步进** 30–80ms 的交叠式 glissando（CR3 口径是
+    起音步进，不是音后间隙——音持续鸣响越过后续起音；对照 F4 的"间隙"
+    措辞）；边界反弹，永不粘键（粘键会让 _push 顺移破坏步进口径）。"""
     seq, sounding = [], {}
     t = rng.uniform(*PRE_SIL)
     p = rng.randint(24, 80)
     step = rng.choice((1, 1, 2, 2, -1, -2))
     vel = _vel(rng)
     for _ in range(rng.randint(12, 28)):
-        p = max(NOTE_MIN, min(NOTE_MAX, p + step))
-        t = _push(seq, sounding, p, t, rng.uniform(0.12, 0.35),
-                  int(max(1, min(127, vel + rng.randint(-4, 4))))) \
-            + rng.uniform(0.03, 0.08)
+        p2 = p + step
+        if p2 < NOTE_MIN or p2 > NOTE_MAX:
+            step = -step
+            p2 = p + step
+        p = p2
+        _push(seq, sounding, p, t, rng.uniform(0.12, 0.35),
+              int(max(1, min(127, vel + rng.randint(-4, 4)))))
+        t += rng.uniform(0.03, 0.08)          # 下一音 onset = 本音 onset + 步进
     return seq, []
 
 
@@ -457,6 +463,38 @@ def audit(root):
             "%s dev_test 段数 %d ≥ %d"
             % (fid, seg_by.get(fid, {}).get("dev_test", 0),
                DATASET_MIN["dev_test_segments_per_family"]))
+    # CR8：F8 诊断族不进 train/val/calib（内容定义 §2.2「不进 train，不计分」）
+    bad_f8 = [n for k in ("train", "val", "calib") for n in splits[k]
+              if n.startswith("f8")]
+    add(not bad_f8, "F8 诊断族不进 train/val/calib（CR8；违例 %d 段）"
+        % len(bad_f8))
+    # CR3 F3 口径：扫奏 = onset 步进 30–80ms 的交叠串行（不是音后间隙；
+    # 2026-10-25 审计发现曾实现成 off 后间隙导致 train 无真扫奏，此处固化）
+    f3_ivs = []
+    for name in splits["train"]:
+        if not name.startswith("f3"):
+            continue
+        ep = os.path.join(root, name.replace("__", os.sep), "events.jsonl")
+        if not os.path.exists(ep):
+            continue
+        ts = []
+        with open(ep, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    e = json.loads(line)
+                    if e.get("status") == "note_on":
+                        ts.append(e["t_sec"])
+        ts.sort()
+        f3_ivs.extend(float(x) for x in np.diff(ts))
+    if f3_ivs:
+        a3 = np.asarray(f3_ivs)
+        add(np.percentile(a3, 50) <= 0.10 and (a3 < 0.10).mean() >= 0.9,
+            "F3 扫奏 onset 步进口径：p50=%.3fs、<100ms 占比 %.0f%%"
+            "（CR3 交叠步进 30–80ms）"
+            % (np.percentile(a3, 50), 100.0 * (a3 < 0.10).mean()))
+    else:
+        add(False, "F3 无 train 段，速度口径不可查")
     short = {("%d/%s" % (pc, reg)): n for (pc, reg), n in region_pc.items()
              if n < DATASET_MIN["pitch_class_x_region"]}
     add(not short, "音域 36 组合（pitch class×音区）各 ≥%d（缺 %s）"

@@ -1,6 +1,6 @@
 {
   "generator": "gen_chroma12_dataset.py",
-  "generator_md5": "2ee766e6b315890702726adcec877be9",
+  "generator_md5": "96115eef315f66268263fea8e7755b83",
   "command": "gen_chroma12_dataset.py --out dataset/chroma12 --workers 20",
   "args": {
     "out": "dataset/chroma12",
@@ -18,8 +18,8 @@
   },
   "git": {
     "repo": "PianoLLM",
-    "rev": "f1d4742c4af7c1c9026aee7da173d2ecb38ee2fb",
-    "dirty": false,
+    "rev": "27dc642b58b6d683fa58ccd204e7dbaae7217c04",
+    "dirty": true,
     "unknown": false
   },
   "n_segments": 2752,
@@ -43,5 +43,5 @@
     "F7": "silence",
     "F8": "pedal"
   },
-  "created_at": "2026-10-25T00:44:27Z"
+  "created_at": "2026-10-25T01:52:21Z"
 }
