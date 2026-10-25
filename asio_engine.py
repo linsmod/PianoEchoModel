@@ -1545,6 +1545,19 @@ class AsioEngine(object):
         with self._vst_lock:
             return sorted({n for _p, _c, n in self._active_notes})
 
+    def active_notes_by_port(self):
+        """按来源端口拆开的活动音快照：{"1": [...], "2": [...], "3": [...]}。
+
+        端口 = 音的来源层（1=用户 MIDI 设备 / 2=WebUI / 3=模型回弹）。前端
+        键盘按下状态按层独立记账、互不干扰，靠的就是这份**不合并**的快照；
+        合并版 active_notes 只做旧字段兼容。
+        """
+        with self._vst_lock:
+            by = {}
+            for p, _c, n in self._active_notes:
+                by.setdefault(str(int(p)), []).append(int(n))
+            return {k: sorted(set(v)) for k, v in by.items()}
+
     # ---------------- MIDI 输入 ----------------
     def midi_devices(self):
         return enumerate_midi_devices()
@@ -1573,6 +1586,7 @@ class AsioEngine(object):
             "midi2": self.midi_info.get(1, {}),
             "capture_inputs": self.capture_inputs,
             "active_notes": self.active_notes(),
+            "active_by_port": self.active_notes_by_port(),
             "midi_queue": self.midi_queue_info(),
             "audio": self.audio_info(),
             "recorder": self.recorder_state(),
@@ -1661,6 +1675,7 @@ class AsioEngine(object):
             "midi2": dict(self.midi_info.get(1, {})),
             "capture_inputs": self.capture_inputs,
             "active_notes": self.active_notes(),
+            "active_by_port": self.active_notes_by_port(),
             "audio": self.audio_info(),
             "recorder": self.recorder_state(),
         }
@@ -2902,7 +2917,13 @@ class AsioEngine(object):
 
         # 当前活动音（含 MIDI 输入触发的音）：随每帧下发，前端可即时高亮琴键
         # （list(set) 是单次 C 调用，音频线程里安全；不要直接迭代被并发修改的 set）
-        notes = sorted({n for _p, _c, n in list(self._active_notes)})
+        # notes_by_port 保留来源端口（1=用户 MIDI / 2=WebUI / 3=模型回弹）：
+        # 前端按下状态按层独立记账靠它对账；notes 合并版只做旧字段兼容
+        by_port = {}
+        for p, _c, n in list(self._active_notes):
+            by_port.setdefault(str(int(p)), set()).add(int(n))
+        notes = sorted(set().union(*by_port.values())) if by_port else []
+        notes_by_port = {k: sorted(v) for k, v in by_port.items()}
         # ---- SSE 广播：节流到约 60Hz，并把按键日志增量附在帧上 ----
         # 区间内电平取 max（不漏峰值）、活动音/pos 取最新；未到点就return，
         # 累积等下一块。日志增量只在真正广播时才取走（见下）。
@@ -2941,6 +2962,7 @@ class AsioEngine(object):
             "rms": acc["rms"], "peak": acc["peak"],
             "out_rms": acc["out_rms"], "out_peak": acc["out_peak"],
             "pos": pos, "state": self.state, "notes": notes,
+            "notes_by_port": notes_by_port,
             "log": log, "log_seq": mx,
         })
         self._bcast_accum = None

@@ -86,8 +86,8 @@
   .bkey.active, .bkey:active {
     background: linear-gradient(180deg, #5d8cf2 0%, #2b5fd9 55%, #14307a 100%);
     color: #fff; }
-  /* 非本机按下的音（MIDI 输入 / 其他客户端）用另一种颜色，便于区分 */
-  .wkey.active.remote, .bkey.active.remote {
+  /* 用户 MIDI 设备（port 1）按下的音用另一种颜色，便于区分本页弹的 */
+  .wkey.active.midi, .bkey.active.midi {
     background: linear-gradient(180deg, #a993ff 0%, #7a5cff 55%, #4629b0 100%);
     color: #fff; }
   /* 模型回弹的音：颜色跟**那一批**走（内联样式，卷轴上同色的条）；
@@ -476,25 +476,34 @@ let outHold = [0, 0];   // 峰值标记的位置（0~1，dB 刻度），新峰�
 let outVel = [0, 0];    // 峰值标记的下落速度（刻度/秒）
 let pointerNote = null;
 const heldKeys = new Map();   // e.code -> note
-const activeNotes = new Set();
+// ---- 键盘按下状态：按输入源分层，各记各的，互不干扰 ----
+// 一层一个 Map：note -> 该音最近 onset 的墙钟毫秒（引擎按键日志的 e.t*1000
+// 与 Date.now() 同域，可直接比；时间戳用于层序判决——同键多层同时响时，
+// 最近按下的那一层的颜色盖在上面，遮挡可接受，数据上绝不互相增删）。
+//   localNotes = port 2（WebUI，含本页乐观更新；多标签页同端口同色）
+//   midiNotes  = port 1（用户 MIDI 设备）
+//   modelNotes = port 3（模型回弹，见下，已按批次再细分层）
+const localNotes = new Map();
+const midiNotes = new Map();
 // 模型回弹（port 3）正在发声的音：键盘上按**批次颜色**画（和卷轴上那一批
 // 的条同色，一眼看出是"哪一批"在响）。
-// 结构：note -> Map(批次 id -> {n: 还在响的次数, rgb: 该批颜色})。
+// 结构：note -> Map(批次 id -> {n: 还在响的次数, rgb: 该批颜色, ts: 最近 on})。
 // **按批分开记**而不是按音记：一个音可能被多批同时响（批次之间允许叠着播），
 // 先来的那批的 off 不能把后批的高亮灭掉；高亮取"最近还在响的那一批"的颜色。
 const modelNotes = new Map();
 const MODEL_RGB_DEFAULT = '197,146,255';
-function modelNoteOn(note, batch) {
+function modelNoteOn(note, batch, ts) {
   let m = modelNotes.get(note);
   if (!m) { m = new Map(); modelNotes.set(note, m); }
   const id = (batch && batch.id) || 'x';
   let e = m.get(id);
   if (!e) {
-    e = { n: 0, rgb: (batch && batch.rgb) || MODEL_RGB_DEFAULT };
+    e = { n: 0, rgb: (batch && batch.rgb) || MODEL_RGB_DEFAULT, ts: ts || Date.now() };
     m.set(id, e);
   }
   e.n += 1;
   if (batch && batch.rgb) e.rgb = batch.rgb;
+  if (ts) e.ts = ts;              // 同音重按（reattack）刷新层序时间戳
   applyActive();
 }
 function modelNoteOff(note, batch) {
@@ -516,9 +525,17 @@ function modelNoteOff(note, batch) {
 function modelNoteColor(note) {
   const m = modelNotes.get(note);
   if (!m || !m.size) return null;
-  const keys = Array.from(m.keys());
-  const e = m.get(keys[keys.length - 1]);
+  let e = null;
+  for (const v of m.values()) if (!e || v.ts > e.ts) e = v;
   return e ? e.rgb : null;
+}
+// model 层的层序时间戳 = 各批次里最近一次 on（与另两层可比）
+function modelNoteTs(note) {
+  const m = modelNotes.get(note);
+  if (!m || !m.size) return undefined;
+  let ts = -Infinity;
+  for (const v of m.values()) if (v.ts > ts) ts = v.ts;
+  return ts === -Infinity ? undefined : ts;
 }
 // 批次颜色 → 琴键渐变（跟卷轴上那一批的条同色；上浅下深，和别的状态区分）
 function modelKeyGradient(rgb) {
@@ -676,18 +693,23 @@ function buildKeyboard() {
 }
 
 function applyActive() {
-  const held = new Set(heldKeys.values());
-  if (pointerNote !== null) held.add(pointerNote);
   document.querySelectorAll('.key, .wkey, .bkey').forEach(el => {
     const n = parseInt(el.dataset.note, 10);
-    const on = activeNotes.has(n);
-    el.classList.toggle('active', on);
-    // remote = 不是本机鼠标/电脑键盘按下的（即 MIDI 输入或别的页面弹的）
-    el.classList.toggle('remote', on && !held.has(n));
+    // 同键多层同时响：取**最近 onset** 的那一层的样式（后按下的盖在上面，
+    // 遮挡可接受）——每层独立记账，一层的音变化只影响自己的层，不会把
+    // 别的层还在响的音一起增删
+    let kind = null, ts = -Infinity;
+    let t = localNotes.get(n);
+    if (t !== undefined && t > ts) { kind = 'local'; ts = t; }
+    t = midiNotes.get(n);
+    if (t !== undefined && t > ts) { kind = 'midi'; ts = t; }
+    t = modelNoteTs(n);
+    if (t !== undefined && t > ts) { kind = 'model'; ts = t; }
+    el.classList.toggle('active', kind !== null);       // local（含本页）= 蓝
+    el.classList.toggle('midi', kind === 'midi');       // 用户 MIDI 设备 = 紫
+    el.classList.toggle('model', kind === 'model');     // 模型回弹 = 批次色
     // model = 模型回弹正在发的音：颜色跟**那一批**走（卷轴上同色的条）
-    const rgb = modelNoteColor(n);
-    el.classList.toggle('model', on && !!rgb);
-    const want = (on && rgb) ? rgb : '';
+    const want = kind === 'model' ? (modelNoteColor(n) || '') : '';
     if (el.dataset.mrgb !== want) {          // 只在颜色变了才写样式
       el.dataset.mrgb = want;
       if (want) el.style.background = modelKeyGradient(want);
@@ -984,6 +1006,14 @@ function rollLogEvent(e) {
   if (e.seq !== undefined && e.seq <= rollSinceSeq) return;
   if (e.seq !== undefined) rollSinceSeq = e.seq;
   const t = e.t * 1000, note = e.note;
+  // 键盘按下状态分层记账（与卷轴绘制无关，旧事件也要记：加载重放靠它恢复
+  // 各层最新状态；下面对"停止状态的迟到旧事件"的丢弃只影响画条，不影响层）
+  if (e.port === 1 || e.port === 2) {
+    const layer = e.port === 2 ? localNotes : midiNotes;
+    if (e.on) layer.set(note, t);
+    else layer.delete(note);
+    applyActive();
+  }
   rollEnsureRange(note);
   // 停止状态下迟到的旧事件不开新句：它所属的那一句已经存过了（页面加载时
   // 会一次性拉回最近 10s 历史，不做"加载即存档"的意外行为）
@@ -1303,8 +1333,11 @@ const noteAt = new Map();   // note -> 本地按下时刻（等服务器回声�
 async function press(note, source) {
   note = Math.max(0, Math.min(127, note));
   if (netDown) return;            // 断流遮罩挂着：先重连，别往死连接里塞请求
-  if (activeNotes.has(note)) return;
-  activeNotes.add(note);
+  // 防重只看本页层（port 2）：用户 MIDI 设备/模型回弹正响着同一个音，
+  // 不挡本页的 note on——旧行为查合并集合，设备按着 C4 时本页点 C4 会被
+  // 整个吞掉，松开还误发 off 把设备那路的音切掉（"一层影响另一层"的根）
+  if (localNotes.has(note)) return;
+  localNotes.set(note, Date.now());
   noteAt.set(note, performance.now());
   applyActive();
   // MIDI 时间线不在这里画：卷轴统一由 /api/notes/log 绘制（引擎样本级时钟 +
@@ -1319,15 +1352,16 @@ async function press(note, source) {
 }
 
 async function release(note) {
-  if (!activeNotes.has(note)) return;
-  activeNotes.delete(note);
+  if (!localNotes.has(note)) return;
+  localNotes.delete(note);
   noteAt.delete(note);
   applyActive();
   await post('/api/note', { note, on: false });
 }
 
 function panic() {
-  activeNotes.clear();
+  localNotes.clear();
+  midiNotes.clear();
   noteAt.clear();
   modelNotes.clear();
   heldKeys.clear();
@@ -1338,24 +1372,42 @@ function panic() {
   post('/api/notes/off', {});
 }
 
-// 服务端上报的当前活动音（含 MIDI 输入）→ 驱动琴键高亮。
-// 本地刚按下、服务器还没回声的音保留一小段，避免高亮闪烁。
-function syncNotesFromServer(list) {
-  const srv = new Set(list);
+// 服务端按 port 的活动音快照（电平帧 notes_by_port / /api/state 的
+// active_by_port）→ 各层各自对账，防丢帧/防 stuck。**只动自己层的音**：
+// 某一路松开不会牵连别的层还在响的同名音（旧版在合并集合上对账，做不到）。
+//   local 层带本地防抖：本页正按着的音（held）和刚按下还没等到回声的
+//   （250ms）不因快照滞后被误删；model 层只做 stuck 清理——快照没有且
+//   最近 on 不在 250ms 防抖期内的，整个音灭掉（批次计数无法从快照恢复）。
+function syncNotesFromServer(byPort) {
+  const nowPerf = performance.now(), nowWall = Date.now();
   const held = new Set(heldKeys.values());
   if (pointerNote !== null) held.add(pointerNote);
   let changed = false;
-  for (const n of Array.from(activeNotes)) {
-    if (srv.has(n)) { noteAt.delete(n); continue; }     // 服务端已确认
-    if (held.has(n)) continue;                           // 本地正按着
-    const t = noteAt.get(n);
-    if (t !== undefined && performance.now() - t < 250) continue;
-    activeNotes.delete(n);
-    noteAt.delete(n);
-    changed = true;
+  for (const [port, layer, isLocal] of [[2, localNotes, true], [1, midiNotes, false]]) {
+    const srv = new Set((byPort && byPort[String(port)]) || []);
+    for (const n of Array.from(layer.keys())) {
+      if (srv.has(n)) continue;                        // 服务端确认还在响
+      if (isLocal) {
+        if (held.has(n)) continue;                     // 本地正按着
+        const tat = noteAt.get(n);
+        if (tat !== undefined && nowPerf - tat < 250) continue;
+        noteAt.delete(n);
+      }
+      layer.delete(n);
+      changed = true;
+    }
+    for (const n of srv) {
+      if (!layer.has(n)) { layer.set(n, nowWall); changed = true; }
+    }
   }
-  for (const n of srv) {
-    if (!activeNotes.has(n)) { activeNotes.add(n); changed = true; }
+  const srvEcho = new Set((byPort && byPort['3']) || []);
+  for (const [n, m] of Array.from(modelNotes)) {
+    if (srvEcho.has(n)) continue;
+    let latest = -Infinity;
+    for (const v of m.values()) if (v.ts > latest) latest = v.ts;
+    if (nowWall - latest < 250) continue;              // 快照滞后于刚到的 on
+    modelNotes.delete(n);
+    changed = true;
   }
   if (changed) applyActive();
 }
@@ -1530,8 +1582,8 @@ function applySnapshot(j) {
   }
   $('i-midi').textContent = (j.midi && j.midi.name) ? j.midi.name : '-';
   $('i-midi2').textContent = (j.midi2 && j.midi2.name) ? j.midi2.name : '-';
-  // 服务端 active_notes 兜底校正（SSE 每帧已在同步，这里防丢帧/防 stuck）
-  syncNotesFromServer(j.active_notes || []);
+  // 服务端按 port 活动音兜底校正（SSE 每帧已在同步，这里防丢帧/防 stuck）
+  syncNotesFromServer(j.active_by_port || {});
   updateCards();   // 每张卡片的状态灯都按真实快照刷新
   return j;
 }
@@ -1958,8 +2010,9 @@ function connectSSE() {
       rollPrediction(st);
       if (st.last && st.last.t !== echoLastT) echoLastT = st.last.t;
     }
-    // 电平帧（约 11ms）同时带当前活动音：MIDI 输入的琴键高亮接近零延迟
-    if (Array.isArray(f.notes)) syncNotesFromServer(f.notes);
+    // 电平帧（约 11ms）同时带按 port 的当前活动音：MIDI 输入的琴键高亮
+    // 接近零延迟；分层对账只动自己层，不牵连别的层还在响的同名音
+    if (f.notes_by_port) syncNotesFromServer(f.notes_by_port);
     if (f.rms || f.out_peak) latest = f;
   };
   es.onerror = () => {
