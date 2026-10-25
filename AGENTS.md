@@ -38,7 +38,7 @@
 | 数据集（scale 最小判定集） | `dataset/scale7b\|scale12b/<段名>/` | `out.wav` `events.jsonl` `meta.json` + `dataset_stats.json`（pack_stats 生成）；m*=train/val、p*=探针必落 test |
 | 减半精选集（2026-10-25） | `dataset/scale12h/` | train=scale12b 精选 m*×143 + ardour8 新料 `a_prog\|a_chords`×39（679s=50.1% baseline）；val/calib/dev_test 与 scale12b 原样硬链；溯源=`curation_plan.json`+`gen_meta.json`；pack=`F:\packs\scale12h.pack` |
 | ardour8 OOD 保留集（只评不训） | `dataset/ardour8_ood/` | 48 段（与训练新料按源文件不相交）；split_manifest 仅 dev_test；`eval_echo_gap --root dataset/ardour8_ood` 量未登录泛化 |
-| chroma12 数据集（chroma12 轮） | `dataset/chroma12/` → `F:\packs\chroma12.pack` | 场景族构成与覆盖下限见内容定义 CR3（生成器 `gen_chroma12_dataset.py` 已就绪：F1–F8 + scenario 标签 + `--audit` 覆盖验收）；登记 pack_sha256 后按下面规则 7 管理 |
+| chroma12 数据集（chroma12 轮） | `dataset/chroma12/` → `F:\packs\chroma12.pack` | **已生成并登记（2026-10-25）**：2752 段八族，覆盖审计全项 PASS，pack_sha256 `9b7ad945…8b9f`/split_md5 `3b7523dd…`（freeze_log 登记，R1 禁重生成）；质量审计返工记录见 docs/PK_合规改造说明.md §-2 批次 G/H |
 | 旧合成数据（保留作对照） | `dataset/chords/` | 同上 |
 | 组合生成音乐（主模型数据） | `dataset/music_composed/progressions/*.mid` → `dataset/music_composed/<composed_XXXX>/` | `out.wav` `events.jsonl` `meta.json`（**不产 features.npz**，pack 时由 events.jsonl 就地派生）；`cache/norm.json` |
 | ardour8 外部素材库（按需读取） | `H:\Program Files\Ardour8\share\ardour8\media`（**项目外**） | 按需读取渲染（Progressions/Chords 可用，Beats 为鼓轨不用）；**禁整体拷入项目**——`dataset/ardour8/` 只留 README 指路 |
@@ -182,7 +182,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 
 | 脚本 | 用途 |
 |---|---|
-| `pk_contract.py` | **PK 共享契约常量（H7 版本发布制，当前冻结 harness/v0.2）**：HOP_MS=6/TOL=50ms/SCHEMA_VERSION（echo_gap/v3）/HARNESS_VERSION/SEEDS/DATASET_MIN（chroma12 覆盖下限 CR3 §2.2）/SCENARIOS（F1–F8）/CR4 指标常量（CHORD_WIN_MS=30/HELD_MIN_MS=300/分层桶）+ 文件指纹/env/git 助手 + `check_hop_ms` 硬闸 + `load_profile`（R20）。改常量 = 走规范 §5.2 变更流 + harness 版本重发布 |
+| `pk_contract.py` | **PK 共享契约常量（H7 版本发布制，当前冻结 harness/v0.5）**：HOP_MS=6/TOL=50ms/SCHEMA_VERSION（echo_gap/v3）/HARNESS_VERSION/SEEDS/DATASET_MIN（chroma12 覆盖下限 CR3 §2.2）/SCENARIOS（F1–F8）/CR4 指标常量（CHORD_WIN_MS=30/HELD_MIN_MS=300/分层桶）+ 文件指纹/env/git 助手 + `check_hop_ms` 硬闸 + `load_profile`（R20）。改常量 = 走规范 §5.2 变更流 + harness 版本重发布 |
 | `pk_stats.py` | **附录 A 指标唯一实现（A.1–A.10）**：事件匹配（\|Δt\| 升序贪心、off 只在 on 已配对键上评）、汇总/覆盖率（None 显式）、bootstrap 95% CI、McNemar（CLI：`pk_stats.py a.json b.json`）、失败案例归因标签；CR4 增补 reattack_rate/和弦完整率/F7 幻觉率/Δt p95（事件池）/分层 F1（strata 块，评测器直接产出，禁参赛方后处理分层）+ per_scenario 逐族块。线上 `_gap` 与离线 eval 都委托它（R6/R7/R9/R11/CR4） |
 | `split_manifest.py` | **切分单一权威（R2）**：生成/校验 `<root>/split_manifest.json`（train/val/calib/dev_test 段名清单，探针 p* 恒归 dev_test）；`--by-family` 按族前缀 `f[1-8]` 分层切 + 每族 dev_test 保底（CR3 chroma12 用，`--dev-test-min` 默认 40）；`--pack` 强对账段集；`--check --audit-norm` 做 R3 norm_scope 审计。训练侧与 eval 全部读它，缺失/不一致直接报错 |
 | `packio.py` | PACKv01 单文件读写：`PackWriter`（**唯一写入口**：续传对账/每段双 flush/结构自检）+ `PackReader`（mmap 视图）；trailer 可**内嵌整包 norm**（hop/mean/std/gain_sig/norm_scope，随 pack 走，训练/推理不用再找 cache/norm.json），`stamp_norm()` 给旧 pack 补录（只重写尾部 JSON）；`pack_dataset()` 是旧 cache 目录模式（npz+features.npz）的适配层 |
@@ -409,7 +409,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `scale12h` | `h` | **h**alf：训练集减半精选（`curation_plan.json` 溯源） | 实验 |
 | `single` | — | 单音训练集 | 现行 |
 | `music` | — | 组合生成音乐（music_composed 链） | 归档 |
-| `chroma12` | —（升版用 `v2` 后缀，如 `chroma12v2`） | chroma12 轮场景族数据集 | 待生成 |
+| `chroma12` | —（升版用 `v2` 后缀，如 `chroma12v2`） | chroma12 轮场景族数据集 | 现行（已登记，pack `9b7ad945…`） |
 
 **校验（强制）**：正则 `^.+_[ab]\d+(-\w+)?(_s\d+)?$`；`taglint.py` 校验
 正则 + 数据集登记表 + role 位与所在目录一致性，`--scan` 扫 `runs/`，
