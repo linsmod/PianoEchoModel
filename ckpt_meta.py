@@ -21,6 +21,10 @@ ckpt_meta.py -- ckpt 契约：保证「训练保存的 pt」「model.py 的架�
                直接对比（如 tail_prob 0 与 0.3），这个摘要让 ckpt 单独被
                拷走时也答得上「什么条件训的」
   hparams_sig 上面摘要的 md5 指纹（run 列表/A-B 对比用）
+  harness_version 训练时的 harness 发布版本（H7/P1：口径/评测层指纹
+               冻结号；评测 json 的 schema/指标口径随它走）
+  data_manifest 外部/自选训练数据的申报文件指纹（CR7：来源/生成参数/
+               指纹；标准数据集训练时为 null）
 
 校验发生在两处：
   * inference._build()  —— 加载前，不通过就保留旧模型并报错；
@@ -31,7 +35,8 @@ import json
 import os
 import time
 
-from pk_contract import HOP_MS as _PK_HOP_MS  # noqa: E402
+from pk_contract import HOP_MS as _PK_HOP_MS, \
+    HARNESS_VERSION as _PK_HARNESS  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FORMAT = 1
@@ -124,15 +129,20 @@ def hparams_sig(hp):
 
 def make_contract(stage, model, args=None, stats_path=None, preset=None,
                   model_cfg=None, hop_ms=ECHO_HOP_MS, extra=None,
-                  pack_sha=None, split_md5=None):
+                  pack_sha=None, split_md5=None, data_manifest=None):
     """训练侧调用：生成要写进 ckpt 的契约。
 
     pack_sha/split_md5（R1/R2）：训练数据 pack 的 sha256 与切分清单 md5——
     pack 重生成后旧指纹校验照样通过的缺口（G6）由此封住；评测 json 与
-    报告第 2 节对账委员会登记值用。"""
+    报告第 2 节对账委员会登记值用。
+    data_manifest（CR7）：外部/自选数据给申报文件路径（记 md5+路径）或
+    已组装好的 dict；标准数据集训练不给（契约里显式 null）。"""
     sd = model.state_dict() if hasattr(model, "state_dict") else {}
     gsig, ginfo = gain_info()
     hp = hparams_from_args(args)
+    if isinstance(data_manifest, str):
+        data_manifest = {"path": data_manifest,
+                         "md5": file_md5(data_manifest)}
     c = {
         "format": FORMAT,
         "stage": stage,
@@ -155,6 +165,10 @@ def make_contract(stage, model, args=None, stats_path=None, preset=None,
         # 也答得上「什么条件训的」；同指纹 = 同口径，可直接对比指标
         "train_hparams": hp,
         "hparams_sig": hparams_sig(hp),
+        # H7/P1：harness 发布版本（指标 schema/口径随它冻结）+ CR7 外部
+        # 数据申报指纹（标准数据集 = null 显式）
+        "harness_version": _PK_HARNESS,
+        "data_manifest": data_manifest or None,
         "trained_at": round(time.time(), 3),
     }
     if pack_sha:
@@ -285,6 +299,18 @@ def verify(ck, stats_path=None, expect_stage=ECHO_STAGE, need_torch=True):
     for k in ("pack_sha256", "split_md5"):
         if con.get(k):
             info[k] = con[k]
+
+    # 6.6) harness 版本与外部数据申报（H7/P1 + CR7，信息项）：旧 ckpt
+    # 没有属正常（过渡期）；版本不同只提示不拦截（模型仍可推理，但该
+    # ckpt 的评测口径须按其契约版本对账）
+    hv = con.get("harness_version")
+    info["harness_version"] = hv
+    if hv and hv != _PK_HARNESS:
+        warnings.append("ckpt 契约 harness 版本 %s 与当前 %s 不同：模型"
+                        "可加载，但训练时指标 schema/口径与当前冻结版不同，"
+                        "跨版本对比指标前先走 H7 变更流对齐" % (hv, _PK_HARNESS))
+    if con.get("data_manifest"):
+        info["data_manifest"] = con["data_manifest"]
 
     if not con:
         warnings.append("旧 ckpt 没有契约字段，只能按架构判断（建议重训）")

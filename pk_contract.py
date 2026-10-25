@@ -12,11 +12,17 @@ Python 里也要能 import（inference.py / ckpt_meta.py 会引用）。
 内容：
   HOP_MS            全链路帧移（6ms，seoul_aug 管线口径）
   TOL_ON/OFF_MS     事件匹配容差（线上 echo_bridge、离线 eval、CLI 三处统一）
-  SCHEMA_VERSION    echo_gap JSON schema 版本（附录 B）
+  SCHEMA_VERSION    echo_gap JSON schema 版本（附录 B；v3 = CR4 增补）
+  HARNESS_VERSION   harness 发布版本（H7：口径/评测层指纹冻结号，ckpt 契约
+                    与评测 json 都内嵌它，参赛方 pin 版本）
   SEEDS             PK 轮统一训练种子（R11）
   SPLITS            切分集合名（R2/R14：val=选模早停、calib=阈值扫描、
                     dev_test=只读不调）
   DATASET_MIN       scale25b 规模下限（R4，造数验收用）
+  SCENARIOS         chroma12 场景族表（CR3：F1–F8；F8 诊断不计分）
+  CHORD_WIN_MS      A.7 和弦组窗（30ms，与族定义滚奏偏移一致）
+  HELD_MIN_MS       A.6 长音判定（GT 持续 >300ms 才计 reattack 分母）
+  PITCH_BUCKETS 等  A.10 分层桶口径（音域/力度/复音度/时值）
  ProbePrefix        探针段名前缀（恒归 dev_test，绝不进 train/val/calib）
   file_md5/file_sha256         文件指纹（契约与评测 json 共用）
   git_info()/env_info()        运行指纹（R17 manifest 与评测 json 内嵌）
@@ -37,10 +43,28 @@ BPO = 36                        # CQT 每八度 bin 数（3 bin/半音）
 N_BINS = 295                    # CQT 网格 bin 数（train_acoustic 目标口径）
 TOL_ON_MS = 50.0                # on 事件匹配容差（与线上一致，R8）
 TOL_OFF_MS = 50.0               # off 事件匹配容差
-SCHEMA_VERSION = "echo_gap/v2"  # 附录 B 的评测 JSON schema 版本
+SCHEMA_VERSION = "echo_gap/v3"  # 附录 B 评测 JSON schema（v3 = CR4：rows.scenario
+                                # + strata/per_scenario + A.6-A.10 新指标字段）
+HARNESS_VERSION = "harness/v0.1"  # H7 发布版本（P1 口径收口冻结号；参赛提交
+                                  # manifest/ckpt 契约/评测 json 内嵌，pin 住）
 SEEDS = (1234, 2345, 3456)      # PK 轮统一训练种子（R11）
 BOOTSTRAP_N = 1000              # 95% CI 的段级重采样次数（附录 A.4）
 WARMUP_SEGS = 10                # 延迟测量协议：先跑 10 段 warmup 丢弃（R21）
+
+# ---- CR4 增补指标的口径常量（实现见 pk_stats，golden 钉住）----
+CHORD_WIN_MS = 30.0             # A.7 和弦组窗：GT on 落在 30ms 内同起为一组
+HELD_MIN_MS = 300.0             # A.6 长音判定：GT 持续 > 300ms 才进 reattack 分母
+SILENCE_SCENARIO = "F7"         # A.8 静音幻觉率只在 F7 段上定义（次/分钟）
+
+# chroma12 场景族（CR3 内容定义 §1.2；F8 只诊断不计分）
+SCENARIOS = {"F1": "mono", "F2": "chord", "F3": "sweep", "F4": "repress",
+             "F5": "mix", "F6": "chaos", "F7": "silence", "F8": "pedal"}
+
+# A.10 分层桶（评测器直接产出，参赛方不得后处理分层）
+PITCH_BUCKETS = (("low", 21, 59), ("mid", 60, 83), ("high", 84, 108))
+VEL_LEVELS = 8                  # 力度 8 档：level = (v-1)//16 + 1（1..8）
+DUR_EDGES_S = (0.2, 1.0)        # 时值 log 三桶：<0.2 / 0.2-1 / >1（秒）
+POLY_BUCKETS = ("1", "2", "3-4", "5+")   # GT（或预测）同时发声数
 
 # 切分集合（R2/R14）：val=早停与 best 选模；calib=阈值/解码超参扫描；
 # dev_test=只读不调（胜负以盲测为准，R23）

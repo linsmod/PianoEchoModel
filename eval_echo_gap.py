@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-eval_echo_gap.py -- 离线量一份「复述 gap」（与页面同口径；附录 B schema v2）
+eval_echo_gap.py -- 离线量一份「复述 gap」（与页面同口径；附录 B schema v3）
 
 链路：把数据段的 out.wav 当"麦克风听到的音频"喂给推理，GT 用 events.jsonl，
 事件匹配/指标/汇总全部走 pk_stats（附录 A 唯一权威实现），与线上
@@ -8,19 +8,24 @@ echo_bridge._gap 逐位同源（R7 golden 测试钉住）。
 
 R2  切分单一权威：段集来自 <root>/split_manifest.json 的 dev_test（探针恒
     在其中），不再 glob+tail；manifest 与 pack 对账失败直接报错。
-R6  输出 schema v2（版本化目录，禁止覆盖历史）：
+R6  输出 schema v3（版本化目录，禁止覆盖历史）：
       runs/bridge/<tag>/eval/<UTC时间戳>_<decode标签>/echo_gap.json
-    + latest.json 指针。双方字段一致，旧 json 无 schema 字段视为无效存档。
+    + latest.json 指针。双方字段一致，旧 json（v2 及以前）视为无效存档。
 R8  匹配容差 = pk_contract.TOL_ON/TOL_OFF_MS（50ms，与线上一致），写入
     match 字段；不再有硬编码 100ms。
 R9  覆盖率显式（pk_stats.summarize）：零匹配段不静默丢。
 R11 bootstrap 95% CI 内嵌 mean；gt_match/pred_match 载体供 McNemar
-    （pk_stats.py --mcnemar a.json b.json 交叉评估后补算）。
+    （pk_stats.py a.json b.json 交叉评估后补算）。
+R17 manifest.json（环境/git/args/数据指纹）随评测落盘，缺指纹的结果无效。
 R21 延迟协议：先跑 --warmup 段（默认 10，丢弃）再全量计时；p50/p95/max
     由 rows[*].ms 复算。
-R17 manifest.json（环境/git/args/数据指纹）随评测落盘，缺指纹的结果无效。
 R22 解码默认值 = decode_profile.json（与线上/CLI 同源）；CLI 显式覆盖会
     记进 decode 块（decode_label 反映在输出目录名里）。
+CR4（chroma12 内容定义 §3，schema v3 增补）：
+    rows[*].scenario（段 meta.json 的族标签，缺省显式 null）与 dur_sec；
+    顶层 strata（A.10 分层 F1）、per_scenario（逐族 mean）块；
+    A.6–A.9 新指标（reattack/chord/halluc/dt_p95）由 pk_stats 产出。
+    doc["harness"] = pk_contract.HARNESS_VERSION（H7 pin 版本）。
 
 用法：
   H:\\Python\\Python310\\python.exe eval_echo_gap.py \\
@@ -78,6 +83,17 @@ def dev_test_wavs(root):
         else:
             out.append((name, None))
     return out
+
+
+def seg_scenario(root, name):
+    """CR4：段的场景族标签（<root>/<段>/meta.json 的 "scenario" 键）。
+    chroma12 段必带；旧数据集（scale12b 等）没有 -> None（rows 显式 null）。"""
+    p = os.path.join(root, name.replace("__", os.sep), "meta.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f).get("scenario")
+    except (OSError, ValueError):
+        return None
 
 
 def main():
@@ -180,6 +196,8 @@ def main():
             skipped.append({"name": name, "reason": str(r.get("error"))})
             continue
         gt = load_gt(os.path.join(os.path.dirname(w), "events.jsonl"))
+        scenario = seg_scenario(root, name)
+        dur_sec = round(len(pcm) / float(sr), 3)
         g = pk_stats.gap_metrics(r["events"], gt, sr,
                                  tol_on_ms=args.tol_on_ms,
                                  tol_off_ms=args.tol_off_ms)
@@ -188,6 +206,10 @@ def main():
         g["frames"] = r.get("frames")
         g["ms"] = r.get("latency_ms")
         g["gt_off_notes"] = sum(1 for e in gt if not e.get("on"))
+        g["scenario"] = scenario           # CR4：族标签（旧数据集显式 null）
+        g["dur_sec"] = dur_sec
+        g["halluc_onset_rate"] = pk_stats.halluc_onset_rate(
+            g["pred_notes"], dur_sec, scenario)
         rows.append(g)
         print("  [%d/%d] %-26s pred=%3d gt=%3d F1=%.3f Δt=%s vel=%s (%.0fms)"
               % (i, len(todo), name[:26], g["pred_notes"], g["gt_notes"],
@@ -218,6 +240,25 @@ def main():
              summ["coverage"]["n_events_pred"]), flush=True)
     print("F1 95%%CI=%s  Δt 95%%CI=%s" % (m["f1_ci95"], m["dt_ms_ci95"]),
           flush=True)
+    # CR4 新口径（n/a 处理同 R9：空值显式）
+    print("新口径: 再触发率=%s  和弦recall=%s  和弦全配=%s  Δt p95=%s"
+          % (fmt(m.get("reattack_rate")), fmt(m.get("chord_recall")),
+             fmt(m.get("chord_full_rate")), fmt(m.get("dt_p95_ms"), "ms")),
+          flush=True)
+    if m.get("halluc_onset_rate") is not None:
+        print("静音幻觉率（F7）=%s 次/分钟" % m["halluc_onset_rate"],
+              flush=True)
+    if summ.get("strata"):
+        st = summ["strata"]
+        pitch_line = "  ".join("%s F1=%s" % (lab, fmt(b.get("f1")))
+                               for lab, b in st["pitch"].items())
+        print("分层音域: %s" % pitch_line, flush=True)
+    if summ.get("per_scenario"):
+        scen_line = "  ".join(
+            "%s F1=%s(n=%d)" % (sid, fmt(v["mean"].get("f1")),
+                                v["n_segments"])
+            for sid, v in summ["per_scenario"].items())
+        print("逐族: %s" % scen_line, flush=True)
     print("延迟: p50=%.0fms  p95=%.0fms  max=%.0fms"
           % (m["ms_p50"], m["ms_p95"], m["ms_max"]), flush=True)
     if summ["coverage"]["null_cells"]:
@@ -228,11 +269,12 @@ def main():
             "%s F1=%.3f[%s]" % (w["name"], w["f1"], "/".join(w["tags"]))
             for w in worst[:5]) + (" …" if len(worst) > 5 else ""), flush=True)
 
-    # ---- 附录 B schema v2 组装 ----
+    # ---- 附录 B schema v3 组装 ----
     info = (eng.compat or {}).get("info") or {}
     git = pk_contract.git_info()
     doc = {
         "schema": pk_contract.SCHEMA_VERSION,
+        "harness": pk_contract.HARNESS_VERSION,   # H7：参赛方 pin 的版本指纹
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "git": {"repo": git.get("repo", ""), "rev": git.get("rev", ""),
                 "dirty": git.get("dirty")},
@@ -257,6 +299,10 @@ def main():
         "mean": summ["mean"],
         "micro": summ["micro"],
         "coverage": summ["coverage"],
+        # CR4（schema v3）：分层 F1（A.10）与逐族 mean；无族标签段集时
+        # per_scenario 显式 null
+        "strata": summ["strata"],
+        "per_scenario": summ["per_scenario"],
         "mcnemar": None,          # 交叉评估后用 pk_stats --mcnemar 补算（A.4）
         "worst": worst,
     }
@@ -278,6 +324,7 @@ def main():
     # R17 运行清单（缺指纹的评测结果视为无效）
     pk_contract.write_manifest(eval_dir, vars(args), extra={
         "kind": "eval_echo_gap", "schema": pk_contract.SCHEMA_VERSION,
+        "harness": pk_contract.HARNESS_VERSION,
         "output": out,
         "data": {"root": args.root, "split_md5": split_md5,
                  "n_segments": len(todo)}})

@@ -182,13 +182,13 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 
 | 脚本 | 用途 |
 |---|---|
-| `pk_contract.py` | **PK 共享契约常量（双库 md5 同源，run_checks 校验）**：HOP_MS=6/TOL=50ms/SCHEMA_VERSION/SEEDS/数据集下限 + 文件指纹/env/git 助手 + `check_hop_ms` 硬闸 + `load_profile`（R20）。改常量 = 走规范 §5.2 变更流，双库同步 |
-| `pk_stats.py` | **附录 A 指标唯一实现**：事件匹配（\|Δt\| 升序贪心、off 只在 on 已配对键上评）、v2 汇总/覆盖率（None 显式）、bootstrap 95% CI、McNemar（CLI：`pk_stats.py a.json b.json`）、失败案例归因标签。线上 `_gap` 与离线 eval 都委托它（R6/R7/R9/R11） |
+| `pk_contract.py` | **PK 共享契约常量（H7 版本发布制，当前冻结 harness/v0.1）**：HOP_MS=6/TOL=50ms/SCHEMA_VERSION（echo_gap/v3）/HARNESS_VERSION/SEEDS/数据集下限/SCENARIOS（F1–F8）/CR4 指标常量（CHORD_WIN_MS=30/HELD_MIN_MS=300/分层桶）+ 文件指纹/env/git 助手 + `check_hop_ms` 硬闸 + `load_profile`（R20）。改常量 = 走规范 §5.2 变更流 + harness 版本重发布 |
+| `pk_stats.py` | **附录 A 指标唯一实现（A.1–A.10）**：事件匹配（\|Δt\| 升序贪心、off 只在 on 已配对键上评）、汇总/覆盖率（None 显式）、bootstrap 95% CI、McNemar（CLI：`pk_stats.py a.json b.json`）、失败案例归因标签；CR4 增补 reattack_rate/和弦完整率/F7 幻觉率/Δt p95（事件池）/分层 F1（strata 块，评测器直接产出，禁参赛方后处理分层）+ per_scenario 逐族块。线上 `_gap` 与离线 eval 都委托它（R6/R7/R9/R11/CR4） |
 | `split_manifest.py` | **切分单一权威（R2）**：生成/校验 `<root>/split_manifest.json`（train/val/calib/dev_test 段名清单，探针 p* 恒归 dev_test）；`--pack` 强对账段集；`--check --audit-norm` 做 R3 norm_scope 审计。训练侧与 eval 全部读它，缺失/不一致直接报错 |
 | `packio.py` | PACKv01 单文件读写：`PackWriter`（**唯一写入口**：续传对账/每段双 flush/结构自检）+ `PackReader`（mmap 视图）；trailer 可**内嵌整包 norm**（hop/mean/std/gain_sig/norm_scope，随 pack 走，训练/推理不用再找 cache/norm.json），`stamp_norm()` 给旧 pack 补录（只重写尾部 JSON）；`pack_dataset()` 是旧 cache 目录模式（npz+features.npz）的适配层 |
 | `pack_stats.py` | 从 PACKv01 pack 就地算归一化统计：写 `<root>/dataset_stats.json`（兼容产物，inference 的 ckpt 绑定口径用）；`--stamp` 把 mel/cqt **输入特征**统计补录进 pack trailer（单一事实源；注意与 trailer 里 295 bin 网格的 `mean/std`（train_acoustic 目标口径）是两套键：`mel_mean/mel_std`、`cqt_mean/cqt_std`）。chroma12 轮兼作分布审计取数源（CR3 覆盖下限） |
-| `eval_echo_gap.py` | 离线量复述 gap（与页面同口径，**附录 B schema v2**）：wav → `PianoInference.infer` → pk_stats 指标（on/off 双侧 P/R/F1、Δt、力度 MAE、dur MAE、no_off、95% CI、p50/p95 延迟、覆盖率）。段集 = split_manifest 的 dev_test；容差 50ms；输出版本化目录 `eval/<UTC>_<decode标签>/` + latest.json，禁止覆盖历史 |
-| `ckpt_meta.py` | ckpt 契约（阶段/架构/hop/统计指纹/**渲染标定指纹**）与校验 |
+| `eval_echo_gap.py` | 离线量复述 gap（与页面同口径，**附录 B schema v3**）：wav → `PianoInference.infer` → pk_stats 指标（on/off 双侧 P/R/F1、Δt+p95、力度 MAE、dur MAE、no_off、95% CI、延迟、reattack/和弦/F7 幻觉率、strata 分层、per_scenario 逐族）。段集 = split_manifest 的 dev_test；容差 50ms；rows 带 scenario（段 meta.json 族标签，旧数据集显式 null）；输出版本化目录 `eval/<UTC>_<decode标签>/` + latest.json，禁止覆盖历史；doc 内嵌 harness 版本（H7 pin） |
+| `ckpt_meta.py` | ckpt 契约（阶段/架构/hop/统计指纹/**渲染标定指纹**/**harness 版本**/**data_manifest 外部数据申报**）与校验 |
 | `decode_profile.json` | **解码配置单一来源（R22）**：rounds/commit/init/on_rel/off_rel/agg_win/min_on/min_off/tol_*。线上 echo_bridge、离线 eval、CLI 三处默认值同源；改动须双库同步并记录到报告第 0 节 |
 | `gain_config.py` / `gain_config.json` | 全局渲染增益标定：py 是接口+标定入口（`--calibrate` 实测并写回 json），json 是标定数据（ref_peak/target_peak/gain/标定内容/VST/时间）。渲染统一乘 `gain_config.GAIN`；换 VST 或改插件参数后必须重标；**换标定 = 换数据集版本**（CR3） |
 | `run_checks.ps1` | **一键检查（R18）**：红线测试全量 + pk_contract/decode_profile 指纹 + split manifest/norm_scope 审计 + thr_note 存在性；提交前必须全绿 |

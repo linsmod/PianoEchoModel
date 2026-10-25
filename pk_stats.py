@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""pk_stats.py -- 附录 A 指标字典的参考实现（唯一权威口径）
+"""pk_stats.py -- 附录 A 指标字典的参考实现（唯一权威口径，A.1–A.10）
 
-《MODEL PK 下一版测试体系与规范 v1.0》R6/R7/R9/R11：指标定义、汇总口径、
-覆盖率与显著性检验都收敛到这一份实现；eval_echo_gap 与线上
-echo_bridge._gap 都委托本模块，双方 golden 测试逐位对齐的就是这里的输出。
+《MODEL PK 下一版测试体系与规范 v1.0》R6/R7/R9/R11 + chroma12 内容定义
+CR4：指标定义、汇总口径、覆盖率与显著性检验都收敛到这一份实现；
+eval_echo_gap 与线上 echo_bridge._gap 都委托本模块，双方 golden 测试
+逐位对齐的就是这里的输出。
 
 附录 A 口径要点（与旧实现的差异见 _gap 委托处的注释）：
   * 事件匹配：同键且 |Δt|<=tol 的候选对按 |Δt| 升序贪心配对（一对一，
@@ -16,9 +17,32 @@ echo_bridge._gap 都委托本模块，双方 golden 测试逐位对齐的就是�
   * bootstrap 95% CI 以段为重采样单元（A.4）；McNemar 以 GT 音符检出为
     配对单元（b=仅A检出 c=仅B检出，精确二项双侧 p）。
 
+CR4 增补（A.6–A.10，schema v3；定义=内容定义 §3，段内计算、段级宏平均、
+空值显式）：
+  * A.6 reattack_rate 再触发率：对每个「on 已配对且 GT 持续 >300ms」的音，
+    其 GT 发声窗 (gt_on+tol_on, gt_off+tol_off] 内同键的**未配对**预测 on
+    计数 a_i；rate = Σa_i / N_held。OOD 误报主族（长衰减中同键重复起发）
+    由此从 FP 里单列【E1】。
+  * A.7 chord_recall / chord_full_rate 和弦完整率：GT on 按时刻排序，落在
+    30ms 组窗（锚组首）内同起的 ≥2 音为一组；chord_recall = 组内配对率
+    的组均值，chord_full_rate = 全配对组占比。只定义 GT 侧。
+  * A.8 halluc_onset_rate 静音幻觉率：仅 F7 段，预测 on 总数 / 段时长
+    （次/分钟）。非 F7 段显式 None（halluc_onset_rate()）。
+  * A.9 dt_p95_ms：匹配对 |Δt| 的 95 分位，**事件池口径**（全段合并后取
+    分位）；数据载体 rows[*].dt_pairs_ms（与 gt_match 同类实现补充）。
+  * A.10 分层 F1：音域（低 21–59/中 60–83/高 84–108）、复音度（事件时刻
+    同侧同时发声数 1/2/3–4/5+）、力度（8 档，(v-1)//16+1）、时值
+    （<0.2s/0.2–1s/>1s）四类，事件微平均、层内重算，**评测器直接产出**
+    （strata 块），不允许参赛方后处理分层。配对归属：recall 侧按 GT 事件
+    的桶、precision 侧按预测事件的桶（同侧同规则）；无 off 的事件不进
+    时值层、复音度按已闭合区间计数（至少记 1）。
+
 行内新增字段（对附录 B 的实现补充，双库同步）：
   rows[*].gt_match / pred_match —— McNemar（A.4）的数据载体：按 GT/预测
   起音顺序的 0/1 检出向量。R12 的 worst（失败案例 top-10）同为实现补充。
+  rows[*].scenario / dur_sec —— CR4 族标签与段时长（A.8/per_scenario 用）。
+  rows[*].dt_pairs_ms —— A.9 事件池数据载体。
+  rows[*].gt_buckets / pred_buckets —— A.10 分层载体（与 *_match 同序）。
 """
 import json
 import math
@@ -26,12 +50,17 @@ import math
 import numpy as np
 
 from pk_contract import SCHEMA_VERSION, TOL_ON_MS, TOL_OFF_MS, \
-    BOOTSTRAP_N  # noqa: E402
+    BOOTSTRAP_N, CHORD_WIN_MS, HELD_MIN_MS, SILENCE_SCENARIO, \
+    PITCH_BUCKETS, VEL_LEVELS, DUR_EDGES_S, POLY_BUCKETS  # noqa: E402
 
-# 汇总里允许为 None 的指标（零匹配段）：显式计数，不静默丢（R9）
-NULLABLE = ("dt_ms", "vel_mae", "off_dt_ms", "dur_mae_ms")
+# 汇总里允许为 None 的指标（零匹配段/无和弦段/非 F7 段）：显式计数（R9）
+NULLABLE = ("dt_ms", "vel_mae", "off_dt_ms", "dur_mae_ms",
+            "reattack_rate", "chord_recall", "chord_full_rate",
+            "halluc_onset_rate")
 MACRO_KEYS = ("f1", "precision", "recall", "dt_ms", "vel_mae",
-              "off_f1", "off_recall", "off_dt_ms", "dur_mae_ms", "ms")
+              "off_f1", "off_recall", "off_dt_ms", "dur_mae_ms", "ms",
+              "reattack_rate", "chord_recall", "chord_full_rate",
+              "halluc_onset_rate")
 
 
 # ---------------------------------------------------------------- 匹配
@@ -58,6 +87,80 @@ def match_pairs(pl, ul, tol_samples):
         used_u.add(j)
         out.append((i, j, d))
     return out
+
+
+def _close_times(ons, offs):
+    """同键 on→off 栈式闭合（off 归最近未闭合 on；同刻 off 先于 on 处理）。
+    ons: [(t, key, vel)]，offs: [(t, key)]。返回按 on 索引的 off_t 列表，
+    无闭合（悬到段尾）为 None。"""
+    res = [None] * len(ons)
+    stack = {}
+    evs = sorted([(ons[i][0], 0, i, ons[i][1]) for i in range(len(ons))]
+                 + [(offs[j][0], -1, j, offs[j][1]) for j in range(len(offs))])
+    for _t, _k, idx, key in evs:
+        if _k == 0:
+            stack.setdefault(key, []).append(idx)
+        else:
+            st = stack.get(key)
+            if st:
+                res[st.pop()] = _t
+    return res
+
+
+def _pitch_bucket(note):
+    for lab, lo, hi in PITCH_BUCKETS:
+        if lo <= note <= hi:
+            return lab
+    return PITCH_BUCKETS[-1][0] if note > PITCH_BUCKETS[-1][2] \
+        else PITCH_BUCKETS[0][0]
+
+
+def _vel_bucket(v):
+    return str(min(VEL_LEVELS, max(1, (int(v) - 1) // 16 + 1)))
+
+
+def _poly_bucket(n):
+    if n <= 1:
+        return "1"
+    if n == 2:
+        return "2"
+    if n <= 4:
+        return "3-4"
+    return "5+"
+
+
+def _dur_bucket_s(sec):
+    lo, hi = DUR_EDGES_S
+    if sec is None:
+        return None
+    if sec < lo:
+        return "<0.2s"
+    if sec <= hi:
+        return "0.2-1s"
+    return ">1s"
+
+
+def _event_buckets(ons, off_ts):
+    """A.10 事件的音域/力度/复音度桶（与 ons 索引同序；时值桶需 sr，由
+    gap_metrics 就地补）。复音度＝同侧已闭合区间在事件 on 时刻的覆盖数
+    （含自身闭合则 ≥1，无人覆盖记 1）。"""
+    closed = [(ons[i][0], off_ts[i]) for i in range(len(ons))
+              if off_ts[i] is not None]
+    pitch, vel, poly = [], [], []
+    for i, (t, key, v) in enumerate(ons):
+        pitch.append(_pitch_bucket(key))
+        vel.append(_vel_bucket(v))
+        poly.append(_poly_bucket(max(1, sum(1 for a, b in closed
+                                            if a <= t < b))))
+    return {"pitch": pitch, "vel": vel, "poly": poly}
+
+
+def halluc_onset_rate(pred_notes, dur_sec, scenario):
+    """A.8 静音幻觉率（F7 段专用）：预测 on 总数 / 段时长，单位次/分钟。
+    非 F7 段或时长缺失 -> None（显式，进 null_cells，R9）。"""
+    if scenario != SILENCE_SCENARIO or not dur_sec:
+        return None
+    return round(float(pred_notes) / (float(dur_sec) / 60.0), 2)
 
 
 def gap_metrics(pred, gt, sr, tol_on_ms=TOL_ON_MS, tol_off_ms=TOL_OFF_MS):
@@ -121,6 +224,65 @@ def gap_metrics(pred, gt, sr, tol_on_ms=TOL_ON_MS, tol_off_ms=TOL_OFF_MS):
     off_notes = {n for _t, n in p_off}
     no_off = sum(1 for _t, n, _v in p_on if n not in off_notes)
 
+    # ---- CR4 增补（A.6/A.7/A.9/A.10；常量口径见 pk_contract）----
+    # 同键 on→off 闭合（栈式，off 归最近未闭合 on）；用**全量** off 事件，
+    # 不受 off 匹配的 on_keys 过滤影响（时值/复音度是事件自身属性）
+    gt_offs_all = [(float(e["sample"]), int(e["note"]))
+                   for e in gt if not e.get("on")]
+    pred_offs_all = [(float(e.get("t_sec", 0.0)) * sr, int(e["note"]))
+                     for e in pred if e.get("status") == "note_off"]
+    gt_close = _close_times(u_on, gt_offs_all)
+    pred_close = _close_times(p_on, pred_offs_all)
+
+    # A.6 reattack：配对长音（GT 持续 >HELD_MIN_MS）发声窗
+    # (gt_on+tol_on, gt_off+tol_off] 内同键未配对预测 on 计数
+    unmatched_pred = [i for i in range(len(p_on)) if i not in p_hit]
+    reattack_events = 0
+    n_held = 0
+    for j in range(len(u_on)):
+        if j not in u_hit or gt_close[j] is None:
+            continue
+        t_on, key, _v = u_on[j]
+        if (gt_close[j] - t_on) / sr * 1000.0 <= HELD_MIN_MS:
+            continue
+        n_held += 1
+        lo, hi = t_on + tol_on, gt_close[j] + tol_off
+        for i in unmatched_pred:
+            if p_on[i][1] == key and lo < p_on[i][0] <= hi:
+                reattack_events += 1
+
+    # A.7 和弦：GT on 按时刻排序，30ms 组窗（锚组首）内同起，≥2 音成组
+    order = sorted(range(len(u_on)), key=lambda j: u_on[j][0])
+    chord_win = CHORD_WIN_MS * sr / 1000.0
+    chord_groups, cur = [], []
+    for j in order:
+        if cur and u_on[j][0] - u_on[cur[0]][0] > chord_win:
+            if len(cur) >= 2:
+                chord_groups.append(cur)
+            cur = []
+        cur.append(j)
+    if len(cur) >= 2:
+        chord_groups.append(cur)
+    if chord_groups:
+        recs = [sum(1 for j in g if j in u_hit) / len(g)
+                for g in chord_groups]
+        chord_recall = round(float(np.mean(recs)), 4)
+        chord_full = round(sum(1 for r in recs if r >= 1.0)
+                           / len(chord_groups), 4)
+    else:
+        chord_recall = chord_full = None
+
+    # A.9/A.10 数据载体（dt_pairs_ms 池化取 p95；buckets 与 *_match 同序）
+    dt_pairs_ms = [round(x, 1) for x in dts]
+    gt_buckets = _event_buckets(u_on, gt_close)
+    pred_buckets = _event_buckets(p_on, pred_close)
+    gt_buckets["dur"] = [_dur_bucket_s(
+        None if gt_close[j] is None
+        else (gt_close[j] - u_on[j][0]) / sr) for j in range(len(u_on))]
+    pred_buckets["dur"] = [_dur_bucket_s(
+        None if pred_close[i] is None
+        else (pred_close[i] - p_on[i][0]) / sr) for i in range(len(p_on))]
+
     def _r1(v):
         return round(float(np.mean(v)), 1) if v else None
 
@@ -134,6 +296,13 @@ def gap_metrics(pred, gt, sr, tol_on_ms=TOL_ON_MS, tol_off_ms=TOL_OFF_MS):
             "off_dt_ms": _r1(off_dts),
             "dur_mae_ms": _r1([d / sr * 1000.0 for d in durs]),
             "no_off": no_off,
+            # CR4（schema v3）
+            "reattack_rate": round(reattack_events / n_held, 4)
+            if n_held else None,
+            "reattack_events": reattack_events, "n_held": n_held,
+            "chord_recall": chord_recall, "chord_full_rate": chord_full,
+            "dt_pairs_ms": dt_pairs_ms,
+            "gt_buckets": gt_buckets, "pred_buckets": pred_buckets,
             "gt_match": gt_match, "pred_match": pred_match}
 
 
@@ -153,12 +322,98 @@ def bootstrap_ci(values, n=BOOTSTRAP_N, seed=1234, ci=95.0):
     return [round(lo, 4), round(hi, 4)]
 
 
+def _macro_of(rows):
+    """宏平均块（A.5 主表同款）：None 段跳过，全空指标显式 None。"""
+    out = {}
+    for k in MACRO_KEYS:
+        vals = [r.get(k) for r in rows if r.get(k) is not None]
+        out[k] = round(float(np.mean(vals)), 4) if vals else None
+    return out
+
+
+def _strata_block(eval_rows):
+    """A.10 分层 F1（事件微平均、层内重算，schema v3 的 strata 块）。
+
+    recall 侧按 GT 事件桶、precision 侧按预测事件桶（同侧同规则配对归属）；
+    无桶事件（悬尾音不进时值层）只从该侧分母剔除。空桶（两侧都无事件）
+    指标显式 None（R9）。"""
+    dims = {"pitch": [lab for lab, _lo, _hi in PITCH_BUCKETS],
+            "poly": list(POLY_BUCKETS),
+            "vel": [str(i) for i in range(1, VEL_LEVELS + 1)],
+            "dur": ["<0.2s", "0.2-1s", ">1s"]}
+    strata = {}
+    for dim, labels in dims.items():
+        cnt = {lab: {"n_gt": 0, "n_pred": 0, "n_matched_gt": 0,
+                     "n_matched_pred": 0} for lab in labels}
+        for r in eval_rows:
+            gm = r.get("gt_match") or []
+            gb = (r.get("gt_buckets") or {}).get(dim) or []
+            for hit, lab in zip(gm, gb):
+                if lab is None:
+                    continue
+                cnt[lab]["n_gt"] += 1
+                cnt[lab]["n_matched_gt"] += 1 if hit else 0
+            pm = r.get("pred_match") or []
+            pb = (r.get("pred_buckets") or {}).get(dim) or []
+            for hit, lab in zip(pm, pb):
+                if lab is None:
+                    continue
+                cnt[lab]["n_pred"] += 1
+                cnt[lab]["n_matched_pred"] += 1 if hit else 0
+        block = {}
+        for lab in labels:
+            b = cnt[lab]
+            rec = (b["n_matched_gt"] / b["n_gt"]) if b["n_gt"] else None
+            prec = (b["n_matched_pred"] / b["n_pred"]) if b["n_pred"] else None
+            if b["n_gt"] == 0 and b["n_pred"] == 0:
+                f1 = None
+            elif (prec is not None and prec == 0.0) or \
+                    (rec is not None and rec == 0.0):
+                f1 = 0.0
+            elif prec is None or rec is None:
+                f1 = None
+            else:
+                f1 = round(2 * prec * rec / (prec + rec), 4)
+            block[lab] = {"n_gt": b["n_gt"], "n_pred": b["n_pred"],
+                          "n_matched_gt": b["n_matched_gt"],
+                          "n_matched_pred": b["n_matched_pred"],
+                          "precision": round(prec, 4) if prec is not None
+                          else None,
+                          "recall": round(rec, 4) if rec is not None
+                          else None,
+                          "f1": f1}
+        strata[dim] = block
+    return strata
+
+
+def _per_scenario(eval_rows):
+    """CR4 逐族 mean 块：按 rows[*].scenario 分组（无标签段不入；全无标签
+    返回 None——schema 缺省显式 null）。每族独立给宏平均与事件计数。"""
+    sids = sorted({r["scenario"] for r in eval_rows if r.get("scenario")})
+    if not sids:
+        return None
+    per = {}
+    for sid in sids:
+        rows_s = [r for r in eval_rows if r.get("scenario") == sid]
+        per[sid] = {"n_segments": len(rows_s),
+                    "n_events_gt": int(sum(r.get("gt_notes") or 0
+                                           for r in rows_s)),
+                    "n_events_pred": int(sum(r.get("pred_notes") or 0
+                                             for r in rows_s)),
+                    "matched_total": int(sum(r.get("matched") or 0
+                                             for r in rows_s)),
+                    "mean": _macro_of(rows_s)}
+    return per
+
+
 def summarize(rows, seed=1234):
-    """行列表 -> 附录 B 的 mean/micro/coverage 块（R9 覆盖率显式，无静默丢）。
+    """行列表 -> 附录 B 的 mean/micro/coverage/strata/per_scenario 块
+    （R9 覆盖率显式，无静默丢）。
 
     rows 至少含 gap_metrics 的指标键（f1/precision/recall/dt_ms/vel_mae/
     off_f1/off_recall/off_dt_ms/dur_mae_ms/no_off/pred_notes/gt_notes/
-    matched/off_matched/ms）。"""
+    matched/off_matched/ms；CR4 增补：reattack_rate/chord_recall/
+    chord_full_rate/dt_pairs_ms/gt_buckets/pred_buckets/scenario）。"""
     eval_rows = [r for r in rows if r.get("_skip") is not True]
     skipped = [r for r in rows if r.get("_skip") is True]
     cov = {"n_segments_eval": len(eval_rows),
@@ -186,10 +441,7 @@ def summarize(rows, seed=1234):
     cov["null_cells"] = null_cells
     cov["null_segments"] = null_names
 
-    mean = {}
-    for k in MACRO_KEYS:
-        vals = [r.get(k) for r in eval_rows if r.get(k) is not None]
-        mean[k] = round(float(np.mean(vals)), 4) if vals else None
+    mean = _macro_of(eval_rows)
     if cov["n_events_pred"]:
         mean["no_off_rate"] = cov["no_off_rate"]
     # 95% CI（主指标 on F1 与 Δt；A.4）
@@ -223,7 +475,13 @@ def summarize(rows, seed=1234):
         # R9：op+orr==0（如有 GT off 但零预测）显式 None，不许除零崩溃
         micro["off_f1"] = (round(2 * op * orr / (op + orr), 4)
                            if (op + orr) > 0 else None)
-    return {"mean": mean, "micro": micro, "coverage": cov}
+    # A.9 Δt p95（事件池口径：全段匹配对合并后取分位，schema v3）
+    pooled = [x for r in eval_rows for x in (r.get("dt_pairs_ms") or [])]
+    mean["dt_p95_ms"] = round(float(np.percentile(pooled, 95)), 1) \
+        if pooled else None
+    return {"mean": mean, "micro": micro, "coverage": cov,
+            "strata": _strata_block(eval_rows),
+            "per_scenario": _per_scenario(eval_rows)}
 
 
 def failure_tags(row):
@@ -273,7 +531,7 @@ def _binom_two_sided(b, c):
 
 
 def mcnemar(json_a, json_b):
-    """两份 v2 评测 json 的配对 McNemar（A.4）。
+    """两份 v3 评测 json 的配对 McNemar（A.4）。
 
     主口径：GT 音符检出配对（b=仅 A 检出、c=仅 B 检出，按段名对齐后拼接
     rows[*].gt_match）。误报侧以预测音符为单元补一份。返回 dict（可直接
@@ -318,14 +576,14 @@ def mcnemar(json_a, json_b):
 def main():
     import argparse
     ap = argparse.ArgumentParser(description="附录 A 统计工具：CI / McNemar")
-    ap.add_argument("jsons", nargs="+", help="echo_gap v2 json（1 份=CI；"
+    ap.add_argument("jsons", nargs="+", help="echo_gap v3 json（1 份=CI；"
                                              "2 份=McNemar）")
     ap.add_argument("--save", default="", help="McNemar 结果另存路径")
     args = ap.parse_args()
     with open(args.jsons[0], encoding="utf-8") as f:
         a = json.load(f)
     if a.get("schema") != SCHEMA_VERSION:
-        print("!! %s 不是 %s（旧 json 视为无效存档）"
+        print("!! %s 不是 %s（v2 及更早 json 视为无效存档；重跑 eval 出 v3）"
               % (args.jsons[0], SCHEMA_VERSION))
         return 2
     if len(args.jsons) == 1:

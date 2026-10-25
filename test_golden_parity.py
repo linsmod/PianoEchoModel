@@ -2,9 +2,9 @@
 """test_golden_parity.py -- R7 金标准一致性测试：评测链路输出与 golden 逐位一致
 
 被测链路：判决 -> frames_to_events（edge off + on_rel 回溯）-> pk_stats.
-gap_metrics -> pk_stats.summarize。期望值由 tests/golden/_make_golden.py
-生成（确定性合成，无随机无并行）；改任何指标代码必须先重生成 golden 并在
-报告第 0 节声明（R7），否则本测试红。
+gap_metrics -> pk_stats.summarize（含 schema v3 的 strata/per_scenario）。
+期望值由 tests/golden/_make_golden.py 生成（确定性合成，无随机无并行）；
+改任何指标代码必须先重生成 golden 并在报告第 0 节声明（R7），否则本测试红。
 
 跑法：H:\\Python\\Python310\\python.exe test_golden_parity.py
 """
@@ -23,6 +23,57 @@ import pk_stats                                      # noqa: E402
 GOLDEN = os.path.join(HERE, "tests", "golden")
 
 
+def decode(inp, prefix, prm):
+    nb = inp[prefix + "p_note"] > prm["thr"]
+    evs = frames_to_events(nb, inp[prefix + "onset"] > 0.5,
+                           inp[prefix + "vel"], inp[prefix + "pedal"],
+                           hop_ms=prm["hop_ms"], smooth=prm["smooth"],
+                           min_on=prm["min_on"], min_off=prm["min_off"],
+                           dur=inp[prefix + "dur"], p_note=inp[prefix + "p_note"],
+                           on_rel=prm["thr"] * prm["on_rel"])
+    return [{"t_sec": float(e["t_sec"]), "status": e["status"],
+             "note": int(e["note"]),
+             "velocity": int(e.get("velocity", 100))}
+            for e in evs if e["status"] in ("note_on", "note_off")]
+
+
+def _row_from(pred, gt, prm, name, scenario, dur_sec):
+    """与 _make_golden.make_row 同步骤：gap_metrics + 调用方附加字段。"""
+    row = pk_stats.gap_metrics(pred, gt, prm["sr"])
+    row["name"] = name
+    row["ms"] = 42.0
+    row["gt_off_notes"] = sum(1 for e in gt if not e["on"])
+    row["scenario"] = scenario
+    row["dur_sec"] = dur_sec
+    row["halluc_onset_rate"] = pk_stats.halluc_onset_rate(
+        row["pred_notes"], dur_sec, scenario)
+    return row
+
+
+def _cmp_row(tag, got, want, fails):
+    """行指标逐键对比（列表/字典键整比对，None 显式，数值 1e-12）。"""
+    for k, w in want.items():
+        g = got.get(k)
+        if isinstance(w, (list, dict, str)):   # 载体键整比对；scenario 字符串
+            if g != w:
+                fails.append("%s.%s 不一致" % (tag, k))
+        elif w is None:
+            if g is not None:
+                fails.append("%s.%s 应为 None，得到 %r" % (tag, k, g))
+        elif g is None or abs(float(g) - float(w)) > 1e-12:
+            fails.append("%s.%s: %r != %r" % (tag, k, g, w))
+
+
+def _cmp_block(blk, got, want, fails):
+    for k, w in want.items():
+        g = got.get(k)
+        if isinstance(w, float) and isinstance(g, float):
+            if abs(g - w) > 1e-12:
+                fails.append("%s.%s: %r != %r" % (blk, k, g, w))
+        elif g != w:
+            fails.append("%s.%s: %r != %r" % (blk, k, g, w))
+
+
 def main():
     with open(os.path.join(GOLDEN, "golden_expected.json"),
               encoding="utf-8") as f:
@@ -31,60 +82,31 @@ def main():
         gt = json.load(f)
     inp = np.load(os.path.join(GOLDEN, "golden_inputs.npz"))
     prm = exp["params"]
+    dur1, dur2 = prm["dur_sec"]
+    sc1, sc2 = prm["scenarios"]
 
-    nb = inp["p_note"] > prm["thr"]
-    evs = frames_to_events(nb, inp["onset"] > 0.5, inp["vel"], inp["pedal"],
-                           hop_ms=prm["hop_ms"], smooth=prm["smooth"],
-                           min_on=prm["min_on"], min_off=prm["min_off"],
-                           dur=inp["dur"], p_note=inp["p_note"],
-                           on_rel=prm["thr"] * prm["on_rel"])
-    pred = [{"t_sec": float(e["t_sec"]), "status": e["status"],
-             "note": int(e["note"]),
-             "velocity": int(e.get("velocity", 100))}
-            for e in evs if e["status"] in ("note_on", "note_off")]
+    pred = decode(inp, "", prm)
+    pred_f7 = decode(inp, "f7_", prm)
 
     fails = []
-    if pred != exp["pred_events"]:
-        for i, (a, b) in enumerate(zip(pred, exp["pred_events"])):
-            if a != b:
-                fails.append("pred 事件 %d 不一致：%r vs %r" % (i, a, b))
-        if len(pred) != len(exp["pred_events"]):
-            fails.append("pred 事件数 %d != %d"
-                         % (len(pred), len(exp["pred_events"])))
+    for tag, got, want in (("pred", pred, exp["pred_events"]),
+                           ("pred_f7", pred_f7, exp["f7"]["pred_events"])):
+        if got != want:
+            fails.append("%s 事件不一致（%d vs %d）"
+                         % (tag, len(got), len(want)))
 
-    row = pk_stats.gap_metrics(pred, gt, prm["sr"])
-    # 与生成器同一步骤：补上调用方附加的字段后再逐键对比
-    row["ms"] = 42.0
-    row["gt_off_notes"] = sum(1 for e in gt if not e["on"])
-    for k, want in exp["row"].items():
-        got = row.get(k)
-        if isinstance(want, list):          # gt_match/pred_match
-            if got != want:
-                fails.append("row.%s 不一致" % k)
-        elif want is None:
-            if got is not None:
-                fails.append("row.%s 应为 None，得到 %r" % (k, got))
-        elif got is None or abs(float(got) - float(want)) > 1e-12:
-            fails.append("row.%s: %r != %r" % (k, got, want))
+    row1 = _row_from(pred, gt, prm, "golden_seg", sc1, dur1)
+    row2 = _row_from(pred_f7, [], prm, "golden_f7", sc2, dur2)
+    _cmp_row("row", row1, exp["row"], fails)
+    _cmp_row("row_f7", row2, exp["f7"]["row"], fails)
 
-    row["name"] = "golden_seg"
-    summ = pk_stats.summarize([row])
-    for blk in ("mean", "micro", "coverage"):
-        for k, want in exp[blk].items():
-            got = summ[blk].get(k)
-            if isinstance(want, float) and isinstance(got, float):
-                if abs(got - want) > 1e-12:
-                    fails.append("%s.%s: %r != %r" % (blk, k, got, want))
-            elif got != want:
-                fails.append("%s.%s: %r != %r" % (blk, k, got, want))
+    summ = pk_stats.summarize([row1, row2])
+    for blk in ("mean", "micro", "coverage", "strata", "per_scenario"):
+        _cmp_block(blk, summ.get(blk), exp[blk], fails)
 
-    # R9 空预测用例（2026-10-25 增）：零预测 + 有 GT off -> 不崩溃、
-    # micro.off_f1 显式 None，与 golden 的 empty_pred 块逐位一致
+    # R9 空预测用例：零预测 + 有 GT off -> 不崩溃、micro.off_f1 显式 None
     if "empty_pred" in exp:
-        empty = pk_stats.gap_metrics([], gt, prm["sr"])
-        empty["name"] = "golden_empty"
-        empty["ms"] = 42.0
-        empty["gt_off_notes"] = sum(1 for e in gt if not e["on"])
+        empty = _row_from([], gt, prm, "golden_empty", None, dur1)
         esum = pk_stats.summarize([empty])
         if esum["micro"].get("off_f1") is not None:
             fails.append("empty_pred：micro.off_f1 应为 None，得到 %r"
@@ -95,13 +117,32 @@ def main():
     else:
         fails.append("golden 缺 empty_pred 块（先重生成 golden）")
 
+    # CR4 最小断言：新路径确实被夹具钉住（不是全 null 的空转）
+    if exp["row"].get("reattack_rate") is None \
+            or exp["row"].get("reattack_events") != 1:
+        fails.append("夹具未钉住 A.6 再触发（reattack=%r events=%r）"
+                     % (exp["row"].get("reattack_rate"),
+                        exp["row"].get("reattack_events")))
+    if exp["row"].get("chord_recall") is None:
+        fails.append("夹具未钉住 A.7 和弦组")
+    if exp["f7"]["row"].get("halluc_onset_rate") is None:
+        fails.append("夹具未钉住 A.8 幻觉率")
+    if exp["mean"].get("dt_p95_ms") is None:
+        fails.append("夹具未钉住 A.9 dt_p95")
+    if not exp.get("per_scenario") or sc2 not in exp["per_scenario"]:
+        fails.append("夹具未钉住 per_scenario（F7 逐族块）")
+    st = (exp.get("strata") or {}).get("pitch") or {}
+    if not any(b.get("n_gt") for b in st.values()):
+        fails.append("夹具未钉住 A.10 分层（pitch 层无 GT 事件）")
+
     if fails:
         print("!! golden 一致性不通过：")
         for f_ in fails:
             print("  - %s" % f_)
         return 1
-    print("test_golden_parity OK：pred %d 事件、row/mean/micro/coverage "
-          "与 golden 逐位一致（含 empty_pred R9 用例）" % len(pred))
+    print("test_golden_parity OK：pred %d+%d 事件、row/mean/micro/coverage/"
+          "strata/per_scenario 与 golden 逐位一致（含 empty_pred R9 用例、"
+          "A.6-A.10 夹具断言）" % (len(pred), len(pred_f7)))
     return 0
 
 

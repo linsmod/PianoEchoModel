@@ -7,14 +7,22 @@
   "smooth": 3,
   "min_on": 6,
   "min_off": 3,
-  "off_from": "edge"
+  "off_from": "edge",
+  "dur_sec": [
+   3.72,
+   1.2
+  ],
+  "scenarios": [
+   null,
+   "F7"
+  ]
  },
  "pred_events": [
   {
    "t_sec": 0.042,
    "status": "note_on",
    "note": 42,
-   "velocity": 78
+   "velocity": 49
   },
   {
    "t_sec": 0.174,
@@ -26,7 +34,7 @@
    "t_sec": 0.252,
    "status": "note_on",
    "note": 44,
-   "velocity": 45
+   "velocity": 74
   },
   {
    "t_sec": 0.354,
@@ -38,43 +46,43 @@
    "t_sec": 0.444,
    "status": "note_on",
    "note": 46,
-   "velocity": 82
+   "velocity": 41
   },
   {
-   "t_sec": 0.636,
+   "t_sec": 0.576,
    "status": "note_off",
    "note": 46,
    "velocity": 100
   },
   {
-   "t_sec": 0.726,
+   "t_sec": 0.648,
    "status": "note_on",
-   "note": 42,
-   "velocity": 82
+   "note": 46,
+   "velocity": 41
   },
   {
-   "t_sec": 0.798,
+   "t_sec": 0.804,
    "status": "note_off",
-   "note": 42,
+   "note": 46,
    "velocity": 100
   },
   {
-   "t_sec": 0.888,
+   "t_sec": 0.858,
    "status": "note_on",
    "note": 49,
-   "velocity": 115
+   "velocity": 25
   },
   {
-   "t_sec": 1.05,
+   "t_sec": 1.02,
    "status": "note_off",
    "note": 49,
    "velocity": 100
   },
   {
-   "t_sec": 1.134,
+   "t_sec": 1.11,
    "status": "note_on",
    "note": 51,
-   "velocity": 33
+   "velocity": 107
   },
   {
    "t_sec": 1.2,
@@ -83,58 +91,353 @@
    "velocity": 1
   },
   {
+   "t_sec": 1.242,
+   "status": "note_off",
+   "note": 51,
+   "velocity": 100
+  },
+  {
    "t_sec": 1.248,
    "status": "note_off",
    "note": 71,
    "velocity": 100
   },
   {
-   "t_sec": 1.266,
-   "status": "note_off",
-   "note": 51,
-   "velocity": 100
-  },
-  {
-   "t_sec": 1.344,
+   "t_sec": 1.308,
    "status": "note_on",
    "note": 53,
-   "velocity": 25
+   "velocity": 90
   },
   {
-   "t_sec": 1.596,
+   "t_sec": 1.56,
    "status": "note_off",
    "note": 53,
    "velocity": 100
+  },
+  {
+   "t_sec": 1.638,
+   "status": "note_on",
+   "note": 56,
+   "velocity": 33
   },
   {
    "t_sec": 1.65,
+   "status": "note_on",
+   "note": 58,
+   "velocity": 61
+  },
+  {
+   "t_sec": 1.662,
+   "status": "note_on",
+   "note": 61,
+   "velocity": 20
+  },
+  {
+   "t_sec": 1.908,
+   "status": "note_off",
+   "note": 56,
+   "velocity": 100
+  },
+  {
+   "t_sec": 1.92,
+   "status": "note_off",
+   "note": 58,
+   "velocity": 100
+  },
+  {
+   "t_sec": 1.926,
+   "status": "note_on",
+   "note": 81,
+   "velocity": 82
+  },
+  {
+   "t_sec": 1.926,
+   "status": "note_on",
+   "note": 83,
+   "velocity": 20
+  },
+  {
+   "t_sec": 1.926,
+   "status": "note_on",
+   "note": 85,
+   "velocity": 123
+  },
+  {
+   "t_sec": 1.926,
+   "status": "note_on",
+   "note": 88,
+   "velocity": 41
+  },
+  {
+   "t_sec": 1.926,
+   "status": "note_on",
+   "note": 90,
+   "velocity": 8
+  },
+  {
+   "t_sec": 1.932,
+   "status": "note_off",
+   "note": 61,
+   "velocity": 100
+  },
+  {
+   "t_sec": 2.166,
+   "status": "note_off",
+   "note": 81,
+   "velocity": 100
+  },
+  {
+   "t_sec": 2.166,
+   "status": "note_off",
+   "note": 83,
+   "velocity": 100
+  },
+  {
+   "t_sec": 2.166,
+   "status": "note_off",
+   "note": 85,
+   "velocity": 100
+  },
+  {
+   "t_sec": 2.166,
+   "status": "note_off",
+   "note": 88,
+   "velocity": 100
+  },
+  {
+   "t_sec": 2.166,
+   "status": "note_off",
+   "note": 90,
+   "velocity": 100
+  },
+  {
+   "t_sec": 2.208,
+   "status": "note_on",
+   "note": 69,
+   "velocity": 49
+  },
+  {
+   "t_sec": 3.288,
+   "status": "note_off",
+   "note": 69,
+   "velocity": 100
+  },
+  {
+   "t_sec": 3.306,
    "status": "note_on",
    "note": 54,
    "velocity": 82
   },
   {
-   "t_sec": 1.92,
+   "t_sec": 3.72,
    "status": "note_off",
    "note": 54,
    "velocity": 100
   }
  ],
  "row": {
-  "pred_notes": 9,
-  "gt_notes": 8,
-  "matched": 8,
+  "pred_notes": 18,
+  "gt_notes": 16,
+  "matched": 16,
   "precision": 0.8889,
   "recall": 1.0,
   "f1": 0.9412,
-  "dt_ms": 10.5,
+  "dt_ms": 4.5,
   "vel_mae": 0.0,
-  "off_matched": 8,
-  "off_f1": 1.0,
+  "off_matched": 16,
+  "off_f1": 0.9697,
   "off_recall": 1.0,
-  "off_dt_ms": 31.5,
-  "dur_mae_ms": 42.0,
+  "off_dt_ms": 11.2,
+  "dur_mae_ms": 28.5,
   "no_off": 1,
+  "reattack_rate": 0.3333,
+  "reattack_events": 1,
+  "n_held": 3,
+  "chord_recall": 1.0,
+  "chord_full_rate": 1.0,
+  "dt_pairs_ms": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   12.0,
+   12.0,
+   12.0,
+   12.0,
+   12.0,
+   12.0
+  ],
+  "gt_buckets": {
+   "pitch": [
+    "low",
+    "low",
+    "low",
+    "low",
+    "low",
+    "low",
+    "low",
+    "low",
+    "mid",
+    "mid",
+    "mid",
+    "high",
+    "high",
+    "high",
+    "mid",
+    "low"
+   ],
+   "vel": [
+    "4",
+    "5",
+    "3",
+    "2",
+    "7",
+    "6",
+    "3",
+    "4",
+    "2",
+    "6",
+    "2",
+    "8",
+    "3",
+    "1",
+    "4",
+    "6"
+   ],
+   "poly": [
+    "1",
+    "1",
+    "1",
+    "1",
+    "1",
+    "1",
+    "1",
+    "2",
+    "3-4",
+    "5+",
+    "5+",
+    "5+",
+    "5+",
+    "5+",
+    "1",
+    "1"
+   ],
+   "dur": [
+    "<0.2s",
+    "<0.2s",
+    "0.2-1s",
+    "0.2-1s",
+    "<0.2s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    ">1s",
+    "0.2-1s"
+   ]
+  },
+  "pred_buckets": {
+   "pitch": [
+    "low",
+    "low",
+    "low",
+    "low",
+    "low",
+    "low",
+    "mid",
+    "low",
+    "low",
+    "low",
+    "mid",
+    "mid",
+    "mid",
+    "high",
+    "high",
+    "high",
+    "mid",
+    "low"
+   ],
+   "vel": [
+    "4",
+    "5",
+    "3",
+    "3",
+    "2",
+    "7",
+    "1",
+    "6",
+    "3",
+    "4",
+    "2",
+    "6",
+    "2",
+    "8",
+    "3",
+    "1",
+    "4",
+    "6"
+   ],
+   "poly": [
+    "1",
+    "1",
+    "1",
+    "1",
+    "1",
+    "1",
+    "2",
+    "1",
+    "1",
+    "2",
+    "3-4",
+    "5+",
+    "5+",
+    "5+",
+    "5+",
+    "5+",
+    "1",
+    "1"
+   ],
+   "dur": [
+    "<0.2s",
+    "<0.2s",
+    "<0.2s",
+    "<0.2s",
+    "<0.2s",
+    "<0.2s",
+    "<0.2s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    "0.2-1s",
+    ">1s",
+    "0.2-1s"
+   ]
+  },
   "gt_match": [
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
    1,
    1,
    1,
@@ -148,58 +451,389 @@
    1,
    1,
    1,
-   1,
+   0,
    1,
    1,
    0,
    1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
    1
   ],
   "ms": 42.0,
-  "gt_off_notes": 8
+  "gt_off_notes": 16,
+  "scenario": null,
+  "dur_sec": 3.72,
+  "halluc_onset_rate": null
+ },
+ "f7": {
+  "pred_events": [
+   {
+    "t_sec": 0.18,
+    "status": "note_on",
+    "note": 91,
+    "velocity": 1
+   },
+   {
+    "t_sec": 0.252,
+    "status": "note_off",
+    "note": 91,
+    "velocity": 100
+   },
+   {
+    "t_sec": 0.72,
+    "status": "note_on",
+    "note": 93,
+    "velocity": 1
+   },
+   {
+    "t_sec": 0.792,
+    "status": "note_off",
+    "note": 93,
+    "velocity": 100
+   }
+  ],
+  "row": {
+   "pred_notes": 2,
+   "gt_notes": 0,
+   "matched": 0,
+   "precision": 0.0,
+   "recall": 0.0,
+   "f1": 0.0,
+   "dt_ms": null,
+   "vel_mae": null,
+   "off_matched": 0,
+   "off_f1": 0.0,
+   "off_recall": 0.0,
+   "off_dt_ms": null,
+   "dur_mae_ms": null,
+   "no_off": 2,
+   "reattack_rate": null,
+   "reattack_events": 0,
+   "n_held": 0,
+   "chord_recall": null,
+   "chord_full_rate": null,
+   "dt_pairs_ms": [],
+   "gt_buckets": {
+    "pitch": [],
+    "vel": [],
+    "poly": [],
+    "dur": []
+   },
+   "pred_buckets": {
+    "pitch": [
+     "high",
+     "high"
+    ],
+    "vel": [
+     "1",
+     "1"
+    ],
+    "poly": [
+     "1",
+     "1"
+    ],
+    "dur": [
+     "<0.2s",
+     "<0.2s"
+    ]
+   },
+   "gt_match": [],
+   "pred_match": [
+    0,
+    0
+   ],
+   "ms": 42.0,
+   "gt_off_notes": 0,
+   "scenario": "F7",
+   "dur_sec": 1.2,
+   "halluc_onset_rate": 100.0
+  }
  },
  "mean": {
-  "f1": 0.9412,
-  "precision": 0.8889,
-  "recall": 1.0,
-  "dt_ms": 10.5,
+  "f1": 0.4706,
+  "precision": 0.4445,
+  "recall": 0.5,
+  "dt_ms": 4.5,
   "vel_mae": 0.0,
-  "off_f1": 1.0,
-  "off_recall": 1.0,
-  "off_dt_ms": 31.5,
-  "dur_mae_ms": 42.0,
+  "off_f1": 0.4849,
+  "off_recall": 0.5,
+  "off_dt_ms": 11.2,
+  "dur_mae_ms": 28.5,
   "ms": 42.0,
-  "no_off_rate": 0.111111,
+  "reattack_rate": 0.3333,
+  "chord_recall": 1.0,
+  "chord_full_rate": 1.0,
+  "halluc_onset_rate": 100.0,
+  "no_off_rate": 0.15,
   "f1_ci95": [
-   0.9412,
+   0.0,
    0.9412
   ],
   "dt_ms_ci95": [
-   10.5,
-   10.5
+   4.5,
+   4.5
   ],
   "ms_p50": 42.0,
   "ms_p95": 42.0,
-  "ms_max": 42.0
+  "ms_max": 42.0,
+  "dt_p95_ms": 12.0
  },
  "micro": {
-  "f1": 0.9412,
-  "precision": 0.8889,
+  "f1": 0.8889,
+  "precision": 0.8,
   "recall": 1.0,
-  "off_f1": 0.9412
+  "off_f1": 0.8889
  },
  "coverage": {
-  "n_segments_eval": 1,
+  "n_segments_eval": 2,
   "n_segments_skip": 0,
   "skip_segments": [],
-  "n_events_gt": 8,
-  "n_events_pred": 9,
-  "matched_total": 8,
-  "off_matched_total": 8,
-  "no_off_total": 1,
-  "no_off_rate": 0.111111,
-  "null_cells": {},
-  "null_segments": {}
+  "n_events_gt": 16,
+  "n_events_pred": 20,
+  "matched_total": 16,
+  "off_matched_total": 16,
+  "no_off_total": 3,
+  "no_off_rate": 0.15,
+  "null_cells": {
+   "dt_ms": 1,
+   "vel_mae": 1,
+   "off_dt_ms": 1,
+   "dur_mae_ms": 1,
+   "reattack_rate": 1,
+   "chord_recall": 1,
+   "chord_full_rate": 1,
+   "halluc_onset_rate": 1
+  },
+  "null_segments": {
+   "dt_ms": [
+    "golden_f7"
+   ],
+   "vel_mae": [
+    "golden_f7"
+   ],
+   "off_dt_ms": [
+    "golden_f7"
+   ],
+   "dur_mae_ms": [
+    "golden_f7"
+   ],
+   "reattack_rate": [
+    "golden_f7"
+   ],
+   "chord_recall": [
+    "golden_f7"
+   ],
+   "chord_full_rate": [
+    "golden_f7"
+   ],
+   "halluc_onset_rate": [
+    "golden_seg"
+   ]
+  }
+ },
+ "strata": {
+  "pitch": {
+   "low": {
+    "n_gt": 9,
+    "n_pred": 10,
+    "n_matched_gt": 9,
+    "n_matched_pred": 9,
+    "precision": 0.9,
+    "recall": 1.0,
+    "f1": 0.9474
+   },
+   "mid": {
+    "n_gt": 4,
+    "n_pred": 5,
+    "n_matched_gt": 4,
+    "n_matched_pred": 4,
+    "precision": 0.8,
+    "recall": 1.0,
+    "f1": 0.8889
+   },
+   "high": {
+    "n_gt": 3,
+    "n_pred": 5,
+    "n_matched_gt": 3,
+    "n_matched_pred": 3,
+    "precision": 0.6,
+    "recall": 1.0,
+    "f1": 0.75
+   }
+  },
+  "poly": {
+   "1": {
+    "n_gt": 9,
+    "n_pred": 12,
+    "n_matched_gt": 9,
+    "n_matched_pred": 9,
+    "precision": 0.75,
+    "recall": 1.0,
+    "f1": 0.8571
+   },
+   "2": {
+    "n_gt": 1,
+    "n_pred": 2,
+    "n_matched_gt": 1,
+    "n_matched_pred": 1,
+    "precision": 0.5,
+    "recall": 1.0,
+    "f1": 0.6667
+   },
+   "3-4": {
+    "n_gt": 1,
+    "n_pred": 1,
+    "n_matched_gt": 1,
+    "n_matched_pred": 1,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+   },
+   "5+": {
+    "n_gt": 5,
+    "n_pred": 5,
+    "n_matched_gt": 5,
+    "n_matched_pred": 5,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+   }
+  },
+  "vel": {
+   "1": {
+    "n_gt": 1,
+    "n_pred": 4,
+    "n_matched_gt": 1,
+    "n_matched_pred": 1,
+    "precision": 0.25,
+    "recall": 1.0,
+    "f1": 0.4
+   },
+   "2": {
+    "n_gt": 3,
+    "n_pred": 3,
+    "n_matched_gt": 3,
+    "n_matched_pred": 3,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+   },
+   "3": {
+    "n_gt": 3,
+    "n_pred": 4,
+    "n_matched_gt": 3,
+    "n_matched_pred": 3,
+    "precision": 0.75,
+    "recall": 1.0,
+    "f1": 0.8571
+   },
+   "4": {
+    "n_gt": 3,
+    "n_pred": 3,
+    "n_matched_gt": 3,
+    "n_matched_pred": 3,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+   },
+   "5": {
+    "n_gt": 1,
+    "n_pred": 1,
+    "n_matched_gt": 1,
+    "n_matched_pred": 1,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+   },
+   "6": {
+    "n_gt": 3,
+    "n_pred": 3,
+    "n_matched_gt": 3,
+    "n_matched_pred": 3,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+   },
+   "7": {
+    "n_gt": 1,
+    "n_pred": 1,
+    "n_matched_gt": 1,
+    "n_matched_pred": 1,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+   },
+   "8": {
+    "n_gt": 1,
+    "n_pred": 1,
+    "n_matched_gt": 1,
+    "n_matched_pred": 1,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+   }
+  },
+  "dur": {
+   "<0.2s": {
+    "n_gt": 3,
+    "n_pred": 9,
+    "n_matched_gt": 3,
+    "n_matched_pred": 5,
+    "precision": 0.5556,
+    "recall": 1.0,
+    "f1": 0.7143
+   },
+   "0.2-1s": {
+    "n_gt": 12,
+    "n_pred": 10,
+    "n_matched_gt": 12,
+    "n_matched_pred": 10,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+   },
+   ">1s": {
+    "n_gt": 1,
+    "n_pred": 1,
+    "n_matched_gt": 1,
+    "n_matched_pred": 1,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+   }
+  }
+ },
+ "per_scenario": {
+  "F7": {
+   "n_segments": 1,
+   "n_events_gt": 0,
+   "n_events_pred": 2,
+   "matched_total": 0,
+   "mean": {
+    "f1": 0.0,
+    "precision": 0.0,
+    "recall": 0.0,
+    "dt_ms": null,
+    "vel_mae": null,
+    "off_f1": 0.0,
+    "off_recall": 0.0,
+    "off_dt_ms": null,
+    "dur_mae_ms": null,
+    "ms": 42.0,
+    "reattack_rate": null,
+    "chord_recall": null,
+    "chord_full_rate": null,
+    "halluc_onset_rate": 100.0
+   }
+  }
  },
  "empty_pred": {
   "micro": {
@@ -212,7 +846,7 @@
    "n_segments_eval": 1,
    "n_segments_skip": 0,
    "skip_segments": [],
-   "n_events_gt": 8,
+   "n_events_gt": 16,
    "n_events_pred": 0,
    "matched_total": 0,
    "off_matched_total": 0,
@@ -222,7 +856,9 @@
     "dt_ms": 1,
     "vel_mae": 1,
     "off_dt_ms": 1,
-    "dur_mae_ms": 1
+    "dur_mae_ms": 1,
+    "reattack_rate": 1,
+    "halluc_onset_rate": 1
    },
    "null_segments": {
     "dt_ms": [
@@ -235,6 +871,12 @@
      "golden_empty"
     ],
     "dur_mae_ms": [
+     "golden_empty"
+    ],
+    "reattack_rate": [
+     "golden_empty"
+    ],
+    "halluc_onset_rate": [
      "golden_empty"
     ]
    }

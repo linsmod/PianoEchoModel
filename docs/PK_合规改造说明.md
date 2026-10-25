@@ -1,8 +1,39 @@
 # PK 合规改造说明（PianoLLM @ 9bfcec3 → 合规化改造）
 
-- 日期：2026-10-24
-- 依据：《docs/PK_规范_v1.0.md》（R1–R24）、《docs/PK_运作手册_v1.0.md》、《docs/PK_评比评测报告模板_v1.0.md》
+- 日期：2026-10-24（v2 合规改造）／2026-10-25 增补 P1 口径收口（schema v3）
+- 依据：《docs/PK_规范_v1.0.md》（R1–R24）、《docs/PK_运作手册_v1.0.md》、《docs/PK_评比评测报告模板_v1.0.md》、《docs/PK_chroma12_内容定义_v1.0.md》（CR4）、《docs/PK_chroma12_harness建设方案_v1.0.md》（P1/H7）
 - 范围：本仓库（PianoLLM 队）侧的全部 P0 代码/数据改造；委员会流程项（W0.x/W1.x 中需要主席/对方的动作）与下一轮数据扩量（R4/R5）单列于文末「待办」。
+
+## -1. P1 口径收口变更声明（报告第 0 节，2026-10-25）
+
+> **指标代码改动 golden 先行声明（R7）**：schema v2 终结于 git tag
+> `echo_gap-v2-final`（07ef727）；此后按 harness 方案 P1 完成口径收口：
+
+1. **pk_stats 增补 A.6–A.10**（定义 = 内容定义 §3/CR4）：reattack_rate
+   （配对长音 >300ms 发声窗内同键未配对预测 on）、chord_recall/
+   chord_full_rate（30ms 组窗 GT 和弦）、halluc_onset_rate（仅 F7 段，
+   次/分钟）、dt_p95_ms（匹配对事件池 95 分位）、strata 分层 F1（音域/
+   复音度/力度 8 档/时值四类，事件微平均层内重算，评测器直接产出）+
+   per_scenario 逐族 mean 块。
+2. **schema 升 echo_gap/v3**：rows 增 `scenario`（段 meta.json 族标签，
+   旧数据集显式 null）与 `dur_sec`；顶层增 `strata`/`per_scenario` 与新
+   指标字段；数据载体 rows 增 `dt_pairs_ms`/`gt_buckets`/`pred_buckets`；
+   doc 增 `harness` 版本键。v2 及更早 json 视为无效存档（McNemar CLI 与
+   make_submission 拒收）。
+3. **golden 同步**：夹具扩为双段（golden_seg + golden_f7），
+   钉住 A.6 塌陷再触发、3 音滚奏和弦 + 5 音同刻簇（复音 1/2/3-4/5+ 全
+   桶）、闭合长音 >1s 桶与悬尾音 dur=None、力度 8 档、F7 幻觉率与
+   per_scenario；`test_golden_parity` 同步扩块比对（row/mean/micro/
+   coverage/strata/per_scenario + 夹具钉住断言）。
+4. **ckpt 契约增字段**：`harness_version`（H7 pin，评测 json 对账用）与
+   `data_manifest`（CR7 外部数据申报指纹，标准数据集显式 null）；旧 ckpt
+   缺字段属正常（过渡期，仅信息项）。
+5. **验收**：`run_checks.ps1` 全绿（R19 红线 + 配置自检 + taglint）。
+   harness 指纹冻结 `harness/v0.1`（口径/评测层文件清单 + freeze_log 条目，
+   委员会侧 F:\ModelPK-chroma12v1 登记）。
+6. **CR5 门槛口径提醒**：v3 的 off F1 与 v2 同口径（A.1–A.5 继承不变），
+   历史基线数字仍可参照；新增指标（reattack/和弦/幻觉/分层）自 v3 起
+   才有数，与 v2 存档不可比。
 
 ## 0. 指纹登记（报告第 0 节 / 中检对账用）
 
@@ -11,11 +42,11 @@
 | 规范文档 md5（docs/PK_规范_v1.0.md） | `3ff7a7c2ac155b41532e4fded6762478` |
 | 模板 md5（docs/PK_评比评测报告模板_v1.0.md） | `eab27141208164581ba98de2704a2fa4` |
 | 运作手册 md5（docs/PK_运作手册_v1.0.md） | `d5c2ae29a917e9351ff78512b8eb11df` |
-| pk_contract.py md5（双库必须同源） | `f406ce6cee16edd430904b2e0cb72d1e` |
+| pk_contract.py md5（harness/v0.1 冻结版；v2 旧值 `f406ce6cee16edd430904b2e0cb72d1e` 随 tag echo_gap-v2-final 归档） | `bf14a7b0adf5df850b38b125bb6dc887` |
 | decode_profile.json md5 | `89a5254db06511cc6f584391e7eeb98d` |
-| golden_expected.json md5 | `17efd33e0548eca792b13b8b140292b1` |
-| golden_gt.json md5 | `0ecf3b5783ff779c7c1c5188a464b3eb` |
-| golden_inputs.npz md5 | `f6060a0a5e3acede2933b20d2dab2d1f` |
+| golden_expected.json md5（schema v3 版） | `b75e325a2ed3819b76f14e06b4a04cfa` |
+| golden_gt.json md5（schema v3 版） | `953426ab9f4adc42881e8d0df1299164` |
+| golden_inputs.npz md5（schema v3 版） | `acd74245da054395a0d881e3025d4bdf` |
 | scale12b pack sha256（norm 收窄重打后） | `9c36d17216d1a5d2182f74c72a34b40f5a4a6366746abc386e63f8b1eadbed2d` |
 | scale7b pack sha256（norm 收窄重打后） | `9a60e688fd3a01c0a491c815435aaa5f935eb4350743bd8509433748ea7c937b` |
 | scale12b split_manifest md5 | `d56625c26d36d754a525ef2ee530f689` |
