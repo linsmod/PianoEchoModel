@@ -47,8 +47,18 @@ McNemar 链：ep40→80 b=216/c=356 **p≈0**（显著）；ep80→113 b=254/c=2
 - **B1 已完成**：结论=现行 decode 配置即网格最优、off 短板结构性、
   无口径改动（详见下文「B 结果」+ 合规说明 §-2 批次 22；
   提交 `1e1c4b3`/`50520cc`）。
-- **任务 A 进行中**：`chroma12_b1_s2345` 臂训练中。**该进程随发起
-  会话中断而停**——但 `last.pt` 每轮落盘，续跑命令（原命令 + `--resume`）：
+- **任务 A 进行中**：s2345 臂已完成（早停 @ep76/best ep61，dev_test
+  on F1 0.482、F1 mono 0.764、off F1 0.181——off 与 seed1234 持平，
+  再证结构性；vs 1234 配对 McNemar GT 检出侧 p=0.0016 显著，种子
+  方差真实）。**s3456 臂以 WMI 分离进程续训中**（2026-10-26 00:31 起，
+  抗会话重启：宿主重启曾两次杀掉会话子进程的训练），管线
+  `_chain_pipeline.py` 串行自动化：s3456 --resume → eval →
+  `_seed_ci.py` 三种子快照 → B2 消融（chroma12_b1-dow3）→ dow3 eval，
+  全程日志 `_chain_pipeline.log`。判断训练真实状态看
+  `last.pt` mtime/epoch（train.log 的 tee 可能先死）。
+  若管线也死了，恢复 = 重跑 `_launch_chain.ps1`（幂等：s3456 带
+  --resume 从 last.pt 续，锁自动清理过期 pid）。
+  s3456 若需手工续跑（原命令 + `--resume`）：
 
 ```powershell
 H:\Python\Python310\python.exe train_bridge.py --root dataset/chroma12 --pack F:\packs\chroma12.pack --proxy runs/acoustic/chroma12_a1/best.pt --tag chroma12_b1_s2345 --seed 2345 --mask_min 1.0 --dur_over_w 1.0 --epochs 130 --patience 15 --resume
