@@ -193,7 +193,9 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `gain_config.py` / `gain_config.json` | 全局渲染增益标定：py 是接口+标定入口（`--calibrate` 实测并写回 json），json 是标定数据（ref_peak/target_peak/gain/标定内容/VST/时间）。渲染统一乘 `gain_config.GAIN`；换 VST 或改插件参数后必须重标；**换标定 = 换数据集版本**（CR3） |
 | `run_checks.ps1` | **一键检查（R18）**：红线测试全量 + pk_contract/decode_profile 指纹 + split manifest/norm_scope 审计 + thr_note 存在性；提交前必须全绿 |
 | `pk_intake.py` | **H2 提交准入（委员会动作，P2）**：OM1 结构/逐 seed 契约（stage/hop/thr_note/gain_sig 对账/harness pin）/CR6 decode 信封静态扫描/canary 实跑（格式/取值域/延迟粗筛 + F1 功能性）/CR7 data_manifest；intake 记录版本化写 `F:\ModelPK-chroma12v1\intake\`；本队提交同通道自检（dogfood） |
-| `pk_blind_eval.py` | **H4 盲测评测（委员会动作，P2）**：CR2 喂段（评测器控制切分，runner 不感知段名/族/GT）→ pk_stats v3 → 双份输出：委员会完整 json（vault 归档，含 rows/strata/worst/逐族 McNemar vs 参考）+ 参赛侧**聚合-only** json（OM2 裁剪白名单：逐族 mean±CI/coverage/延迟/vs 参考差值；无 rows/worst/strata/段名）；盲测根显式传参（b* 段只存 vault，代码不写死路径） |
+| `pk_blind_eval.py` | **H4 盲测评测（委员会动作，P2）**：CR2 喂段（评测器控制切分，runner 不感知段名/族/GT）→ pk_stats v3 → 双份输出：委员会完整 json（vault 归档，含 rows/strata/worst/逐族 McNemar vs 参考/exact_coinc 载体）+ 参赛侧**聚合-only** json（OM2 裁剪白名单：逐族 mean±CI/coverage/延迟/vs 参考差值；无 rows/worst/strata/段名）；盲测根显式传参（b* 段只存 vault，代码不写死路径） |
+| `pk_registry.py` | **H5 榜单登记（委员会动作，P2）**：盲测完整 json ×N + 参考 json → 族×指标矩阵 + vs 参考逐族 McNemar **Holm 校正**（CR9）+ CR5 门槛状态列（参考−容许带 + F1 mono ≥0.93 不回退锚）+ 延迟列 + 达标族计数；版本化追加写 `leaderboard/<赛季>/`（同秒冲突递增后缀，禁覆盖） |
+| `pk_audit.py` | **H6 污染审计三查（委员会动作，P2）**：申报∩盲测资产求交（CR7）/参赛工作区扫 b* 段名与盲测指纹/统计异常（blind−dev_test 落差 + 事件时刻精确重合率，复核标记不等于裁定 OM6.3）；vault 清单显式喂入，本仓库不存盲测资产 |
 | `pk_runner.py` | **CR2 推理接口契约（内容定义 §4.1）**：`load(ckpt_dir)->runner` / `runner.infer(pcm,sr)->{ok,events,latency_ms}`；参考适配包 `inference.PianoInference`，通用加载器按 `runner/runner_spec.json` 动态 import 第三方 runner；`validate_events` 取值域校验。torch 只经 load 边界进入 |
 | `tests/runner_canary/` | **公开 canary 探针段（H2，委员会资产可入 git；非盲测）**：F1/F2/F7 三段确定性合成（纯音+衰减，`_make_canary.py` 重生成；sha256 清单 `canary_manifest.json`，改动须走变更流） |
 | `test_denoise_proto.py` | R19 红线：`denoise` 提交口径单测（无数据/无硬件）——pos 不写负例、aux 不写可见 MIDI、rounds=1 前向次数 |
@@ -205,6 +207,8 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `test_eval_coverage.py` | R19 红线：eval 覆盖率/空值显式（R9 全错 fixture） |
 | `test_pk_intake.py` | R19 红线：提交准入五查（H2）——纯 numpy CR2 桩 runner 走通 canary 全链（接口对第三方开放）+ 5 类负例驳回（schema/gain_sig/vault 引用/事件越域/零检出） |
 | `test_pk_blind_eval.py` | R19 红线：盲测评测（H4）——反馈 json 白名单裁剪 + 段名零泄漏 + 逐族指标/vs 参考 McNemar（夹具用中性段名，b* 禁入本仓库） |
+| `test_pk_registry.py` | R19 红线：榜单（H5）——CR5 门槛列/Holm 校正显著性路径/版本化追加（禁覆盖） |
+| `test_pk_audit.py` | R19 红线：污染审计（H6）——clean 三查通过 + 申报相交/b* 痕迹/落差+背题重合率分别触发 review |
 | `test_golden_parity.py` | R19 红线：金标准逐位一致（R7；夹具在 `tests/golden/`） |
 | `test_determinism_smoke.py` | R15：同 seed 两次 2ep 训练 history 逐位一致 |
 

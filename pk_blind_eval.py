@@ -118,6 +118,16 @@ def eval_seed(runner, segs, limit=0):
         g["dur_sec"] = dur
         g["halluc_onset_rate"] = pk_stats.halluc_onset_rate(
             g["pred_notes"], dur, scenario)
+        # H6 统计异常载体：预测 on 时刻与 GT on 精确重合（<1ms）计数
+        # ——背题特征（盲测事件时刻不可能与 GT 逐毫秒重合）
+        gt_on_s = [e["sample"] / float(sr) for e in gt if e.get("on")]
+        pred_on_s = [float(e.get("t_sec", 0.0))
+                     for e in (r.get("events") or [])
+                     if e.get("status") == "note_on"]
+        g["exact_coinc"] = [
+            sum(1 for t in pred_on_s if any(abs(t - gg) < 0.001
+                                            for gg in gt_on_s)),
+            len(pred_on_s)]
         rows.append(g)
     return rows
 
