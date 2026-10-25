@@ -37,7 +37,7 @@ class PianoInference(object):
     def __init__(self, ckpt=None, stats=None, device=None, rounds=None,
                  init=None, thr=None, min_on=None, min_off=None, hop_ms=None,
                  chunk=1024, commit=None, agg_win=None, on_rel=None,
-                 off_rel=None):
+                 off_rel=None, off_from=None):
         # 解码默认值 = decode_profile.json（R22）：线上 echo_bridge、离线
         # eval、CLI 三处同一份；调用方显式传参才覆盖
         self.ckpt = ckpt or os.path.join(
@@ -73,6 +73,11 @@ class PianoInference(object):
                           if min_on is None else min_on)
         self.min_off = int(_PROFILE.get("min_off", 3)
                            if min_off is None else min_off)
+        # off 时刻来源：edge=note 下降沿（现行）| dur=时长头派生（旧口径）。
+        # 显式接线（此前只吃 frames_to_events 的函数默认值，profile 改了
+        # 也不会生效）
+        self.off_from = (_PROFILE.get("off_from", "edge")
+                         if off_from is None else off_from)
         # 特征/事件换算的 hop：显式传入 > ckpt 契约 > 模块常量（5ms 旧管线）
         self._hop_override = float(hop_ms) if hop_ms else None
         self.hop_ms = self._hop_override or HOP_MS
@@ -509,7 +514,8 @@ class PianoInference(object):
                     p_note=(pnb[0].cpu().numpy()
                             if (self.on_rel > 0 or self.off_rel > 0) else None),
                     on_rel=(thr * self.on_rel if self.on_rel > 0 else 0.0),
-                    off_rel=(thr * self.off_rel if self.off_rel > 0 else 0.0))
+                    off_rel=(thr * self.off_rel if self.off_rel > 0 else 0.0),
+                    off_from=self.off_from)
         out = []
         for e in evs:
             st = e["status"]

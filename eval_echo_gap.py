@@ -68,13 +68,14 @@ def load_gt(events_path):
     return user
 
 
-def dev_test_wavs(root):
-    """R2：评测段集 = split_manifest 的 dev_test，与 pack/训练同一份权威。
+def dev_test_wavs(root, split="dev_test"):
+    """R2：评测段集 = split_manifest 的指定划分（默认 dev_test），与
+    pack/训练同一份权威。split 供 R14 扫描走 calib；dev_test 只读。
     返回 [(段名, wav 路径)]；缺 events.jsonl 的段计入 skip（coverage 解释）。"""
     import split_manifest as _sm
     man = _sm.load(root)
     out = []
-    for name in man["splits"]["dev_test"]:
+    for name in man["splits"][split]:
         sub = name.replace("__", os.sep)
         w = os.path.join(root, sub, "out.wav")
         if os.path.exists(w) and os.path.exists(
@@ -103,8 +104,11 @@ def main():
                     help="归一化统计（缺省按 ckpt 旁的 dataset_stats.json）")
     ap.add_argument("--root", default="dataset/scale12b",
                     help="数据集根（切分清单所在；R2 必须有 split_manifest）")
+    ap.add_argument("--split", default="dev_test",
+                    help="评测段集（split_manifest 划分名；R14：扫描只许 "
+                         "calib，dev_test 只读；正式自评默认 dev_test）")
     ap.add_argument("--limit", type=int, default=0,
-                    help="只跑 dev_test 前 N 段（0=全量；正式自评必须 0）")
+                    help="只跑评测段集前 N 段（0=全量；正式自评必须 0）")
     ap.add_argument("--warmup", type=int, default=pk_contract.WARMUP_SEGS,
                     help="R21 延迟协议：正式计时前先跑 N 段丢弃（0=关）")
     ap.add_argument("--out", default="",
@@ -123,6 +127,10 @@ def main():
                     help="onset 回溯吸附（0=关闭）")
     ap.add_argument("--off-rel", type=float, default=None,
                     help="off 回溯吸附（0=关闭）")
+    ap.add_argument("--min-off", type=int, default=None,
+                    help="off 最短持续帧数（缺省读 decode_profile）")
+    ap.add_argument("--off-from", default=None, choices=["edge", "dur"],
+                    help="off 时刻来源（缺省读 decode_profile）")
     ap.add_argument("--thr", type=float, default=None,
                     help="判决阈值（缺省跟随 ckpt['thr_note']，R16）")
     ap.add_argument("--tol-on-ms", type=float, default=pk_contract.TOL_ON_MS)
@@ -144,20 +152,21 @@ def main():
               "agg_win": int(args.agg_win if args.agg_win is not None
                              else prof.get("agg_win", 0)),
               "min_on": int(prof.get("min_on", 6)),
-              "min_off": int(prof.get("min_off", 3)),
-              "off_from": prof.get("off_from", "edge"),
+              "min_off": int(args.min_off if args.min_off is not None
+                             else prof.get("min_off", 3)),
+              "off_from": args.off_from or prof.get("off_from", "edge"),
               "profile_md5": prof.get("profile_md5", "")}
     label = args.label or pk_contract.decode_label(prof)
 
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
-    segs = dev_test_wavs(root)
+    segs = dev_test_wavs(root, args.split)
     skipped = [{"name": n, "reason": "缺 out.wav/events.jsonl"}
                for n, w in segs if w is None]
     todo = [(n, w) for n, w in segs if w is not None]
     if args.limit > 0:
         todo = todo[:args.limit]
     if not todo:
-        print("dev_test 没有可评测的段（root=%s）" % root, flush=True)
+        print("%s 没有可评测的段（root=%s）" % (args.split, root), flush=True)
         return 1
     split_md5 = pk_contract.file_md5(
         os.path.join(root, "split_manifest.json"))
@@ -170,7 +179,8 @@ def main():
                          commit=decode["commit"], agg_win=decode["agg_win"],
                          on_rel=decode["on_rel"], off_rel=decode["off_rel"],
                          thr=args.thr,
-                         min_on=decode["min_on"], min_off=decode["min_off"])
+                         min_on=decode["min_on"], min_off=decode["min_off"],
+                         off_from=decode["off_from"])
     eng.load()
     decode["thr_note"] = eng.thr    # 实效阈值（显式 --thr 覆盖记录在 manifest）
     print("ckpt=%s  epoch=%s  thr=%s  ready=%s"
@@ -293,7 +303,7 @@ def main():
                  "pack_sha256": info.get("pack_sha256"),
                  "split_md5": split_md5,
                  "n_segments_gt": summ["coverage"]["n_segments_eval"],
-                 "test_scope": "dev_test"},
+                 "test_scope": args.split},
         "env": pk_contract.env_info(),
         "rows": rows,
         "mean": summ["mean"],
