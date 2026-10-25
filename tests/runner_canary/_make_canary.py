@@ -3,12 +3,12 @@
 
 H2/canary：pk_intake 对提交的 runner 实跑 3 个**公开**探针段（非盲测资产，
 可入 git），校验 events 格式/取值域/延迟粗筛与最基本的功能性（F1 段检出）。
-段内容刻意简单（纯音+指数衰减），让"无参考实现"的第三方 runner 也有机会
-用能量+FFT 通过——它挡的是接口/格式/取值域错误，不是模型质量。
 
-确定性合成（固定种子，无随机）：stdlib wave 写 16bit PCM mono 48k。
-重生成后 canary_manifest.json 的 sha256 会变——冻结纪律与 pack 同：改动
-须走变更流并重登记（本目录是委员会资产）。
+F1/F2 段用**标准 VST 真渲染**（Pianoteq，gain 契约内）：canary 的功能性
+粗筛假设音频在钢琴模型训练域内——2026-10-25 dogfood 证明合成纯音对任何
+钢琴模型都是音色域外（recall 0.2 被误驳），纯音版作废。F7 静音段无音符，
+低电平噪声合成即可（与音色无关）。确定性：MIDI 由段定义固定，渲染经 VST
+固定程序参数；重生成后 sha 变化须走变更流重登记。
 
 跑法：H:\\Python\\Python310\\python.exe tests\\runner_canary\\_make_canary.py
 """
@@ -21,45 +21,42 @@ import wave
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 SR = 48000
 SEED = 20261025
 
 
-def midi_hz(n):
-    return 440.0 * 2.0 ** ((n - 69) / 12.0)
-
-
-def synth_note(note, vel, dur_s, t_on_s, total):
-    """纯音 + 指数衰减 + 轻微二次谐波，幅度随力度。"""
-    n0 = int(t_on_s * SR)
-    n1 = min(int((t_on_s + dur_s) * SR), total)
-    t = np.arange(n1 - n0) / float(SR)
-    f = midi_hz(note)
-    amp = 0.04 + 0.20 * (vel / 127.0)
-    env = np.exp(-t * 4.0)
-    x = (np.sin(2 * np.pi * f * t) + 0.15 * np.sin(4 * np.pi * f * t)) \
-        * env * amp
-    out = np.zeros(total)
-    out[n0:n1] += x.astype(np.float64)
-    return out
-
-
-def render(segments, total_s, noise_db=-72.0):
-    """segments: [(note, vel, dur_s, t_on_s)]；底噪固定低电平（F7 用）。"""
+def render_noise(total_s, noise_db=-72.0):
+    """F7 静音段：低电平噪声底（与音色无关，合成即可）。"""
     total = int(total_s * SR)
-    x = np.zeros(total)
-    for note, vel, dur_s, t_on_s in segments:
-        x += synth_note(note, vel, dur_s, t_on_s, total)
     rng = np.random.RandomState(SEED)
-    x += rng.randn(total) * (10.0 ** (noise_db / 20.0))
+    x = rng.randn(total) * (10.0 ** (noise_db / 20.0))
     x = np.clip(x, -0.99, 0.99)
+    return (x * 32767.0).astype(np.int16)
+
+
+def render_vst(segs, total_s):
+    """F1/F2：标准 VST 真渲染（功能性粗筛要求音频在钢琴模型训练域内）。"""
+    from vst_render import close_renderer, get_renderer
+    midi = []
+    for note, vel, dur_s, t_on in segs:
+        midi.append((int(round(t_on * SR)), 0x90, int(note), int(vel)))
+        midi.append((int(round((t_on + dur_s) * SR)), 0x80, int(note), 0))
+    try:
+        audio = get_renderer().render(midi, tail_s=0.3)
+    finally:
+        close_renderer()
+    x = np.asarray(audio, dtype=np.float32)
+    if not np.isfinite(x).all():
+        x = np.nan_to_num(x)
+    x = np.clip(x, -1.0, 1.0)
     return (x * 32767.0).astype(np.int16)
 
 
 def write_seg(name, scenario, segs, total_s):
     d = os.path.join(HERE, name)
     os.makedirs(d, exist_ok=True)
-    pcm = render(segs, total_s)
+    pcm = render_vst(segs, total_s) if segs else render_noise(total_s)
     wav = os.path.join(d, "out.wav")
     with wave.open(wav, "wb") as w:
         w.setnchannels(1)

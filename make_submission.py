@@ -114,11 +114,18 @@ def main():
         sd = os.path.join(out_dir, "ckpt", seed)
         os.makedirs(sd, exist_ok=True)
         shutil.copyfile(best, os.path.join(sd, "best.pt"))
+        # dataset_stats.json 是 stats_md5 契约的绑定文件：推理按「ckpt 旁
+        # 优先」解析归一化统计，缺了会静默回退旧默认路径（dogfood 抓到）
         for aux, name in (("manifest.json", "manifest.json"),
-                          ("history.json", "history.json")):
+                          ("history.json", "history.json"),
+                          ("dataset_stats.json", "dataset_stats.json")):
             if os.path.exists(os.path.join(src, aux)):
                 shutil.copyfile(os.path.join(src, aux),
                                 os.path.join(sd, name))
+        if not os.path.exists(os.path.join(sd, "dataset_stats.json")):
+            print("!! %s 缺 dataset_stats.json（stats_md5 契约绑定文件，"
+                  "先跑 pack_stats --root）" % tag)
+            return 1
         print("ckpt/%s: %s" % (seed, tag))
     if no_seed:
         print("!! 以下 tag 无 _s<seed> 后缀（CR9 正式宣称须 ≥3 种子）：%s"

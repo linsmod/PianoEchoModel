@@ -45,12 +45,13 @@ TOL_ON_MS = 50.0                # on 事件匹配容差（与线上一致，R8�
 TOL_OFF_MS = 50.0               # off 事件匹配容差
 SCHEMA_VERSION = "echo_gap/v3"  # 附录 B 评测 JSON schema（v3 = CR4：rows.scenario
                                 # + strata/per_scenario + A.6-A.10 新指标字段）
-HARNESS_VERSION = "harness/v0.4"  # H7 发布版本（v0.1=P1 口径收口；v0.2=P2
+HARNESS_VERSION = "harness/v0.5"  # H7 发布版本（v0.1=P1 口径收口；v0.2=P2
                                   # harness 主体；v0.3=split/pack 对账加固；
-                                  # v0.4=ckpt 契约训练溯源栈 lineage：
-                                  # TOP=当前 run，warm/resume 链不断，旧
-                                  # ckpt 落 legacy 截断帧）。参赛提交
-                                  # manifest/ckpt 契约/评测 json 内嵌，pin 住
+                                  # v0.4=ckpt 契约 lineage 溯源栈；v0.5=
+                                  # dogfood 三修：canary 指定 seed 目录/
+                                  # 提包带 dataset_stats/canary 改 VST 真渲染
+                                  # ）。参赛提交 manifest/ckpt 契约/评测
+                                  # json 内嵌，pin 住
 SEEDS = (1234, 2345, 3456)      # PK 轮统一训练种子（R11）
 BOOTSTRAP_N = 1000              # 95% CI 的段级重采样次数（附录 A.4）
 WARMUP_SEGS = 10                # 延迟测量协议：先跑 10 段 warmup 丢弃（R21）

@@ -100,6 +100,30 @@
       chroma12_b1 用旧代码起跑、契约无 lineage，属正常过渡（后续 run
       起 lineage 从其自身为 TOP 生效）。
 
+### dogfood 首轮闭环（批次 J，2026-10-25，升 harness/v0.5）
+
+18. **提交→准入全链走通，一轮抓到三个真 bug**（这就是 dogfood 的意义）：
+    chroma12_b1 + v3 自评 → `make_submission`（OM1 结构）→ `pk_intake`
+    三次 REJECT 后 PASS（intake 记录版本化留档委员会侧）：
+    * **canary 未指定 seed 目录**：多 seed 提包里 runner shim 只拿到
+      `ckpt/` 父级，best.pt 路径拼错——pk_intake 显式传第一个 seed 目录
+      （与 pk_blind_eval 同规则）；
+    * **提交包漏 dataset_stats.json**：stats_md5 契约的绑定文件，推理按
+      「ckpt 旁优先」解析，缺了静默回退旧默认路径——make_submission
+      补拷 + 缺失即拒组包；
+    * **canary 音色域外**：合成纯音对任何钢琴模型都是 OOD（实测 recall
+      0.20 被误驳）——F1/F2 探针段改**标准 VST 真渲染**（公开段、gain
+      契约内，对所有参赛方公平；F7 静音段与音色无关保持合成噪声），
+      同步升级桩 runner 基音判定（最低强峰）过域内 canary。重造后
+      chroma12_b1 在 canary F1 段 recall=1.00。
+19. **chroma12_b1 首轮 v3 自评证据**（dev_test 354 段）：
+    on F1=0.435（P 0.384/R 0.579）、off F1=0.174、Δt=11.1ms、
+    逐族 F1 mono 0.695 / chord 0.319 / sweep 0.495 / repress 0.674 /
+    mix 0.471 / chaos 0.355 / **F7 幻觉 0.0 次/分钟**（零幻觉）；
+    分层 low 0.354 / mid 0.555 / high 0.424；reattack 0.457。
+    F1 mono 低于 0.93 不回退线——best 在 ep36 仍刷新，**欠训是首要
+    嫌疑**（已续训至 ep80 验证假设），低音区与 off 侧为次级短板。
+
 ## -1. P1 口径收口变更声明（报告第 0 节，2026-10-25）
 
 > **指标代码改动 golden 先行声明（R7）**：schema v2 终结于 git tag

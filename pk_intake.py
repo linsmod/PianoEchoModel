@@ -253,13 +253,24 @@ def _load_gt(events_path):
 def check_canary(sub, canary_dir):
     """H2 canary 实跑：CR2 接口 + 格式/取值域/延迟粗筛 + F1 功能性。"""
     out = []
+    # 多 seed 提包：canary 用第一个 seed 目录（评测器显式指定，与
+    # pk_blind_eval 同规则——2026-10-25 dogfood 抓到的 bug：不指定时
+    # runner shim 只拿到 ckpt/ 父目录，best.pt 路径拼错）
+    ck_root = os.path.join(sub, "ckpt")
+    seeds = sorted(d for d in (os.listdir(ck_root)
+                               if os.path.isdir(ck_root) else [])
+                   if not d.startswith("_")
+                   and os.path.isdir(os.path.join(ck_root, d)))
     try:
-        runner = pk_runner.load_submission_runner(os.path.join(sub, "runner"))
+        runner = pk_runner.load_submission_runner(
+            os.path.join(sub, "runner"),
+            ckpt_dir=os.path.join(ck_root, seeds[0]) if seeds else None)
     except Exception as e:                           # noqa: BLE001
         return [{"check": "runner 加载失败（CR2）：%s: %s"
                  % (type(e).__name__, e), "level": "fail"}]
-    out.append({"check": "runner 经 CR2 加载成功（%s）"
-                % getattr(runner, "name", type(runner).__name__), "level": "pass"})
+    out.append({"check": "runner 经 CR2 加载成功（%s，seed=%s）"
+                % (getattr(runner, "name", type(runner).__name__),
+                   seeds[0] if seeds else "?"), "level": "pass"})
     man_path = os.path.join(canary_dir, "canary_manifest.json")
     segs = []
     if os.path.exists(man_path):

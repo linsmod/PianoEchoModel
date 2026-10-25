@@ -55,10 +55,18 @@ class Runner:
                 if not onsets or t - onsets[-1] > 0.05:
                     onsets.append(t)
         for t in onsets:
-            i0, i1 = int(t * SR), min(int(t * SR) + int(0.06 * SR), len(x))
+            i0, i1 = int(t * SR), min(int(t * SR) + int(0.10 * SR), len(x))
             seg = x[i0:i1] * np.hanning(max(1, i1 - i0))
-            sp = np.abs(np.fft.rfft(seg, 8192))
-            f = float(np.fft.rfftfreq(8192, 1.0 / SR)[int(np.argmax(sp))])
+            sp = np.abs(np.fft.rfft(seg, 16384))
+            freqs = np.fft.rfftfreq(16384, 1.0 / SR)
+            # 钢琴音色泛音强：基音=低于最强峰、幅度≥其 0.4 倍的最低强峰
+            k = int(np.argmax(sp))
+            f = float(freqs[k])
+            band = (freqs > 25.0) & (freqs < freqs[k] * 0.92)
+            if band.any():
+                below = np.where(band & (sp >= 0.4 * sp[k]))[0]
+                if below.size:
+                    f = float(freqs[below[0]])
             note = int(round(69 + 12 * np.log2(max(f, 1.0) / 440.0)))
             if self.bad_note:
                 note = 999
