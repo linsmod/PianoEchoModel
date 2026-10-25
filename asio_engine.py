@@ -915,11 +915,14 @@ class AsioEngine(object):
         self._active_notes = set()   # (port, channel, note) 尚未收到 note off 的音
         # 混音台：每槽增益/静音 + 复述取音口径（转写/采集吃哪路，pre-gain）。
         # echo_duck = 闪避（ducking）：模型回弹播放期间压制取音总线（防回声反馈）。
-        # 默认关（放开）——echo_src=user 时模型声音本来就不进取音，压制反而会把
-        # 用户跟着弹的音一起吃掉；取音=mix/model 时才有反馈风险，建议开。
+        # 默认关（放开）——模型回弹默认不进取音总线（model_send[1]=False），
+        # 压制反而会把用户跟着弹的音一起吃掉；MODEL 槽开 send 后才有反馈风险。
+        # model_send = 各槽是否喂模型输入（send，per-slot，与 mutes 互相独立）：
+        # 默认 [True, False] = 模型只听 USER 轨（与旧 echo_src="user" 等价）
         # 走命令队列改（"mixer" 命令），回调里逐块只读
         self._mixer = {"gains": [1.0, 1.0], "mutes": [False, False],
-                       "echo_src": "user", "echo_duck": False, "master": 1.0}
+                       "echo_src": "user", "echo_duck": False, "master": 1.0,
+                       "master_mute": False, "model_send": [True, False]}
         # MIDI 输入设备（winmm，见 midi_input.py）：两个独立槽位，可同时各接一路
         self.midis = {}       # slot -> MidiInput
         self.midi_info = {}   # slot -> {"index": int, "name": str}
@@ -1211,9 +1214,9 @@ class AsioEngine(object):
         return self._post("vstsave", {"slot": int(slot)})
 
     def set_mixer(self, gains=None, mutes=None, echo_src=None, echo_duck=None,
-                  master=None):
-        """混音台：每槽增益/静音 + 复述取音口径 + 闪避开关 + MASTER 全局推子。
-        走命令队列，改完推状态帧。"""
+                  master=None, master_mute=None, model_send=None):
+        """混音台：每槽增益/静音 + 复述取音口径 + 闪避开关 + MASTER 全局推子/静音
+        + 各槽 send（喂模型输入）。走命令队列，改完推状态帧。"""
         args = {}
         if gains is not None:
             args["gains"] = list(gains)
@@ -1225,6 +1228,10 @@ class AsioEngine(object):
             args["echo_duck"] = bool(echo_duck)
         if master is not None:
             args["master"] = master
+        if master_mute is not None:
+            args["master_mute"] = bool(master_mute)
+        if model_send is not None:
+            args["model_send"] = list(model_send)
         return self._post("mixer", args)
 
     # ---------------- 音源配置（chunk）落盘 ----------------
@@ -1562,6 +1569,15 @@ class AsioEngine(object):
         """
         with self._vst_lock:
             return any(k[0] != PORT_ECHO for k in self._active_notes)
+
+    def echo_notes_held(self):
+        """当前是否有还响着的模型回弹音（PORT_ECHO）。
+
+        闭环续触发用：MODEL 轨 send 开时回弹键计入"新输入"，回弹自身
+        还在响（有音没收尾）就不算一句结束，防止边播边触发。
+        """
+        with self._vst_lock:
+            return any(k[0] == PORT_ECHO for k in self._active_notes)
 
     def soft_clean(self):
         """软清理：停掉所有挂着的声音并按各音自己的 port 补 off 记账。
@@ -2578,22 +2594,39 @@ class AsioEngine(object):
             while len(self._mixer["gains"]) < 2:
                 self._mixer["gains"].append(1.0)
         if "mutes" in args:
+            # 允许按槽位部分更新：数组元素可为 null = 该槽不动。前端每个控件
+            # 只写自己那一位（[own, null]），避免整组重发时用本地状态覆盖
+            # 兄弟槽位的服务端真值（表现为两个 M 互相影响）
             ms = args["mutes"]
-            self._mixer["mutes"] = [bool(m)
-                                    for m in (ms if isinstance(ms, (list, tuple))
-                                              else [ms, ms])][:2]
-            while len(self._mixer["mutes"]) < 2:
-                self._mixer["mutes"].append(False)
+            ms = list(ms) if isinstance(ms, (list, tuple)) else [ms, ms]
+            cur = self._mixer["mutes"]
+            self._mixer["mutes"] = [
+                cur[i] if i >= len(ms) or ms[i] is None else bool(ms[i])
+                for i in range(2)]
         if "echo_src" in args:
             src = str(args["echo_src"])
             if src not in ("user", "model", "mix"):
                 return {"ok": False, "error": "echo_src 只能是 user/model/mix"}
+            # 兼容保留（旧存档恢复会带）：取音选路已由 per-slot model_send 取代
             self._mixer["echo_src"] = src
+        if "model_send" in args:
+            # per-slot send：该槽喂不喂模型输入。与 mutes（监听静音）互相独立；
+            # 同样支持 null = 该槽不动（理由同 mutes）
+            ms = args["model_send"]
+            ms = list(ms) if isinstance(ms, (list, tuple)) else [ms, ms]
+            cur = self._mixer["model_send"]
+            self._mixer["model_send"] = [
+                cur[i] if i >= len(ms) or ms[i] is None else bool(ms[i])
+                for i in range(2)]
         if "echo_duck" in args:
             self._mixer["echo_duck"] = bool(args["echo_duck"])
         if "master" in args:
             # MASTER 全局推子：监听母线总增益，与逐槽增益同一量程
             self._mixer["master"] = max(0.0, min(1.5, float(args["master"])))
+        if "master_mute" in args:
+            # MASTER 标准静音：母线整体哑掉（推子值保持不动，解除即恢复），
+            # 与逐槽 mutes 同一量纲——只管监听，取音/REC 母线不受影响
+            self._mixer["master_mute"] = bool(args["master_mute"])
         return {"ok": True, "mixer": dict(self._mixer)}
 
     # ---------------- 训练数据采集命令 ----------------
@@ -2854,29 +2887,29 @@ class AsioEngine(object):
             if outs:
                 slot_peak[slot] = float(max(np.max(np.abs(ch)) for ch in outs))
 
-        # 复述取音总线（转写/采集吃哪路）：按混音台 echo_src 选，取**过增益前**
-        # 的干净信号——混音台管"听到什么"，复述管"模型听到什么"，互不干扰
-        src = self._mixer.get("echo_src", "user")
-        if src == "model":
-            bus = slot_outs.get(SLOT_MODEL)
-        elif src == "mix":
-            bus = slot_outs.get(SLOT_USER) or slot_outs.get(SLOT_MODEL)
-            if slot_outs.get(SLOT_USER) and slot_outs.get(SLOT_MODEL):
-                nch = max(len(slot_outs[SLOT_USER]), len(slot_outs[SLOT_MODEL]))
-                bus = []
-                for ci in range(nch):
-                    acc = None
-                    for outs in slot_outs.values():
-                        if ci < len(outs):
-                            a = outs[ci][:n]
-                            acc = a if acc is None else acc + a
-                    bus.append(np.clip(acc, -1.0, 1.0).astype(np.float32))
-        else:
-            bus = slot_outs.get(SLOT_USER)
+        # 复述取音总线（模型听到什么）：按各槽的 **send**（model_send）门控求和，
+        # 取**过增益前**的干净信号——Mute（增益/静音/母线静音）只管"听到什么"，
+        # send 只管"模型听到什么"，两套开关互相独立、互不影响。
+        # （旧 echo_src 单选已由 per-slot model_send 取代：user/model/mix 分别
+        #   等价于门控 [T,F]/[F,T]/[T,T]；字段保留兼容旧存档，不再参与选路）
+        buses = [slot_outs[s] for s in (SLOT_USER, SLOT_MODEL)
+                 if self._mixer["model_send"][s] and slot_outs.get(s)]
+        bus = None
+        if buses:
+            nch = max(len(o) for o in buses)
+            bus = []
+            for ci in range(nch):
+                acc = None
+                for outs in buses:
+                    if ci < len(outs):
+                        a = outs[ci][:n]
+                        acc = a if acc is None else acc + a
+                bus.append(np.clip(acc, -1.0, 1.0).astype(np.float32))
 
         # 混音：逐槽乘增益/静音再相加，再乘 MASTER 全局推子（监听母线总增益，
-        # 只管听到什么——取音总线在增益前已分流，不受它影响），写驱动前削波
-        mg = float(self._mixer.get("master", 1.0))
+        # 只管听到什么——取音总线在增益前已分流，不受它影响），写驱动前削波。
+        # master_mute = 母线标准静音（等价于 master 增益置 0，但推子值不动）
+        mg = 0.0 if self._mixer.get("master_mute") else float(self._mixer.get("master", 1.0))
         if slot_outs:
             nch = max(len(o) for o in slot_outs.values())
             mix = []

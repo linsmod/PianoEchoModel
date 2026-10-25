@@ -29,6 +29,9 @@ class FakeEngine(object):
         self.frames = []               # _broadcast 收到的帧（SSE 推送验证用）
         self.echo_mute = False
         self.held = False              # user_notes_held() 的返回（停手判定用）
+        self.echo_held = False         # echo_notes_held() 的返回（闭环续触发用）
+        # 取音选路（与真引擎默认一致）：USER 喂模型，MODEL 不喂
+        self._mixer = {"model_send": [True, False]}
 
     def set_echo_mute(self, on):
         self.echo_mute = bool(on)
@@ -65,6 +68,9 @@ class FakeEngine(object):
 
     def user_notes_held(self):
         return bool(self.held)
+
+    def echo_notes_held(self):
+        return bool(self.echo_held)
 
     def _broadcast(self, frame):
         # echo_bridge 经 SSE 推状态帧用（真引擎的 _broadcast）：假引擎记下来
@@ -268,6 +274,30 @@ def test_auto_fires_on_new_note_after_cursor():
     br._echoed_to = n0                # 游标推到当前：没有新键，别空转
     assert br._auto_should_fire(n0, sr, win) is False   # noqa: SLF001
     print("test_auto_fires_on_new_note_after_cursor OK", flush=True)
+
+
+def test_auto_loop_follows_model_send():
+    """闭环由界面决定（MODEL 轨 Send To Model = model_send[1]）：
+    send 关（默认）= 回弹键（port3）不算"新输入"，一问一答；
+    send 开 = 回弹键也计入，回弹播完安静 auto_gap 后自动续环；
+    且回弹还有音没收尾（echo_notes_held）时不触发，不边播边续。"""
+    sr = 48000
+    n0 = 10 * sr
+    win = int(5.0 * sr)
+    # 窗内只有回弹键（PORT_ECHO），游标之后，且已收尾停稳 auto_gap 以上
+    eng = FakeEngine(np.zeros(sr, np.float32), sr,
+                     [(n0 - int(2.0 * sr), 60, True, 90, PORT_ECHO),
+                      (n0 - int(1.5 * sr), 60, False, 0, PORT_ECHO)])
+    br = EchoBridge(eng)
+    br._echoed_to = n0 - win
+    assert br._auto_should_fire(n0, sr, win) is False   # noqa: SLF001 send 关
+    eng._mixer = {"model_send": [True, True]}
+    assert br._auto_should_fire(n0, sr, win) is True    # noqa: SLF001 send 开→续环
+    eng.echo_held = True
+    assert br._auto_should_fire(n0, sr, win) is False   # noqa: SLF001 回弹还在响
+    eng.echo_held = False
+    assert br._auto_should_fire(n0, sr, win) is True    # noqa: SLF001 收尾后可续
+    print("test_auto_loop_follows_model_send OK", flush=True)
 
 
 def test_auto_blocked_while_holding():
@@ -496,6 +526,7 @@ if __name__ == "__main__":
     test_repeat_trigger_replays_whole_batch()
     test_auto_only_note_off_no_crash()
     test_auto_fires_on_new_note_after_cursor()
+    test_auto_loop_follows_model_send()
     test_auto_blocked_while_holding()
     test_overlap_plays_even_when_user_acting()
     test_play_held_force_release()

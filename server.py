@@ -482,12 +482,15 @@ class Handler(BaseHTTPRequestHandler):
             # 手动保存音源配置（chunk）；平时在卸载/切换/退出时也会自动保存
             self._json(engine.vst_save_state(slot=int(body.get("slot", 0))))
         elif path == "/api/mixer":
-            # 混音台：每槽增益/静音 + 复述取音口径 + 闪避开关 + MASTER 全局推子
+            # 混音台：每槽增益/静音 + 复述取音口径 + 闪避开关 + MASTER 全局推子/静音
+            # + 各槽 send（喂模型输入，与静音互相独立）
             self._json(engine.set_mixer(gains=body.get("gains"),
                                         mutes=body.get("mutes"),
                                         echo_src=body.get("echo_src"),
                                         echo_duck=body.get("echo_duck"),
-                                        master=body.get("master")))
+                                        master=body.get("master"),
+                                        master_mute=body.get("master_mute"),
+                                        model_send=body.get("model_send")))
         elif path == "/api/note":
             # 弹奏：低延迟路径，不走 engine 命令队列；但按会话记账，
             # 会话结束时由 SessionStore 补发 note_off，避免残音

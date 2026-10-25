@@ -1358,7 +1358,7 @@ function rollBatchArchive(batch) {
       batch.path = j.out;
       // 只更新模型段、不清 msg：up 那段（"已存 <rid>-up-Nn"）可能还在显示，
       // 两条事件各自保留（通常同 rid，拼起来一眼看出三份齐了）
-      rollStateModel = '模型已存 ' + shortName(j.out);
+      rollStateModel = '模型OUT ' + shortName(j.out);
       paintRollState();
     }
   }).catch(e => { console.warn('[echo] 复述结果存档失败:', e); });

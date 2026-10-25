@@ -24,7 +24,7 @@ import math
 import numpy as np
 
 from inference import PianoInference
-from asio_engine import PORT_ECHO
+from asio_engine import PORT_ECHO, PORT_USER, PORT_WEB
 from pk_contract import load_profile, TOL_ON_MS  # noqa: E402
 
 
@@ -591,15 +591,32 @@ class EchoBridge(object):
 
     # ---------------- 自动模式 ----------------
     def _auto_should_fire(self, n0, sr, win):
-        """auto 触发判定（抽成方法便于测试）：窗口里有「游标之后的新用户键」、
+        """auto 触发判定（抽成方法便于测试）：窗口里有「游标之后的新键」、
         且停手够 auto_gap 才触发。
 
         停手的口径（与页面监听区的冻结判定一致）：
-          * 当前没有还按着的用户音——按住不放不算停手（音还在响）；
+          * 当前没有还按着的音——按住不放不算停手（音还在响）；
           * 最后一个音符事件（起音**或止音**）距今 >= auto_gap——松手后还要
             安静一小段才提交，而不是长按一松手立刻打过去。
+
+        "新键"算谁由界面决定（MODEL 轨的 Send To Model，asio_engine 按
+        model_send 门控取音总线）：
+          * send 关（默认）：只算用户键（MIDI1 设备 + WebUI）——一问一答，
+            回弹不触发下一次，防自激；
+          * send 开：模型听得到自己的回弹，回弹键（PORT_ECHO）也计入——
+            回弹播完安静 auto_gap 后自动续环（模型续写自己）。回弹还有音
+            没收尾时不算停手，不边播边触发。
+        gap 度量与 <rid>-in 存档口径不受影响：trigger() 里那两处仍只取用户键。
         """
-        user = self.engine.echo_notes(n0 - win, n0)
+        loop = False
+        try:
+            ms = self.engine._mixer.get("model_send")   # noqa: SLF001 回调外只读
+            loop = bool(ms and len(ms) > 1 and ms[1])
+        except Exception:
+            loop = False
+        ports = (PORT_USER, PORT_WEB, PORT_ECHO) if loop \
+            else (PORT_USER, PORT_WEB)
+        user = self.engine.echo_notes(n0 - win, n0, ports)
         if not user:
             return False
         last_ev = max(int(e["sample"]) for e in user)
@@ -607,6 +624,8 @@ class EchoBridge(object):
         if idle < float(self.cfg["auto_gap"]):
             return False
         if self.engine.user_notes_held():
+            return False
+        if loop and self.engine.echo_notes_held():
             return False
         w0 = n0 - win
         return any((w0 + int(e["sample"])) >= self._echoed_to
