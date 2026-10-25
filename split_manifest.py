@@ -54,11 +54,13 @@ def scan_segments(root):
 
 
 def generate(root, ratios=(0.85, 0.05, 0.04, 0.06), seed=1234, pack=None,
-             write=True):
+             write=True, by_family=False, dev_test_min=0):
     """生成切分 manifest（确定性：同 root/seed/ratios 重跑逐位一致）。
 
     ratios 依次为 train/val/calib/dev_test（对非探针段）；探针段全部并入
-    dev_test。返回 manifest dict。"""
+    dev_test。by_family=True（CR3）：按段名族前缀 `f[1-8]` 分组，组内洗牌
+    后同 ratios 切，且每族 dev_test 保底 dev_test_min 段（每族 ≥40 段的
+    覆盖下限靠它；无族前缀的段归 "_组" 按普通规则切）。返回 manifest dict。"""
     names = scan_segments(root)
     if not names:
         raise SystemExit("!! %s 下没有找到任何 out.wav 段" % root)
@@ -70,31 +72,60 @@ def generate(root, ratios=(0.85, 0.05, 0.04, 0.06), seed=1234, pack=None,
             "不得与本数据集混放" % ", ".join(blind[:5]))
     rest = [n for n in names if not n.startswith(PROBE_PREFIX)]
     rng = np.random.RandomState(int(seed))
-    perm = rng.permutation(len(rest))
-    rest = [rest[i] for i in perm]
-    total = float(sum(ratios))
-    if abs(total - 1.0) > 1e-6:
+    if abs(sum(ratios) - 1.0) > 1e-6:
         raise SystemExit("!! ratios 之和必须为 1（当前 %s）" % (ratios,))
-    cuts, acc = [], 0
-    for r in ratios[:-1]:
-        acc += r
-        cuts.append(int(round(len(rest) * acc)))
-    parts = np.split(np.array(rest, dtype=object),
-                     [c for c in cuts if 0 < c < len(rest)])
-    parts = [list(p) for p in parts]
-    while len(parts) < 4:
-        parts.append([])
-    splits = {"train": sorted(parts[0]), "val": sorted(parts[1]),
-              "calib": sorted(parts[2]),
-              "dev_test": sorted(parts[3] + probes)}
+    if by_family:
+        import re
+        groups = {}
+        for n in rest:
+            m = re.match(r"^(f[1-8])", n)
+            groups.setdefault(m.group(1) if m else "_", []).append(n)
+        tr, va, ca, dt = [], [], [], list(probes)
+        for g in sorted(groups):
+            segs = sorted(groups[g])
+            perm = rng.permutation(len(segs))
+            segs = [segs[i] for i in perm]
+            gmin = min(int(dev_test_min), max(0, len(segs) - 3))
+            n_dt = max(int(round(len(segs) * ratios[3])), gmin)
+            n_dt = min(n_dt, len(segs))
+            remain = len(segs) - n_dt
+            n_va = int(round(remain * ratios[1] / (ratios[0] + ratios[1]
+                                                   + ratios[2])))
+            n_ca = int(round(remain * ratios[2] / (ratios[0] + ratios[1]
+                                                   + ratios[2])))
+            ca.extend(segs[:n_ca])
+            va.extend(segs[n_ca:n_ca + n_va])
+            tr.extend(segs[n_ca + n_va:remain])
+            dt.extend(segs[remain:])
+        splits = {"train": sorted(tr), "val": sorted(va), "calib": sorted(ca),
+                  "dev_test": sorted(dt)}
+        rule = ("探针 %s* 恒归 dev_test；其余按族前缀 f[1-8] 分组、组内按 "
+                "seed=%d 洗牌后按 ratios 切，每族 dev_test 保底 %d 段（CR3）"
+                % (PROBE_PREFIX, seed, dev_test_min))
+    else:
+        perm = rng.permutation(len(rest))
+        rest = [rest[i] for i in perm]
+        cuts, acc = [], 0
+        for r in ratios[:-1]:
+            acc += r
+            cuts.append(int(round(len(rest) * acc)))
+        parts = np.split(np.array(rest, dtype=object),
+                         [c for c in cuts if 0 < c < len(rest)])
+        parts = [list(p) for p in parts]
+        while len(parts) < 4:
+            parts.append([])
+        splits = {"train": sorted(parts[0]), "val": sorted(parts[1]),
+                  "calib": sorted(parts[2]),
+                  "dev_test": sorted(parts[3] + probes)}
+        rule = ("探针 %s* 恒归 dev_test；其余按 seed=%d 洗牌后按 ratios "
+                "顺序切 train/val/calib/dev_test" % (PROBE_PREFIX, seed))
     man = {"schema": SCHEMA,
            "dataset": os.path.basename(os.path.normpath(root)),
            "created_at": __import__("time").strftime(
                "%Y-%m-%dT%H:%M:%SZ", __import__("time").gmtime()),
            "seed": int(seed),
            "ratios": {k: float(v) for k, v in zip(SPLITS, ratios)},
-           "rule": "探针 %s* 恒归 dev_test；其余按 seed=%d 洗牌后按 ratios "
-                   "顺序切 train/val/calib/dev_test" % (PROBE_PREFIX, seed),
+           "rule": rule,
            "n_segments": len(names),
            "n_probes": len(probes),
            "names_md5": names_md5(names),
@@ -213,6 +244,11 @@ def main():
                     default=[0.85, 0.05, 0.04, 0.06],
                     metavar=("TRAIN", "VAL", "CALIB", "DEVTEST"),
                     help="非探针段的切分比例（和为 1）")
+    ap.add_argument("--by-family", action="store_true",
+                    help="按族前缀 f[1-8] 分层切分（CR3：chroma12 每族 "
+                         "dev_test 保底）；无族前缀段按普通规则切")
+    ap.add_argument("--dev-test-min", type=int, default=40,
+                    help="--by-family 时每族 dev_test 保底段数（CR3 下限 40）")
     ap.add_argument("--check", action="store_true",
                     help="只校验不生成（run_checks / 中检用）")
     ap.add_argument("--audit-norm", action="store_true",
@@ -243,10 +279,23 @@ def main():
         return 0
 
     man = generate(root, ratios=tuple(args.ratios), seed=args.seed,
-                   pack=(pack or None))
+                   pack=(pack or None), by_family=args.by_family,
+                   dev_test_min=args.dev_test_min)
     for k in SPLITS:
         print("  %-8s %d 段" % (k, len(man["splits"][k])))
     print("探针 %d 段全部落在 dev_test" % man["n_probes"])
+    if args.by_family:
+        import re
+        fam = {}
+        for k in ("train", "dev_test"):
+            for n in man["splits"][k]:
+                m = re.match(r"^(f[1-8])", n)
+                if m:
+                    fam.setdefault(m.group(1), {}).setdefault(k, 0)
+                    fam[m.group(1)][k] += 1
+        print("按族（train/dev_test）：" + "  ".join(
+            "%s=%d/%d" % (f, v.get("train", 0), v.get("dev_test", 0))
+            for f, v in sorted(fam.items())))
     return 0
 
 

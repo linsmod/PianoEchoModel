@@ -36,6 +36,20 @@
    + freeze_log 委员会侧登记；vault 骨架建立（盲测资产待 chroma12 生成
    后按 OM3 新种子重造入驻）。
 
+### P3 前置（批次 E，同日）：chroma12 生成器 + 分层切分
+
+9. **`gen_chroma12_dataset.py`**（CR3；实现层，生成器不要求双库同源，
+   审计读 pk_contract.DATASET_MIN 保同源）：F1–F8 八族规划器、段名
+   `f<N>m<idx>`、meta.json 带 `scenario`、`--audit` 覆盖验收落
+   coverage_report.json、`--dry-run`/`--scale` 自检档。5% 缩放冒烟：
+   149 段真渲染零错；长音 9.3%/力度 8 档/F5 分层 100% 三项下限已过，
+   事件量类下限按比例投影全量可达。
+10. **`split_manifest --by-family`**（口径层增量，随 v0.2 冻结）：按族
+    前缀分层切 + 每族 dev_test 保底 `--dev-test-min`（默认 40，CR3）；
+    默认行为不变（存量 scale12b/scale7b manifest 不受影响）。
+11. 全量造数命令（渲染 + 切分 + 审计 + pack）见 AGENTS §3.0 与生成器
+    docstring；盲测 b* 段由委员会另按 OM3 新种子从同规格生成后入 vault。
+
 ## -1. P1 口径收口变更声明（报告第 0 节，2026-10-25）
 
 > **指标代码改动 golden 先行声明（R7）**：schema v2 终结于 git tag

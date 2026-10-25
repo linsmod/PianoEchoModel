@@ -38,7 +38,7 @@
 | 数据集（scale 最小判定集） | `dataset/scale7b\|scale12b/<段名>/` | `out.wav` `events.jsonl` `meta.json` + `dataset_stats.json`（pack_stats 生成）；m*=train/val、p*=探针必落 test |
 | 减半精选集（2026-10-25） | `dataset/scale12h/` | train=scale12b 精选 m*×143 + ardour8 新料 `a_prog\|a_chords`×39（679s=50.1% baseline）；val/calib/dev_test 与 scale12b 原样硬链；溯源=`curation_plan.json`+`gen_meta.json`；pack=`F:\packs\scale12h.pack` |
 | ardour8 OOD 保留集（只评不训） | `dataset/ardour8_ood/` | 48 段（与训练新料按源文件不相交）；split_manifest 仅 dev_test；`eval_echo_gap --root dataset/ardour8_ood` 量未登录泛化 |
-| chroma12 数据集（chroma12 轮，待生成） | `dataset/chroma12/` → `F:\packs\chroma12.pack` | 场景族构成与覆盖下限见内容定义 CR3；登记 pack_sha256 后按下面规则 7 管理 |
+| chroma12 数据集（chroma12 轮） | `dataset/chroma12/` → `F:\packs\chroma12.pack` | 场景族构成与覆盖下限见内容定义 CR3（生成器 `gen_chroma12_dataset.py` 已就绪：F1–F8 + scenario 标签 + `--audit` 覆盖验收）；登记 pack_sha256 后按下面规则 7 管理 |
 | 旧合成数据（保留作对照） | `dataset/chords/` | 同上 |
 | 组合生成音乐（主模型数据） | `dataset/music_composed/progressions/*.mid` → `dataset/music_composed/<composed_XXXX>/` | `out.wav` `events.jsonl` `meta.json`（**不产 features.npz**，pack 时由 events.jsonl 就地派生）；`cache/norm.json` |
 | ardour8 外部素材库（按需读取） | `H:\Program Files\Ardour8\share\ardour8\media`（**项目外**） | 按需读取渲染（Progressions/Chords 可用，Beats 为鼓轨不用）；**禁整体拷入项目**——`dataset/ardour8/` 只留 README 指路 |
@@ -184,7 +184,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 |---|---|
 | `pk_contract.py` | **PK 共享契约常量（H7 版本发布制，当前冻结 harness/v0.2）**：HOP_MS=6/TOL=50ms/SCHEMA_VERSION（echo_gap/v3）/HARNESS_VERSION/SEEDS/DATASET_MIN（chroma12 覆盖下限 CR3 §2.2）/SCENARIOS（F1–F8）/CR4 指标常量（CHORD_WIN_MS=30/HELD_MIN_MS=300/分层桶）+ 文件指纹/env/git 助手 + `check_hop_ms` 硬闸 + `load_profile`（R20）。改常量 = 走规范 §5.2 变更流 + harness 版本重发布 |
 | `pk_stats.py` | **附录 A 指标唯一实现（A.1–A.10）**：事件匹配（\|Δt\| 升序贪心、off 只在 on 已配对键上评）、汇总/覆盖率（None 显式）、bootstrap 95% CI、McNemar（CLI：`pk_stats.py a.json b.json`）、失败案例归因标签；CR4 增补 reattack_rate/和弦完整率/F7 幻觉率/Δt p95（事件池）/分层 F1（strata 块，评测器直接产出，禁参赛方后处理分层）+ per_scenario 逐族块。线上 `_gap` 与离线 eval 都委托它（R6/R7/R9/R11/CR4） |
-| `split_manifest.py` | **切分单一权威（R2）**：生成/校验 `<root>/split_manifest.json`（train/val/calib/dev_test 段名清单，探针 p* 恒归 dev_test）；`--pack` 强对账段集；`--check --audit-norm` 做 R3 norm_scope 审计。训练侧与 eval 全部读它，缺失/不一致直接报错 |
+| `split_manifest.py` | **切分单一权威（R2）**：生成/校验 `<root>/split_manifest.json`（train/val/calib/dev_test 段名清单，探针 p* 恒归 dev_test）；`--by-family` 按族前缀 `f[1-8]` 分层切 + 每族 dev_test 保底（CR3 chroma12 用，`--dev-test-min` 默认 40）；`--pack` 强对账段集；`--check --audit-norm` 做 R3 norm_scope 审计。训练侧与 eval 全部读它，缺失/不一致直接报错 |
 | `packio.py` | PACKv01 单文件读写：`PackWriter`（**唯一写入口**：续传对账/每段双 flush/结构自检）+ `PackReader`（mmap 视图）；trailer 可**内嵌整包 norm**（hop/mean/std/gain_sig/norm_scope，随 pack 走，训练/推理不用再找 cache/norm.json），`stamp_norm()` 给旧 pack 补录（只重写尾部 JSON）；`pack_dataset()` 是旧 cache 目录模式（npz+features.npz）的适配层 |
 | `pack_stats.py` | 从 PACKv01 pack 就地算归一化统计：写 `<root>/dataset_stats.json`（兼容产物，inference 的 ckpt 绑定口径用）；`--stamp` 把 mel/cqt **输入特征**统计补录进 pack trailer（单一事实源；注意与 trailer 里 295 bin 网格的 `mean/std`（train_acoustic 目标口径）是两套键：`mel_mean/mel_std`、`cqt_mean/cqt_std`）。chroma12 轮兼作分布审计取数源（CR3 覆盖下限） |
 | `eval_echo_gap.py` | 离线量复述 gap（与页面同口径，**附录 B schema v3**）：wav → `PianoInference.infer` → pk_stats 指标（on/off 双侧 P/R/F1、Δt+p95、力度 MAE、dur MAE、no_off、95% CI、延迟、reattack/和弦/F7 幻觉率、strata 分层、per_scenario 逐族）。段集 = split_manifest 的 dev_test；容差 50ms；rows 带 scenario（段 meta.json 族标签，旧数据集显式 null）；输出版本化目录 `eval/<UTC>_<decode标签>/` + latest.json，禁止覆盖历史；doc 内嵌 harness 版本（H7 pin） |
@@ -239,6 +239,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 |---|---|
 | `vst_render.py` | 离线批量渲染 MIDI→WAV（数据集在用，写盘前清 NaN）；**固定增益**（不再是逐段峰值归一化） |
 | `gen_chord_dataset.py` | 一对一数据生成：`--preset ardour8` 两套源目录，深度照搬命名 |
+| `gen_chroma12_dataset.py` | **chroma12 场景族数据集生成器（CR3）**：F1–F8 八族规划器（计分 7 族 + F8 踏板诊断不计分），段名 `f<N>m<idx>` 族前缀、探针 `p*`、meta.json 带 `scenario`（eval v3 消费）；力度 8 档均匀、F2 每和弦最低键 2–4s 长持续（保长音占比）、F5 力度分层 ≥15；`--dry-run` 结构自检；`--audit` 覆盖下限验收（DATASET_MIN 单一来源，落 coverage_report.json，过线才允许 pack）；`--scale` 调试缩放 |
 | `gen_ardour8_music.py` | Ardour8 批量渲染（保留目录结构与音乐语义，复用 `gen_chord_dataset` 的 run_pair 多进程 VST 渲染）；chroma12 的 ardour8 多力度/移调变体渲染候选工具（2026-10-25 登记） |
 | `gen_scale_dataset.py` | 最小可判定数据集。`--scale 7`（默认）= do..xi 七音；`--scale 12` = C4..B4 半音阶含黑键（12 音扩分布，声学代理 scale12b_a1 / 主模型 scale12b_b1）。`--profile v2`（默认）：音间留 60~120ms 空隙（同音连击可度量）、时值 0.18~0.42s、力度 4 档 —— **事件级/off/力度指标只有在 v2 上才有意义**；`v1`=旧口径（紧贴、固定力度）仅供复现。探针段名 p* 必落 test 划分。产物：`dataset/scale7b\|scale12b` → `F:\packs\scale7b\|scale12b.pack` |
 | `gen_single_note_dataset.py` | 单音训练集生成（每段一个音；音高 21..108 × 5 力度档 × 4 时长档全覆盖；**不归一化**渲染，否则力度标签被峰值归一化抹掉；前置静音随机，防位置捷径） |
