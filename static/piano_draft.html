@@ -3308,19 +3308,16 @@ function renderEchoDDList() {
   const list = $('echo-dd-list');
   list.innerHTML = '';
   for (const o of sel.options) {
+    if (o.disabled) continue;     // 契约没过/加载失败的不进下拉（原因看模型窗口）
     const d = document.createElement('div');
-    d.className = 'dd-item' + (o.disabled ? ' dis' : '') +
-                  (o.selected && o.value ? ' cur' : '');
+    d.className = 'dd-item' + (o.selected && o.value ? ' cur' : '');
     d.textContent = o.textContent;
-    if (o.disabled) {
-      // 契约没过/加载失败：给原因（文案在 option 文本里），不触发切换
-      d.onclick = () => { $('mv-msg').textContent = '不可用：' + o.textContent; };
-    } else if (o.value) {
+    if (o.value) {
       d.onclick = () => { echoDDClose(); mvPick(o.value); };
     }
     list.appendChild(d);
   }
-  if (!sel.options.length) {
+  if (!list.children.length) {
     const d = document.createElement('div');
     d.className = 'dd-item dis';
     d.textContent = '（未找到模型）';
