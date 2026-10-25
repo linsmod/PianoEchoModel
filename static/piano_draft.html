@@ -467,7 +467,7 @@
   <!-- 三条轨（strip）= 头带（通栏+静音radio）+ 上配置（音源/MIDI/ckpt）+ 下混音（表/推子）。
        给喇叭听的是 MASTER（推子后），给模型/硬盘的是各轨直出（推子前） -->
   <div class="strip strip-user">
-      <div class="strip-head" title="弹奏轨：直出（推子前）同时喂 MASTER 与 REC">USER<span class="strip-role">弹奏轨</span>
+      <div class="strip-head" title="乐器轨：直出（推子前）同时喂 MASTER 与 REC">USER<span class="strip-role">乐器轨</span>
       </div>
       <div class="strip-cfg info">
         <div class="cell" id="c-vst" data-state="idle"
@@ -532,7 +532,7 @@
     </div>
 
     <div class="strip strip-model">
-      <div class="strip-head" title="回弹轨：直出（推子前）同时喂 MASTER 与 REC">MODEL<span class="strip-role">回弹轨</span>
+      <div class="strip-head" title="乐器轨：直出（推子前）同时喂 MASTER 与 REC">MODEL<span class="strip-role">乐器轨</span>
       </div>
       <div class="strip-cfg info">
         <div class="cell" id="c-vst2" data-state="idle"
@@ -549,7 +549,7 @@
         </div>
         <div class="cell" id="c-echo" data-state="idle" data-act="echo"
              data-hint="LLM 复述模型（回弹是 MIDI 事件 PORT_ECHO，先经本轨音源渲染成声音，再进 MASTER/REC）。点左侧当前模型名打开模型选择窗口（排序/过滤/全量参数），点右侧箭头直接下拉切换。自动复述的开关在下方「停手判定」一排">
-          <div class="k"><i class="dot"></i>ckpt</div>
+          <div class="k"><i class="dot"></i>选择模型</div>
           <div class="dd" id="echo-dd">
             <div class="dd-main" id="echo-dd-main"><span id="echo-dd-item">（未找到模型）</span></div>
             <div class="dd-arrow" id="echo-dd-arrow" title="下拉直接切换模型">▼</div>
