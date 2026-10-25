@@ -39,7 +39,7 @@ sys.path.insert(0, HERE)
 import trainlog                                  # noqa: E402
 import packio                                    # noqa: E402
 import pk_contract                               # noqa: E402
-from ckpt_meta import make_contract      # noqa: E402
+from ckpt_meta import load_lineage, make_contract   # noqa: E402
 
 N_KEYS = 88
 NOTE_MIN = 21
@@ -489,6 +489,10 @@ def main():
     history = []
     bad = 0
     start_ep = 1
+    # v0.4 训练溯源栈：本 run 起始 + 父栈（warm=父 ckpt / resume=本 run
+    # 前段；旧 ckpt 在 load_lineage 里落 legacy 截断帧）
+    run_started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    lineage_parent = None
     last_path = os.path.join(out_dir, "last.pt")
     if args.resume and os.path.exists(last_path):
         ck = torch.load(last_path, map_location=device, weights_only=False)
@@ -514,6 +518,7 @@ def main():
         history = list(ck.get("history") or [])
         start_ep = int(ck.get("epoch", 0)) + 1
         bad = 0
+        lineage_parent = load_lineage(last_path, fallback_tag=args.tag)
         print("从 %s 继续：ep %d 起，best=%.2fdB，OneCycle 调度%s"
               % (last_path, start_ep, best,
                  "已恢复（LR 连续）" if sched_ok else "未恢复（LR 将跳变！）"),
@@ -533,6 +538,8 @@ def main():
         best = 1e9
         history = []
         bad = 0
+        lineage_parent = load_lineage(
+            ipath, fallback_tag=os.path.basename(os.path.dirname(ipath)))
         print("warm start %s：载入 ep%d val=%.2fdB 的权重（仅模型；opt/best/history "
               "重置；ft_lr=%.2g，共 %d ep）"
               % (ipath, ck.get("epoch", -1),
@@ -587,7 +594,9 @@ def main():
                       "acoustic", model, args=vars(args),
                       stats_path=os.path.join(out_dir, "norm.json"),
                       preset=None, model_cfg=acfg, hop_ms=args.hop_ms,
-                      pack_sha=pack_sha, split_md5=split_md5),
+                      pack_sha=pack_sha, split_md5=split_md5,
+                      started_at=run_started_at, ep_start=start_ep, ep_end=ep,
+                      lineage_parent=lineage_parent),
                   "mean": mean_np, "std": std_np, "norm": norm,
                   "val": vm, "epoch": ep, "best": best, "history": history,
                   "opt": opt.state_dict(),

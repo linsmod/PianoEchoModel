@@ -22,6 +22,7 @@ $tests = @(
     "test_pk_blind_eval.py",          # 红线10：H4 盲测反馈裁剪不泄漏
     "test_pk_registry.py",            # 红线11：H5 榜单门槛/Holm/版本化追加
     "test_pk_audit.py",               # 红线12：H6 污染审计三查
+    "test_lineage_chain.py",          # 红线13：ckpt 契约训练溯源栈（v0.4）
     "test_golden_parity.py",          # 红线8：金标准逐位一致（R7）
     "test_determinism_smoke.py",      # R15：同 seed 两次训练 history 一致
     "test_echo_bridge.py"             # 线上链路（server+echo_bridge）不破坏

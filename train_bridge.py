@@ -41,7 +41,7 @@ sys.path.insert(0, HERE)
 import trainlog                                 # noqa: E402
 import packio                                   # noqa: E402
 import pk_contract                              # noqa: E402
-from ckpt_meta import make_contract             # noqa: E402
+from ckpt_meta import load_lineage, make_contract  # noqa: E402
 from echo_loss import _wmean, compute_loss       # noqa: E402
 from echo_metrics import MaskSampler             # noqa: E402
 from model import build_model                   # noqa: E402
@@ -591,6 +591,9 @@ def main():
     best_ep = 0
     stale = 0               # 早停计数：valF1 连续无提升的轮数
     history = []
+    # v0.4 训练溯源栈：resume=本 run 前段栈（bridge 无 --init，从零起步）
+    run_started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    lineage_parent = None
     last_path = os.path.join(out_dir, "last.pt")
     if args.resume and os.path.exists(last_path):
         rck = torch.load(last_path, map_location=device, weights_only=False)
@@ -598,6 +601,7 @@ def main():
         start_ep = int(rck.get("epoch", 0)) + 1
         best_val = float(rck.get("best_val", 1e9))
         history = list(rck.get("history") or [])
+        lineage_parent = load_lineage(last_path, fallback_tag=args.tag)
         # best_f1 也必须恢复：不然续训第一轮就以 vsel > -1 覆盖 best.pt，
         # 把上一段跑出来的最优轮次挤掉
         if history:
@@ -829,7 +833,9 @@ def main():
                   "B", model, args=vars(args),
                   stats_path=os.path.join(out_dir, "dataset_stats.json"),
                   preset=args.preset, model_cfg=mcfg, hop_ms=_hop,
-                  pack_sha=pack_sha, split_md5=split_md5),
+                  pack_sha=pack_sha, split_md5=split_md5,
+                  started_at=run_started_at, ep_start=start_ep, ep_end=ep,
+                  lineage_parent=lineage_parent),
               "epoch": ep, "best_val": min(best_val, vsum["total"]),
               # note 判决阈值（calib 扫描选出的最优，R14）：inference 未显式
               # 指定时用它，与页面/离线评估同一口径（0.5 直出会精度崩，

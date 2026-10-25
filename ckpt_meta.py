@@ -58,6 +58,51 @@ HPARAM_KEYS = ("mask_rate", "mask_min", "tail_prob", "note_pw", "onset_pw",
 
 _REF_CACHE = {}
 
+LINEAGE_VERSION = "lineage/v1"   # 契约内训练溯源栈（TOP=当前 run）
+
+
+def lineage_frame(stage, tag, kind, started_at, ended_at, ep_start, ep_end,
+                  dataset=None, pack_sha=None, split_md5=None, gain_sig=None,
+                  hop_ms=None, init=None, seed=None):
+    """lineage 栈帧（TOP=当前 run，往下按 warm/resume 溯源，类堆栈）。
+
+    帧是**实例级**标识：tag 会撞（同名重训），必须带 started_at/pack_sha
+    才能唯一定位是哪一份训练。kind：scratch=从零 / warm=--init 权重起步
+    / resume=同 run 续段 / legacy=旧契约 ckpt 合成的截断帧。"""
+    return {"schema": LINEAGE_VERSION, "stage": stage or "", "tag": tag or "",
+            "kind": kind, "started_at": started_at, "ended_at": ended_at,
+            "ep_start": ep_start, "ep_end": ep_end,
+            "dataset": dataset or "", "pack_sha256": pack_sha or None,
+            "split_md5": split_md5 or None, "gain_sig": gain_sig or None,
+            "hop_ms": hop_ms, "init_from": init or None, "seed": seed}
+
+
+def load_lineage(ckpt_path, fallback_tag="", fallback_stage=None):
+    """读一份 ckpt 的 lineage 栈（warm 的父栈 / resume 的前段栈）。
+
+    新契约直接取 contract.lineage；旧契约（无该字段）合成单个 legacy 帧
+    ——能从契约里拿到的（tag 提示/时间/epoch/指纹）都进这一帧，拿不到的
+    显式 null，链在此截断（溯多深算多深）。"""
+    import torch
+    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    con = ck.get("contract") or {}
+    lin = con.get("lineage")
+    if isinstance(lin, list) and lin:
+        return list(lin)
+    ta = con.get("trained_at")
+    return [lineage_frame(
+        stage=con.get("stage") or fallback_stage or "",
+        tag=fallback_tag or con.get("data_root") or "",
+        kind="legacy",
+        started_at=None,
+        ended_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ta))
+        if ta else None,
+        ep_start=None, ep_end=ck.get("epoch"),
+        dataset=con.get("data_root"), pack_sha=con.get("pack_sha256"),
+        split_md5=con.get("split_md5"), gain_sig=con.get("gain_sig"),
+        hop_ms=con.get("hop_ms"),
+        seed=(con.get("train_hparams") or {}).get("seed"))]
+
 
 def file_md5(path, chunk=1 << 20):
     try:
@@ -129,20 +174,35 @@ def hparams_sig(hp):
 
 def make_contract(stage, model, args=None, stats_path=None, preset=None,
                   model_cfg=None, hop_ms=ECHO_HOP_MS, extra=None,
-                  pack_sha=None, split_md5=None, data_manifest=None):
+                  pack_sha=None, split_md5=None, data_manifest=None,
+                  started_at=None, ep_start=None, ep_end=None,
+                  lineage_parent=None):
     """训练侧调用：生成要写进 ckpt 的契约。
 
     pack_sha/split_md5（R1/R2）：训练数据 pack 的 sha256 与切分清单 md5——
     pack 重生成后旧指纹校验照样通过的缺口（G6）由此封住；评测 json 与
     报告第 2 节对账委员会登记值用。
     data_manifest（CR7）：外部/自选数据给申报文件路径（记 md5+路径）或
-    已组装好的 dict；标准数据集训练不给（契约里显式 null）。"""
+    已组装好的 dict；标准数据集训练不给（契约里显式 null）。
+    lineage（v0.4）：训练溯源栈 TOP=当前帧（kind 由 args.init/resume 推
+    断），lineage_parent 给父栈（warm=load_lineage(父 ckpt)；resume=
+    load_lineage(本 run last.pt)），旧 ckpt 自动落 legacy 截断帧。"""
     sd = model.state_dict() if hasattr(model, "state_dict") else {}
     gsig, ginfo = gain_info()
     hp = hparams_from_args(args)
     if isinstance(data_manifest, str):
         data_manifest = {"path": data_manifest,
                          "md5": file_md5(data_manifest)}
+    args = args or {}
+    kind = "warm" if args.get("init") else \
+        ("resume" if args.get("resume") else "scratch")
+    frame = lineage_frame(
+        stage, args.get("tag") or "", kind, started_at,
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        ep_start, ep_end, dataset=args.get("root"),
+        pack_sha=pack_sha, split_md5=split_md5, gain_sig=gsig,
+        hop_ms=float(hop_ms), init=args.get("init"),
+        seed=args.get("seed"))
     c = {
         "format": FORMAT,
         "stage": stage,
@@ -154,7 +214,7 @@ def make_contract(stage, model, args=None, stats_path=None, preset=None,
         "n_pedal": int(getattr(model, "n_pedal", 3) or 3),
         "hop_ms": float(hop_ms),
         "stats_md5": file_md5(stats_path) if stats_path else "",
-        "data_root": (args or {}).get("root"),
+        "data_root": args.get("root"),
         "code": _code_sig(),
         # 渲染标定：训练数据是怎么渲染的（固定增益，不是逐段归一化）。
         # 标定一变 = 数据的绝对电平尺度变了 → 代理/主模型的 CQT 口径错位，
@@ -169,6 +229,9 @@ def make_contract(stage, model, args=None, stats_path=None, preset=None,
         # 数据申报指纹（标准数据集 = null 显式）
         "harness_version": _PK_HARNESS,
         "data_manifest": data_manifest or None,
+        # v0.4：训练溯源栈（TOP=当前 run；warm/resume 链不断）+ 时间起止
+        "train_started_at": started_at,
+        "lineage": [frame] + list(lineage_parent or []),
         "trained_at": round(time.time(), 3),
     }
     if pack_sha:
@@ -311,6 +374,12 @@ def verify(ck, stats_path=None, expect_stage=ECHO_STAGE, need_torch=True):
                         "跨版本对比指标前先走 H7 变更流对齐" % (hv, _PK_HARNESS))
     if con.get("data_manifest"):
         info["data_manifest"] = con["data_manifest"]
+
+    # 6.7) 训练溯源栈（v0.4，信息项）：TOP=当前 run；warm/resume 链不断，
+    # 旧 ckpt 合成 legacy 帧截断。列表页显示深度与栈顶摘要。
+    lin = con.get("lineage") or []
+    if lin:
+        info["lineage"] = {"depth": len(lin), "top": lin[0]}
 
     if not con:
         warnings.append("旧 ckpt 没有契约字段，只能按架构判断（建议重训）")

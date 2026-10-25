@@ -81,6 +81,25 @@
     对账（`check_against_pack`，stale pack 直接报错），口径层改动走
     H7 升版 v0.2→v0.3 重冻结。
 
+### ckpt 契约训练溯源栈（批次 I，2026-10-25，升 harness/v0.4）
+
+17. **lineage 栈**（用户需求：「训练时间起/止 + ep 起/止 + warm 链堆栈
+    溯源，TOP=当前，不断的那种，用 array」）：
+    * `contract.lineage` = 帧数组，`[0]` 为当前 run（TOP），往下依次是
+      warm 祖先（--init）与本 run 的 resume 前段；`contract.train_started_at`
+      与帧内 started_at/ended_at 给时间起止，ep_start/ep_end 给轮次起止
+      （resume 帧续前段编号，warm 帧从 1 重起——各自 run 上下文内解释）。
+    * **帧是实例级标识**（tag+started_at+pack_sha256+gain_sig）——本日
+      chroma12_a1 同名重训两次（冷启作废/暖启重训）证明只记 tag 不够。
+    * 旧契约 ckpt 无 lineage：`ckpt_meta.load_lineage` 合成单个 legacy
+      截断帧（tag 提示/epoch/指纹取自旧契约，缺项显式 null），链溯到
+      哪算哪；train_acoustic（--init/--resume）与 train_bridge（--resume）
+      开工时装父栈，逐 save 写入；`verify`/列表暴露栈深与栈顶摘要。
+    * 红线：`test_lineage_chain.py`（scratch/legacy 截断/warm 链/resume
+      续号栈序 resume→warm→legacy/同名重训可分）。当日已在跑的
+      chroma12_b1 用旧代码起跑、契约无 lineage，属正常过渡（后续 run
+      起 lineage 从其自身为 TOP 生效）。
+
 ## -1. P1 口径收口变更声明（报告第 0 节，2026-10-25）
 
 > **指标代码改动 golden 先行声明（R7）**：schema v2 终结于 git tag

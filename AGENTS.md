@@ -188,7 +188,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `packio.py` | PACKv01 单文件读写：`PackWriter`（**唯一写入口**：续传对账/每段双 flush/结构自检）+ `PackReader`（mmap 视图）；trailer 可**内嵌整包 norm**（hop/mean/std/gain_sig/norm_scope，随 pack 走，训练/推理不用再找 cache/norm.json），`stamp_norm()` 给旧 pack 补录（只重写尾部 JSON）；`pack_dataset()` 是旧 cache 目录模式（npz+features.npz）的适配层 |
 | `pack_stats.py` | 从 PACKv01 pack 就地算归一化统计：写 `<root>/dataset_stats.json`（兼容产物，inference 的 ckpt 绑定口径用）；`--stamp` 把 mel/cqt **输入特征**统计补录进 pack trailer（单一事实源；注意与 trailer 里 295 bin 网格的 `mean/std`（train_acoustic 目标口径）是两套键：`mel_mean/mel_std`、`cqt_mean/cqt_std`）。chroma12 轮兼作分布审计取数源（CR3 覆盖下限） |
 | `eval_echo_gap.py` | 离线量复述 gap（与页面同口径，**附录 B schema v3**）：wav → `PianoInference.infer` → pk_stats 指标（on/off 双侧 P/R/F1、Δt+p95、力度 MAE、dur MAE、no_off、95% CI、延迟、reattack/和弦/F7 幻觉率、strata 分层、per_scenario 逐族）。段集 = split_manifest 的 dev_test；容差 50ms；rows 带 scenario（段 meta.json 族标签，旧数据集显式 null）；输出版本化目录 `eval/<UTC>_<decode标签>/` + latest.json，禁止覆盖历史；doc 内嵌 harness 版本（H7 pin） |
-| `ckpt_meta.py` | ckpt 契约（阶段/架构/hop/统计指纹/**渲染标定指纹**/**harness 版本**/**data_manifest 外部数据申报**）与校验 |
+| `ckpt_meta.py` | ckpt 契约（阶段/架构/hop/统计指纹/**渲染标定指纹**/**harness 版本**/**data_manifest 外部数据申报**/**lineage 训练溯源栈**：TOP=当前 run，warm(--init)/resume 链不断，旧 ckpt 落 legacy 截断帧；帧=实例级 tag+时间起止+ep 起止+pack/gain/hop/seed）与校验 |
 | `decode_profile.json` | **解码配置单一来源（R22）**：rounds/commit/init/on_rel/off_rel/agg_win/min_on/min_off/tol_*。线上 echo_bridge、离线 eval、CLI 三处默认值同源；改动须双库同步并记录到报告第 0 节 |
 | `gain_config.py` / `gain_config.json` | 全局渲染增益标定：py 是接口+标定入口（`--calibrate` 实测并写回 json），json 是标定数据（ref_peak/target_peak/gain/标定内容/VST/时间）。渲染统一乘 `gain_config.GAIN`；换 VST 或改插件参数后必须重标；**换标定 = 换数据集版本**（CR3） |
 | `run_checks.ps1` | **一键检查（R18）**：红线测试全量 + pk_contract/decode_profile 指纹 + split manifest/norm_scope 审计 + thr_note 存在性；提交前必须全绿 |
@@ -209,6 +209,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `test_pk_blind_eval.py` | R19 红线：盲测评测（H4）——反馈 json 白名单裁剪 + 段名零泄漏 + 逐族指标/vs 参考 McNemar（夹具用中性段名，b* 禁入本仓库） |
 | `test_pk_registry.py` | R19 红线：榜单（H5）——CR5 门槛列/Holm 校正显著性路径/版本化追加（禁覆盖） |
 | `test_pk_audit.py` | R19 红线：污染审计（H6）——clean 三查通过 + 申报相交/b* 痕迹/落差+背题重合率分别触发 review |
+| `test_lineage_chain.py` | R19 红线：ckpt 契约训练溯源栈（v0.4）——scratch/legacy 截断/warm 链/resume 续号（栈序 resume→warm→legacy）/同名重训实例级可分 |
 | `test_golden_parity.py` | R19 红线：金标准逐位一致（R7；夹具在 `tests/golden/`） |
 | `test_determinism_smoke.py` | R15：同 seed 两次 2ep 训练 history 逐位一致 |
 
