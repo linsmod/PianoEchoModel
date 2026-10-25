@@ -18,3 +18,4 @@ vst_state
 !dataset/*/split_manifest.json
 !dataset/*/gen_meta.json
 submissions
+logs/

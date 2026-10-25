@@ -13,6 +13,7 @@ echo_bridge.py -- 复述（echo）桥：模型直接跑在 server 进程里（�
   * 手动：POST /api/echo/trigger
   * 自动：打开 auto 后，检测到「刚弹过、且停了 ~0.7s」就自动复述一次
 """
+import logging
 import threading
 import time
 import traceback
@@ -28,8 +29,9 @@ from pk_contract import load_profile, TOL_ON_MS  # noqa: E402
 
 
 def _perr(msg):
-    """错误打到控制台：页面卡片上的错误会被下一次成功刷新掉，控制台能回看。"""
-    print("[echo] %s" % msg, flush=True)
+    """错误走 logging（server.py 配了落盘 + 控制台双 handler）：页面卡片上的
+    错误会被下一次成功刷新掉，日志文件里能回看。"""
+    logging.getLogger("echo").error("%s", msg)
 
 
 _PROFILE = load_profile()          # R22：解码配置单一来源（decode_profile.json）

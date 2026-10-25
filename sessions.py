@@ -20,11 +20,14 @@ sessions.py -- 会话保持 + 会话级资源回收
     （get_or_create / 挂 SSE）就撤销关闭；真关页面才会在 grace 到期后回收。
 """
 
+import logging
 import secrets
 import threading
 import time
 
 CLOSE_SENTINEL = {"__close__": True}
+
+log = logging.getLogger("session")
 
 
 class Session:
@@ -81,8 +84,9 @@ class SessionStore:
 
     # ---------------- 会话生命周期 ----------------
     def get_or_create(self, sid=None):
-        """有 sid 且未过期则复用（并发续期），否则新建。返回 (session, created)。"""
+        """取（或新建）会话；新会话会下发 cookie。返回 (session, created)。"""
         now = time.time()
+        after = None
         with self._lock:
             if sid:
                 s = self._sessions.get(sid)
@@ -96,14 +100,17 @@ class SessionStore:
                         self._claim_locked(sid)
                         s.touch()
                         return s, False
-                    # 真没连接也没活动：清掉旧的再新建，避免资源泄漏
-                    self._close_locked(s, "expired")
+                    # 真没连接也没活动：清掉旧的再新建，避免资源泄漏。
+                    # 引擎侧释放在锁外做（_close_locked 只做簿记）
+                    _r, after = self._close_locked(s, "expired")
             # 旧会话已过期/不存在：一律建新 sid（服务端会重新下发 cookie），
             # 避免“旧会话资源已释放、新会话却沿用旧标识”造成的归属混淆
             new_sid = secrets.token_hex(16)
             s = Session(new_sid)
             self._sessions[new_sid] = s
-            return s, True
+            created = True
+        self._release_after_close(after)
+        return s, created
 
     def get(self, sid):
         with self._lock:
@@ -149,14 +156,11 @@ class SessionStore:
                     self.engine.soft_clean()
                     if self.on_reclaimed is not None:
                         self.on_reclaimed()
-                    print("[%s] [session] sid=%s.. 认领撤销：已软清理（挂音补 off"
-                          " + 复述停回弹/清缓存）"
-                          % (time.strftime("%H:%M:%S"), sid[:8]), flush=True)
+                    log.info("sid=%s.. 认领撤销：已软清理（挂音补 off"
+                             " + 复述停回弹/清缓存）", sid[:8])
                 except Exception as e:  # noqa: BLE001
-                    print("[session] 认领时软清理失败: %s: %s"
-                          % (type(e).__name__, e), flush=True)
-            print("[%s] [session] sid=%s.. beacon 关闭被认领撤销（页面复用）"
-                  % (time.strftime("%H:%M:%S"), sid[:8]), flush=True)
+                    log.warning("认领时软清理失败: %s: %s", type(e).__name__, e)
+            log.info("sid=%s.. beacon 关闭被认领撤销（页面复用）", sid[:8])
         return t is not None
 
     def _defer_close_locked(self, sid):
@@ -166,19 +170,20 @@ class SessionStore:
         t.daemon = True
         self._pending[sid] = t
         t.start()
-        print("[%s] [session] sid=%s.. beacon 关闭挂起 %.1fs"
-              % (time.strftime("%H:%M:%S"), sid[:8], self.close_grace), flush=True)
+        log.info("sid=%s.. beacon 关闭挂起 %.1fs", sid[:8], self.close_grace)
         return {"ok": True, "closed": False, "pending": round(self.close_grace, 2),
                 "reason": "beacon"}
 
     def _close_pending(self, sid):
+        after = None
         with self._lock:
             if self._pending.pop(sid, None) is None:
                 return
             s = self._sessions.get(sid)
             # 还有 SSE 队列 = 别的页面还在用（多标签/竞态），别误杀，交给 TTL
             if s is not None and not s.closed and not s.queues:
-                self._close_locked(s, "beacon")
+                _r, after = self._close_locked(s, "beacon")
+        self._release_after_close(after)
 
     def detach_sse(self, sid, q):
         """SSE 断开：只摘队列，会话本身保留到 TTL（会话保持，刷新可复用）。"""
@@ -290,10 +295,20 @@ class SessionStore:
             # 会话（刷新后新页面会认领回去，见模块头注释）
             if reason == "beacon" and self.close_grace > 0:
                 return self._defer_close_locked(sid)
-            return self._close_locked(s, reason)
+            r, after = self._close_locked(s, reason)
+        self._release_after_close(after, r)
+        return r
 
     def _close_locked(self, s, reason):
-        """调用方必须持有 self._lock。"""
+        """会话簿记与队列收尾（调用方必须持有 self._lock）。
+
+        只做快的纯内存部分；引擎侧释放（on_closed 钩子 / soft_clean /
+        MIDI / 引擎全量 close）打包进返回的 after，由调用方在**锁外**经
+        _release_after_close 执行——engine.close()/midi_close() 都是 _post，
+        各要等最长 20s（close 内部还要等 VST UI 线程 60s），持锁做会把
+        所有要会话锁的 /api/* 卡死，页面上就是“切驱动半天没反应”。
+        返回 (result, after)。
+        """
         t = self._pending.pop(s.sid, None)
         if t is not None:
             t.cancel()
@@ -323,48 +338,73 @@ class SessionStore:
                 pass
             self.engine.unsubscribe(q)
 
+        log.info("sid=%s.. close reason=%s sse=%d notes_off=%d midi_slots=%s "
+                 "engine_close_pending=%s（引擎侧释放转锁外执行）",
+                 s.sid[:8], reason, len(queues), len(notes), midi_slots, last)
+        after = {"reason": reason, "midi_slots": midi_slots, "last": last,
+                 "has_hook": self.on_closed is not None}
+        return {"ok": True, "closed": True, **released}, after
+
+    def _release_after_close(self, after, released=None):
+        """执行 _close_locked 打包的引擎侧释放（必须在本模块锁外调用）。
+
+        released（就是 close 结果 dict）原地更新各释放结果。last=True 时
+        关引擎前再查一次会话表：拆锁到执行的间隙可能有新会话接入（比如
+        过期会话被新页面顶替）——这时跳过全量释放，设备/音源留给接手者，
+        等它自己的会话结束时再收，避免把新页面刚连上的驱动关掉。
+        本方法会跑在 sweeper/Timer 线程里：整体兜一层异常，任何一步失败
+        都不许把回收线程打死（回收线程一死，会话就再也不过期了）。
+        """
+        if not after:
+            return
+        try:
+            self._release_after_close_impl(after, released)
+        except Exception:  # noqa: BLE001
+            log.exception("引擎侧释放意外异常（after=%r）", after)
+
+    def _release_after_close_impl(self, after, released):
         # 2) 软清理。顺序：先停复述回弹（echo 可能正在自顾自弹，不停住的话
         #    它会在引擎清理之后又按下新音），再统一停所有挂着的声音
         #    （WebUI、MIDI 设备、复述回弹一视同仁），并按各音自己的 port 补
         #    off 记账——off 随电平帧/近史帧到达页面，卷轴上不会留下无结尾的音。
-        #    session.notes 只覆盖 WebUI 的音，统一走引擎口径才不会漏
-        #    （旧实现逐个 note_off 且固定按 WebUI 记账）。
-        if self.on_closed is not None:
+        if after.get("has_hook"):
             try:
-                self.on_closed(reason)
+                self.on_closed(after.get("reason"))
             except Exception as e:  # noqa: BLE001
-                print("[session] on_closed 钩子失败: %s: %s"
-                      % (type(e).__name__, e), flush=True)
+                log.exception("on_closed 钩子失败")
+                if released is not None:
+                    released["hook_error"] = "%s: %s" % (type(e).__name__, e)
         try:
             self.engine.soft_clean()
-        except Exception as e:      # noqa: BLE001
-            released["soft_clean_error"] = str(e)
-
+        except Exception as e:  # noqa: BLE001
+            log.warning("soft_clean 失败: %s: %s", type(e).__name__, e)
+            if released is not None:
+                released["soft_clean_error"] = str(e)
         # 2.5) 本会话持有的 MIDI 输入设备：随会话释放
         #      （即使还有别的会话存活，也必须关 —— MIDI 绑定在会话+槽位上；
         #        只关本会话认领的槽位，别的会话在另一槽位的设备不受影响）
-        if midi_slots:
+        for sl in after.get("midi_slots") or ():
             try:
-                for sl in midi_slots:
-                    self.engine.midi_close(sl)
-                released["midi_released"] = True
+                self.engine.midi_close(sl)
+                if released is not None:
+                    released["midi_released"] = True
             except Exception as e:  # noqa: BLE001
-                released["midi_error"] = str(e)
-
+                log.warning("midi_close(slot=%s) 失败: %s: %s",
+                            sl, type(e).__name__, e)
+                if released is not None:
+                    released["midi_error"] = str(e)
         # 3) 最后一个会话消失 -> 释放引擎（停止采集 + 卸载 VST + 关闭 ASIO）
-        if last:
-            try:
-                self.engine.close()
-                released["engine_released"] = True
-            except Exception as e:  # noqa: BLE001
-                released["engine_error"] = str(e)
-
-        # 控制台留痕：谁、什么时候、为什么被回收（HTTP 访问日志已关）
-        print("[%s] [session] sid=%s.. close reason=%s sse=%d notes_off=%d midi=%s engine=%s"
-              % (time.strftime("%H:%M:%S"), s.sid[:8], reason, len(queues),
-                 len(notes), released["midi_released"], released["engine_released"]),
-              flush=True)
-        return {"ok": True, "closed": True, **released}
+        if after.get("last"):
+            with self._lock:
+                if self._sessions:
+                    log.info("跳过引擎全量释放：拆锁后已有新会话接入（设备/"
+                             "音源留给接手会话，随它结束时再收）")
+                    return
+            r = self.engine.close()
+            if released is not None:
+                released["engine_released"] = bool(r.get("ok"))
+            if not r.get("ok"):
+                log.warning("引擎全量释放失败: %s", r.get("error"))
 
     # ---------------- 过期清理 ----------------
     def start_sweeper(self):
@@ -381,12 +421,17 @@ class SessionStore:
     def _sweep_loop(self):
         while not self._stop.wait(self.sweep_interval):
             now = time.time()
+            afters = []
             with self._lock:
                 # 只有“无 SSE 连接且超时”的会话才算失联；挂着 SSE 的一直保活
                 stale = [s for s in self._sessions.values()
                          if not s.queues and now - s.last_seen > self.ttl]
                 for s in stale:
-                    self._close_locked(s, "expired")
+                    _r, after = self._close_locked(s, "expired")
+                    afters.append(after)
+            # 引擎侧释放在锁外：持锁做会让并发请求卡到引擎超时为止
+            for after in afters:
+                self._release_after_close(after)
 
     # ---------------- 观测 ----------------
     def stats(self):

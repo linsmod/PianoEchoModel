@@ -472,11 +472,13 @@ const KEY_SIZES = {
 let keySize = 61;
 let keyRange = KEY_SIZES[keySize];
 let engineState = 'closed';
+let appEntered = false;   // 是否已确认进入（enterApp 之后）——加载阶段不 start 流
 let vstLoaded = false;          // 服务端当前是否已加载 VST（USER 槽）
 let vst2Loaded = false;         // MODEL 槽音源是否已加载
 let wantVst = '';               // 用户期望的音源路径（'' = 不要音源）
 let wantVst2 = '';              // MODEL 槽音源路径（'' = 不加载，复述走 USER 槽）
 let midiBusy = false;           // MIDI 切换进行中（此时不要把下拉框重置掉）
+let lastNotReadyHint = 0;       // 上次"音频未就绪"卡片提示时刻（3s 节流用）
 let midiLostNotified = false;   // "MIDI 被接管/释放"只记一次
 // 本页成功接入过 MIDI 的槽位（0/1）：快照据此判断"该槽位是不是被释放/被接管"，
 // 按槽位记账 —— 重试期间两路是先后接入的，单一布尔会把后接的一路误清
@@ -662,14 +664,30 @@ function pickMidi(pref, prefName, devices) {
   return String(devices[0].index);                      // 首次使用 / 设备已换：自动接入
 }
 
-async function get(path) {
-  const r = await fetch(path);
-  return r.json();
+// 请求超时：服务端引擎/UI 线程卡死时 fetch 会无限挂着（"切驱动半天没反应"
+// 的一环）。超时/网络错误统一返回 {ok:false}，走既有的 if (!j.ok) 报错分支，
+// 不抛异常打断调用方。慢操作（VST/模型加载、开关驱动）单独传长超时。
+async function get(path, timeoutMs) {
+  return _fetch('GET', path, null, timeoutMs);
 }
-async function post(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: {'Content-Type': 'application/json'},
-                                body: JSON.stringify(body || {}) });
-  return r.json();
+async function post(path, body, timeoutMs) {
+  return _fetch('POST', path, body, timeoutMs);
+}
+async function _fetch(method, path, body, timeoutMs) {
+  const ms = timeoutMs || 30000;
+  try {
+    const r = await fetch(path, {
+      method,
+      headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+      body: method === 'POST' ? JSON.stringify(body || {}) : undefined,
+      signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined
+    });
+    return await r.json();
+  } catch (e) {
+    const timedOut = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    return { ok: false, error: (timedOut ? '请求超时(' + ms + 'ms)' : '请求失败')
+                        + (e && e.message ? ': ' + e.message : '') };
+  }
 }
 
 function baseNote() { return 12 * (parseInt($('octave').textContent, 10) + 1); }
@@ -1457,7 +1475,15 @@ async function press(note, vel) {
     // 切换/启动过程中按下的键会被服务端拒掉（防爆音），这属于正常情况：只记日志。
     // 真没音源时 VST 卡片的灯本来就是红的，不做任何自动补救。
     if (String(j.error).indexOf('尚未加载') >= 0) cardErr('vst', j.error);
-    else console.warn('note on 被忽略:', j.error);
+    else if (String(j.error).indexOf('音频未就绪') >= 0) {
+      // 流没起来（切驱动后/异常停止）：不提示的话用户只看到"按了没声、卷轴
+      // 也不出音"。驱动卡片亮一次错（3s 节流防连按刷屏）；流恢复后随
+      // 状态帧自动刷掉
+      if (Date.now() - lastNotReadyHint > 3000) {
+        lastNotReadyHint = Date.now();
+        cardErr('driver', 'note 被拒：音频未就绪（流未启动，详见服务端日志）');
+      }
+    } else console.warn('note on 被忽略:', j.error);
   }
 }
 
@@ -1756,18 +1782,24 @@ async function doConnect() {
   const i = +$('devices').value;
   // 服务端 open 只拆驱动：音源实例与 MIDI 都保留（不会 effClose）
   const restorePath = wantVst;
-  const j = await post('/api/open', { index: i });
+  const j = await post('/api/open', { index: i }, 45000);
   if (!j.ok) { cardErr('driver', '连接失败: ' + j.error); return false; }
   localStorage.setItem(LS.dev, String(i));
   setCard('driver', 'ok', '已连接 ' + j.driver.name);
+  // 切换前流在跑的话服务端已自动重启（open 响应带 restart）；失败要让
+  // 用户看见，否则切完"无声 + 卷轴不出音"还以为没切成功
+  if (j.restart && !j.restart.ok) {
+    cardErr('driver', '已连接，但自动重启音频流失败: ' + (j.restart.error || ''));
+  }
   await refreshState();
-  // 注意：这里只 open 不 start —— 用户还没确认进入，别占着驱动开流；
-  // /api/start 挪到了 enterApp()（确认进入后才启动音频流）
+  // 注意：加载阶段（bootstrap）只 open 不 start —— 用户还没确认进入，别占着
+  // 驱动开流；/api/start 挪到了 enterApp()（确认进入后才启动音频流）。
+  // 应用内切换由下面的兜底负责（服务端只对"切换前在跑"的情况自动重启）。
   // 正常情况下音源随设备切换原地保留（服务端只造 mains off + 按新参数重启），
   // 这里只在确实缺失时补加载（vst_load 在 running 时会自动 start）
   if (restorePath && !vstLoaded) {
     setCard('vst', 'busy', '正在加载音源');
-    const v = await post('/api/vst/load', { path: restorePath, slot: 0 });
+    const v = await post('/api/vst/load', { path: restorePath, slot: 0 }, 180000);
     if (v.ok) {
       setCard('vst', 'ok', '已加载音源: ' + v.vst.name);
       buildPrograms(v.vst);
@@ -1779,10 +1811,17 @@ async function doConnect() {
   // MODEL 槽同样补加载（两路互不影响，谁缺补谁）
   if (wantVst2 && !vst2Loaded) {
     setCard('vst2', 'busy', '正在加载 MODEL 槽音源');
-    const v = await post('/api/vst/load', { path: wantVst2, slot: 1 });
+    const v = await post('/api/vst/load', { path: wantVst2, slot: 1 }, 180000);
     if (v.ok) setCard('vst2', 'ok', '已加载音源: ' + v.vst.name);
     else cardErr('vst2', 'MODEL 槽加载失败: ' + v.error);
     await refreshState();
+  }
+  // 应用内切换的兜底：切换前流本来就没起来时（异常停止/更早的失败），
+  // 切完顺手拉起——state 停在 open 的话 note_on 全被"音频未就绪"拒掉
+  if (appEntered && engineState !== 'running') {
+    const s = await post('/api/start', { capture: false }, 45000);
+    if (!s.ok) cardErr('driver', '启动失败: ' + s.error);
+    else engineState = s.state || 'running';
   }
   return true;
 }
@@ -1815,7 +1854,7 @@ async function runCardAction(act) {
       $('mv-msg').textContent = '当前模型加载失败，请选择其他模型';
       mvOpen();
     } else {
-      const r = await post('/api/echo/model', { action: 'load', warmup: true });
+      const r = await post('/api/echo/model', { action: 'load', warmup: true }, 180000);
       if (!r || !r.ok) {
         $('mv-msg').textContent = '加载失败: ' + ((r && r.error) || '未知原因');
         mvOpen();
@@ -1880,7 +1919,7 @@ async function doVstLoad(slot = 0) {
   const path = sel.value;
   if (!path) { cardErr(card, '未选择 VST 插件'); return false; }
   setCard(card, 'busy', '正在加载 VST');
-  const j = await post('/api/vst/load', { path, slot });
+  const j = await post('/api/vst/load', { path, slot }, 180000);
   if (!j.ok) { cardErr(card, 'VST 加载失败: ' + j.error); return false; }
   localStorage.setItem(slot ? LS.vst2 : LS.vst, path);
   if (slot) wantVst2 = path; else wantVst = path;   // 切设备后按它补加载
@@ -1934,7 +1973,8 @@ async function doMidiOpen(slot, auto) {
 }
 
 // ---------------- 下拉选项即操作："关旧的、开新的" ----------------
-// 设备：换设备 -> 服务端 open 内部先 close 旧驱动 -> 开新驱动+启动+恢复音源
+// 设备：换设备 -> 服务端 open 内部先 close 旧驱动 -> 开新驱动（切换前流在跑
+// 则自动重启流）-> 音源/MIDI 原地保留；缺失的由 doConnect 兜底补加载/补 start
 $('devices').onchange = async () => {
   const v = $('devices').value;
   localStorage.setItem(LS.dev, v);
@@ -2353,7 +2393,7 @@ async function bootstrap() {
         const cur = (((j0 || {}).state || {}).model) || {};
         if (cur.ckpt !== savedModel) {
           const r = await post('/api/echo/model',
-                               { action: 'load', path: savedModel });
+                               { action: 'load', path: savedModel }, 180000);
           if (r && r.ok && (await waitReady(savedModel, t0))) return;
           // 只有被明确拒绝（文件没了/契约不符）才清偏好；装到一半失败先保留
           if (!(r && r.ok)) localStorage.removeItem(LS.model);
@@ -2361,7 +2401,7 @@ async function bootstrap() {
           return;                               // 已在用：等到就绪即可
         }
       }
-      const r2 = await post('/api/echo/model', { action: 'load', warmup: true });
+      const r2 = await post('/api/echo/model', { action: 'load', warmup: true }, 180000);
       if (!r2 || !r2.ok) throw new Error((r2 && r2.error) || '模型加载请求失败');
       if (await waitReady('', performance.now())) return;
       // 默认模型也没装上（文件被删/契约不符/超时）：弹出模型窗口让用户切换
@@ -2448,12 +2488,13 @@ async function bootstrap() {
 // 有失败步骤时由用户拍板：「仍要进入」（界面照常连流）或「重试」（整条流程重跑）
 async function enterApp() {
   $('load-actions').classList.remove('show');
+  appEntered = true;
   connectSSE();
   if (!ticking) { ticking = true; requestAnimationFrame(tick); }   // 只跑一个 rAF 循环
   // 确认进入才开音频流（加载阶段只 open 不 start）：
   // 钢琴页只发声，不采集输入（capture=false 只创建输出缓冲）
   if (engineState !== 'running') {
-    const s = await post('/api/start', { capture: false });
+    const s = await post('/api/start', { capture: false }, 45000);
     if (!s.ok) cardErr('driver', '启动失败: ' + s.error);
     else engineState = s.state || 'running';   // 响应里带 state；完整刷新由紧随的 SSE 状态帧完成
   }
@@ -2869,7 +2910,7 @@ async function mvLoad(force) {
 
 async function mvPick(path) {
   $('mv-msg').textContent = '切换中…';
-  const r = await post('/api/echo/model', { path });
+  const r = await post('/api/echo/model', { path }, 180000);
   if (!r || !r.ok) { $('mv-msg').textContent = '失败: ' + ((r && r.error) || ''); return; }
   $('mv-msg').textContent = '加载中…';
   const t0 = Date.now();

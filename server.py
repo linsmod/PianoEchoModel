@@ -29,6 +29,7 @@ server.py -- ASIO -> SSE 服务器（仅 Python 标准库 + numpy）
 """
 
 import json
+import logging
 import os
 import queue
 import re
@@ -37,6 +38,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
 
 from asio_engine import AsioEngine, enumerate_drivers
 from midi_input import enumerate_midi_devices
@@ -48,11 +50,13 @@ from model_index import list_models
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 RECORDINGS_DIR = os.path.join(BASE_DIR, "recordings")
+LOGS_DIR = os.path.join(BASE_DIR, "logs")
 
 COOKIE_NAME = "asio_sid"
 # 会话保持时长：页面关掉/断网后 TTL 内重连复用同一会话，超时才回收全部资源
-# （临时调成 10s 便于观察回收；要恢复改回 60，或用环境变量 ASIO_SESSION_TTL 覆盖）
-SESSION_TTL = float(os.environ.get("ASIO_SESSION_TTL", "10"))
+# （环境变量 ASIO_SESSION_TTL 可覆盖。曾临时调成 10s 观察回收，已恢复 60——
+#   太短时网络抖动/息屏几秒就触发全量回收，页面表现为频繁"会话已结束"）
+SESSION_TTL = float(os.environ.get("ASIO_SESSION_TTL", "60"))
 
 # ---------------- MIDI 时间线落盘（传输停止时一句一档） ----------------
 # 通道区分归属（与页面图例同色）：
@@ -160,6 +164,32 @@ def write_roll_mid(notes, path, meta="", base=None):
         f.write(b"MTrk" + len(data).to_bytes(4, "big") + bytes(data))
     return path
 
+def _setup_logging():
+    """进程级落盘日志：RotatingFileHandler（logs/server.log，5MB×3）+ 控制台。
+
+    以前所有错误只进控制台（HTTP 访问日志还关着），进程窗口一关现场就没了，
+    "切驱动没反应/音符不上卷轴"这类问题无从回查。子模块（asio/session/echo）
+    各自 getLogger，在这里统一挂 handler；handlers 判空防止重复挂载。
+    """
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    root = logging.getLogger()
+    if not any(isinstance(h, RotatingFileHandler) for h in root.handlers):
+        os.makedirs(LOGS_DIR, exist_ok=True)
+        fh = RotatingFileHandler(os.path.join(LOGS_DIR, "server.log"),
+                                 maxBytes=5 * 1024 * 1024, backupCount=3,
+                                 encoding="utf-8")
+        fh.setFormatter(fmt)
+        root.addHandler(fh)
+        sh = logging.StreamHandler()      # 控制台保留：有窗口时仍可直接看
+        sh.setFormatter(fmt)
+        root.addHandler(sh)
+    root.setLevel(logging.INFO)
+
+
+_setup_logging()
+log = logging.getLogger("server")
+
+
 engine = AsioEngine()
 engine.start()
 store = SessionStore(engine, ttl=SESSION_TTL)
@@ -179,7 +209,7 @@ try:
         interval=float(os.environ.get("ECHO_WATCH_SEC", "2")),
         min_interval=float(os.environ.get("ECHO_WATCH_MIN_SEC", "0")))
 except Exception as _e:      # noqa: BLE001
-    print("[inference] 监听 ckpt 失败: %s" % _e, flush=True)
+    log.warning("监听 ckpt 失败: %s", _e)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -242,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8"))
         except Exception:  # noqa: BLE001
             # 坏 JSON 不能当成 {}：以前静默吞掉，请求会被当成“参数全默认”执行
-            sys.stderr.write("[warn] 请求体不是合法 JSON: %r\n" % raw[:200])
+            log.warning("请求体不是合法 JSON: %r", raw[:200])
             return {}
         return body if isinstance(body, dict) else {}
 
@@ -302,6 +332,21 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- GET ----------
     def do_GET(self):
+        # 兜底：处理器抛异常时 BaseHTTPRequestHandler 的默认行为是打 stderr
+        # 后线程退出、客户端只拿到连接中断——这里统一转 500 JSON + 落盘
+        # traceback，前端 fetch 至少能拿到 {"ok": false} 而不是网络错误
+        try:
+            self._do_get_impl()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            raise                       # 连接类异常交给 handle_error 的静默分支
+        except Exception:
+            log.exception("GET %s 处理异常", self.path)
+            try:
+                self._json({"ok": False, "error": "server error"}, 500)
+            except Exception:  # noqa: BLE001
+                pass            # 头已发过/连接已死：再写只会再抛，留给 handle_error
+
+    def _do_get_impl(self):
         path = self.path.split("?", 1)[0]
         sess = self._ensure_session() if self._wants_session(path) else None
         if path in ("/", "/index.html", "/piano", "/piano.html"):
@@ -371,6 +416,20 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- POST ----------
     def do_POST(self):
+        # 兜底理由同 do_GET：坏参数（如 int() 收到非数字）以前直接打死处理
+        # 线程，页面按钮永远停在 busy 态
+        try:
+            self._do_post_impl()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            raise
+        except Exception:
+            log.exception("POST %s 处理异常", self.path)
+            try:
+                self._json({"ok": False, "error": "server error"}, 500)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _do_post_impl(self):
         path = self.path.split("?", 1)[0]
         body = self._read_body()
         sid_in = self._cookies().get(COOKIE_NAME)
@@ -423,11 +482,12 @@ class Handler(BaseHTTPRequestHandler):
             # 手动保存音源配置（chunk）；平时在卸载/切换/退出时也会自动保存
             self._json(engine.vst_save_state(slot=int(body.get("slot", 0))))
         elif path == "/api/mixer":
-            # 混音台：每槽增益/静音 + 复述取音口径 + 闪避开关
+            # 混音台：每槽增益/静音 + 复述取音口径 + 闪避开关 + MASTER 全局推子
             self._json(engine.set_mixer(gains=body.get("gains"),
                                         mutes=body.get("mutes"),
                                         echo_src=body.get("echo_src"),
-                                        echo_duck=body.get("echo_duck")))
+                                        echo_duck=body.get("echo_duck"),
+                                        master=body.get("master")))
         elif path == "/api/note":
             # 弹奏：低延迟路径，不走 engine 命令队列；但按会话记账，
             # 会话结束时由 SessionStore 补发 note_off，避免残音
@@ -601,7 +661,7 @@ class Handler(BaseHTTPRequestHandler):
                 hist, mx = store.engine.note_log_events(0)
             except Exception as e:      # noqa: BLE001
                 hist, mx = [], 0
-                sys.stderr.write("[warn] 按键日志近史失败: %s\n" % e)
+                log.warning("按键日志近史失败: %s", e)
             if hist:
                 self.wfile.write(("data: %s\n\n" % json.dumps(
                     {"kind": "log", "log": hist, "log_seq": mx},
@@ -613,7 +673,7 @@ class Handler(BaseHTTPRequestHandler):
                     {"kind": "echo", "state": echo.state()},
                     ensure_ascii=False)).encode("utf-8"))
             except Exception as e:      # noqa: BLE001
-                sys.stderr.write("[warn] 复述状态初值推送失败: %s\n" % e)
+                log.warning("复述状态初值推送失败: %s", e)
             self.wfile.write(b"retry: 1000\n\n")
             self.wfile.flush()
             last_touch = 0.0
@@ -654,23 +714,26 @@ class Server(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
-        # 浏览器刷新/关闭页面会中断 SSE keep-alive 连接，属正常现象，不刷 traceback
+        # 浏览器刷新/关闭页面会中断 SSE keep-alive 连接，属正常现象，不记日志
         if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
             return
-        super().handle_error(request, client_address)
+        # 其余异常落盘（默认实现只打 stderr，进程一关现场就没了）
+        log.error("处理 %s 请求出错: %s: %s", client_address,
+                  type(exc).__name__, exc, exc_info=True)
 
 
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
     srv = Server(("0.0.0.0", port), Handler)
     store.start_sweeper()
-    print("ASIO SSE server listening on http://127.0.0.1:%d" % port)
-    print("会话保持 TTL=%ds（环境变量 ASIO_SESSION_TTL 可调）" % store.ttl)
-    print("提示：ASIO 驱动多为 32 位 COM 组件，若枚举正常但打不开设备，请改用 32 位 Python。")
+    log.info("ASIO SSE server listening on http://127.0.0.1:%d", port)
+    log.info("会话保持 TTL=%ds（环境变量 ASIO_SESSION_TTL 可调），日志: %s",
+             store.ttl, os.path.join(LOGS_DIR, "server.log"))
+    log.info("提示：ASIO 驱动多为 32 位 COM 组件，若枚举正常但打不开设备，请改用 32 位 Python。")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        print("\nbye")
+        log.info("bye（Ctrl-C 退出，逐个回收会话）")
         # 关闭服务：逐个回收会话（含补 note_off），最后释放引擎
         for s in store.stats()["sessions"]:
             store.close(s["sid"], "server-shutdown")

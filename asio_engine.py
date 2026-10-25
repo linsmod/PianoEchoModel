@@ -19,6 +19,7 @@ asio_engine.py -- 用纯 ctypes 枚举 / 连接 / 采集 ASIO 设备（不依赖
 
 import ctypes
 import hashlib
+import logging
 import os
 import platform
 import queue
@@ -30,6 +31,12 @@ import wave
 from ctypes import wintypes
 
 import numpy as np
+
+# 落盘日志由 server.py 启动时统一配置（RotatingFileHandler + 控制台）；
+# 本模块只负责在关键失败点（引擎/UI 线程超时、命令异常、note 拒绝、驱动
+# 释放失败）留下记录——这些以前只进内存 last_error 或干脆被吞，进程一重启
+# 就无从排查"切驱动没反应/音符不上卷轴"这类问题。
+log = logging.getLogger("asio")
 
 from vst_host import VSTPlugin
 from midi_input import MidiInput, enumerate_midi_devices
@@ -796,6 +803,8 @@ class UIThread(object):
         box, ev = {}, threading.Event()
         self._q.put((fn, box, ev))
         if not ev.wait(timeout):
+            log.warning("UI 线程 %.0fs 无响应（插件界面卡死/Kontakt 正在加载大库？"
+                        "执行的是 %s）", timeout, getattr(fn, "__name__", repr(fn)))
             raise RuntimeError("UI 线程无响应")
         if "e" in box:
             raise box["e"]
@@ -833,6 +842,7 @@ class AsioEngine(object):
         self._thread = None
         self._cmd_q = queue.Queue()
         self._stop_evt = threading.Event()
+        self._busy_cmd = ""       # 引擎线程正在执行的命令（_post 超时日志指认卡点）
 
         self.state = "closed"  # closed / open / running
         self.driver = None
@@ -895,6 +905,7 @@ class AsioEngine(object):
         # 复述播放期间置 True：回写音频写静音（时间基照常推进），防止模型把
         # 自己上轮回弹的声音当输入再转写，auto 模式下形成回声反馈
         self._echo_mute = False
+        self._rec_blk_peak = 0.0   # 最近一块取音总线（Ducker 后）的峰值，喂前端 REC 竖表
 
         # VST 插件（双槽位）：在音频回调（bufferSwitch）内各自处理再混音。
         #   槽 0 = USER：用户弹奏（WebUI + MIDI 键盘，port USER/WEB）
@@ -908,7 +919,7 @@ class AsioEngine(object):
         # 用户跟着弹的音一起吃掉；取音=mix/model 时才有反馈风险，建议开。
         # 走命令队列改（"mixer" 命令），回调里逐块只读
         self._mixer = {"gains": [1.0, 1.0], "mutes": [False, False],
-                       "echo_src": "user", "echo_duck": False}
+                       "echo_src": "user", "echo_duck": False, "master": 1.0}
         # MIDI 输入设备（winmm，见 midi_input.py）：两个独立槽位，可同时各接一路
         self.midis = {}       # slot -> MidiInput
         self.midi_info = {}   # slot -> {"index": int, "name": str}
@@ -1104,10 +1115,13 @@ class AsioEngine(object):
                 continue
             try:
                 handler = getattr(self, "_do_" + name)
+                self._busy_cmd = name          # 供 _post 超时日志指认卡在哪条命令
                 reply["result"] = handler(args)
             except Exception as e:  # noqa: BLE001
+                log.exception("引擎命令 %s 执行异常", name)
                 reply["result"] = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
             finally:
+                self._busy_cmd = ""
                 reply["event"].set()
             # 状态推送：所有状态变更都发生在本线程，执行完顺手推一帧
             if name in _STATUS_CMDS:
@@ -1121,6 +1135,11 @@ class AsioEngine(object):
         reply = {"event": threading.Event(), "result": None}
         self._cmd_q.put((name, args or {}, reply))
         if not reply["event"].wait(timeout):
+            # 引擎线程还卡在上一个 handler 里（ASIO 驱动 / VST UI 线程调用
+            # 本身无超时）：这条命令排不上队，之后的命令也会一个个同样超时。
+            # 必须落盘留痕，否则用户只看到"切驱动没反应"，无从定位。
+            log.warning("引擎命令 %s 等待 %.0fs 超时（引擎线程正忙于: %s）",
+                        name, timeout, self._busy_cmd or "空闲/未知")
             return {"ok": False, "error": "engine 超时"}
         result = reply["result"]
         return result if isinstance(result, dict) else {"ok": bool(result)}
@@ -1191,8 +1210,10 @@ class AsioEngine(object):
         """手动保存音源配置（等价于 DAW 的“保存工程”）。"""
         return self._post("vstsave", {"slot": int(slot)})
 
-    def set_mixer(self, gains=None, mutes=None, echo_src=None, echo_duck=None):
-        """混音台：每槽增益/静音 + 复述取音口径 + 闪避开关。走命令队列，改完推状态帧。"""
+    def set_mixer(self, gains=None, mutes=None, echo_src=None, echo_duck=None,
+                  master=None):
+        """混音台：每槽增益/静音 + 复述取音口径 + 闪避开关 + MASTER 全局推子。
+        走命令队列，改完推状态帧。"""
         args = {}
         if gains is not None:
             args["gains"] = list(gains)
@@ -1202,6 +1223,8 @@ class AsioEngine(object):
             args["echo_src"] = echo_src
         if echo_duck is not None:
             args["echo_duck"] = bool(echo_duck)
+        if master is not None:
+            args["master"] = master
         return self._post("mixer", args)
 
     # ---------------- 音源配置（chunk）落盘 ----------------
@@ -1358,11 +1381,17 @@ class AsioEngine(object):
             slot = self._slot_for_port(port)
             v = self.vsts.get(slot)
             if v is None:
+                log.info("note_on 拒绝 note=%d：尚未加载 VST（%s 槽）",
+                         note, SLOT_NAMES[slot])
                 return {"ok": False,
                         "error": "尚未加载 VST 插件（%s 槽）" % SLOT_NAMES[slot]}
             # 音频链路没就绪（正在连接/切换/启动）时不入队：
             # 这些事件会在恢复后的第一块里一次性弹出，听感就是一串爆音
             if self.state != "running" or not v.running:
+                # 拒掉的音不进按键日志（页面卷轴无从显示）——留一条 INFO
+                # 便于对照"卷轴空白"时刻定位是流没起来而不是推送丢了
+                log.info("note_on 拒绝 note=%d：音频未就绪（state=%s vst_running=%s）",
+                         note, self.state, v.running)
                 return {"ok": False, "error": "音频未就绪"}
             v.note_on(note, velocity, channel)
             self._track_note_on(v, channel, note, port)
@@ -1416,6 +1445,9 @@ class AsioEngine(object):
             # 闪避关（默认放开）时模型播放照常进取音总线——echo_src=user 下没有
             # 反馈问题；mix/model 口径下用户得自己权衡（开了就压，防止自激）
             x = np.zeros(k, dtype=np.float32)
+        # REC 母线本块峰值（Ducker 之后）——前端 REC 竖表画的就是
+        # "模型实际收到"的信号：被压时这里就是 0，表落底
+        self._rec_blk_peak = float(np.max(np.abs(x)))
         p = self._echo_pos
         end = p + k
         if end <= self._echo_cap:
@@ -1749,7 +1781,12 @@ class AsioEngine(object):
                     "state": self.state}
 
         # 只拆自己的驱动：音源（Kontakt 里已加载的库/音色）和 MIDI 键盘都保留，
-        # 它们不依赖这台驱动，重开设备不该把它们一起扔掉
+        # 它们不依赖这台驱动，重开设备不该把它们一起扔掉。
+        # 切换前流在跑（应用内换设备）则记下来：开完新驱动后必须把流重新
+        # start 起来——否则 state 停在 open，note_on 全被"音频未就绪"拒掉
+        # （不发声也不进按键日志，页面表现为切完没反应、卷轴不出现音符）。
+        was_running = self.state == "running"
+        prev_capture = bool(self.capture_inputs)
         self._release_driver(keep_vst=True, keep_midi=True)
         clsid = clsid_from_string(info["clsid"])
 
@@ -1815,8 +1852,21 @@ class AsioEngine(object):
         self.state = "open"
         self.last_error = ""
 
+        restart = None
+        if was_running:
+            # 应用内切换：按新驱动的采样率/块大小重建缓冲、重配插件、重新
+            # 开流（_do_start 全套）。失败不吞：last_error + 落盘 + 状态帧
+            # 都会带出去，页面驱动卡片能看到。
+            restart = self._do_start({"capture": prev_capture})
+            if restart.get("ok"):
+                log.info("切换驱动后自动重启音频流成功（%s）",
+                         self.driver_info.get("name", "?"))
+            else:
+                log.warning("切换驱动后自动重启音频流失败: %s",
+                            restart.get("error"))
         return {"ok": True, "driver": self.driver_info,
-                "input_names": self.input_names, "output_names": self.output_names}
+                "input_names": self.input_names, "output_names": self.output_names,
+                "restart": restart}
 
     def _do_close(self, args):
         """关闭驱动 + 释放该引擎的全部资源（会话结束 / 显式关闭 / 进程退出前）。"""
@@ -1836,12 +1886,17 @@ class AsioEngine(object):
                 if self.state == "running":
                     self.driver.stop()
                     self.driver.dispose_buffers()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                # 以前静默吞掉：驱动半死时 stop 失败、release 再挂，整条引擎
+                # 线程就卡在这里，页面上只看到"切驱动没反应"却无线索
+                self.last_error = "驱动停止失败: %s: %s" % (type(e).__name__, e)
+                log.warning("driver.stop/dispose 失败: %s", self.last_error)
             try:
                 self.driver.release()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                self.last_error = (self.last_error + "; " if self.last_error
+                                   else "") + "驱动释放失败: %s: %s" % (type(e).__name__, e)
+                log.warning("driver.release 失败: %s: %s", type(e).__name__, e)
         self.driver = None
         self.buf_list = []
         self.driver_info = {}
@@ -2513,7 +2568,8 @@ class AsioEngine(object):
         return self._ui_call(run)
 
     def _do_mixer(self, args):
-        """混音台设置：增益 0~1.5、静音开关、复述取音口径。改完推一帧状态。"""
+        """混音台设置：增益 0~1.5、静音开关、复述取音口径、MASTER 全局推子。
+        改完推一帧状态。"""
         if "gains" in args:
             gs = args["gains"]
             self._mixer["gains"] = [max(0.0, min(1.5, float(g)))
@@ -2535,6 +2591,9 @@ class AsioEngine(object):
             self._mixer["echo_src"] = src
         if "echo_duck" in args:
             self._mixer["echo_duck"] = bool(args["echo_duck"])
+        if "master" in args:
+            # MASTER 全局推子：监听母线总增益，与逐槽增益同一量程
+            self._mixer["master"] = max(0.0, min(1.5, float(args["master"])))
         return {"ok": True, "mixer": dict(self._mixer)}
 
     # ---------------- 训练数据采集命令 ----------------
@@ -2788,6 +2847,13 @@ class AsioEngine(object):
                               flush=True)
                 slot_outs[slot] = clean
 
+        # 轨内直出电平（推子前，前端 USER/MODEL 竖表）：每槽跨通道取峰值
+        slot_peak = [0.0, 0.0]
+        for slot in (SLOT_USER, SLOT_MODEL):
+            outs = slot_outs.get(slot)
+            if outs:
+                slot_peak[slot] = float(max(np.max(np.abs(ch)) for ch in outs))
+
         # 复述取音总线（转写/采集吃哪路）：按混音台 echo_src 选，取**过增益前**
         # 的干净信号——混音台管"听到什么"，复述管"模型听到什么"，互不干扰
         src = self._mixer.get("echo_src", "user")
@@ -2808,7 +2874,9 @@ class AsioEngine(object):
         else:
             bus = slot_outs.get(SLOT_USER)
 
-        # 混音：逐槽乘增益/静音再相加（通道数取最大，缺的当静音），写驱动前削波
+        # 混音：逐槽乘增益/静音再相加，再乘 MASTER 全局推子（监听母线总增益，
+        # 只管听到什么——取音总线在增益前已分流，不受它影响），写驱动前削波
+        mg = float(self._mixer.get("master", 1.0))
         if slot_outs:
             nch = max(len(o) for o in slot_outs.values())
             mix = []
@@ -2822,8 +2890,12 @@ class AsioEngine(object):
                         continue
                     a = outs[ci][:n]
                     acc = a * g if acc is None else acc + a * g
-                mix.append(np.zeros(n, dtype=np.float32) if acc is None
-                           else np.clip(acc, -1.0, 1.0).astype(np.float32))
+                if acc is None:
+                    mix.append(np.zeros(n, dtype=np.float32))
+                else:
+                    if mg != 1.0:
+                        acc = acc * mg
+                    mix.append(np.clip(acc, -1.0, 1.0).astype(np.float32))
             vst_outs = mix
 
         # 复述用的滚动缓存：始终按块推进（没有信号时写静音），
@@ -2840,6 +2912,7 @@ class AsioEngine(object):
                 self._echo_push(np.zeros(n, dtype=np.float32))
         except Exception:   # noqa: BLE001  回调里绝不能抛
             pass
+        rec_peak = self._rec_blk_peak   # 本块取音总线（Ducker 后）峰值
 
         # 输出：VST 优先，其次测试音，最后静音
         probe = self._probe
@@ -2932,12 +3005,15 @@ class AsioEngine(object):
         if acc is None:
             # 注意局部 acc 也要一起指过来：下面广播时读的是 acc，不是 self.
             acc = self._bcast_accum = {"rms": rms, "peak": peak,
-                                       "out_rms": out_rms, "out_peak": out_peak}
+                                       "out_rms": out_rms, "out_peak": out_peak,
+                                       "slot_peak": slot_peak, "rec_peak": rec_peak}
         else:
             acc["rms"] = _elem_max(acc["rms"], rms)
             acc["peak"] = _elem_max(acc["peak"], peak)
             acc["out_rms"] = _elem_max(acc["out_rms"], out_rms)
             acc["out_peak"] = _elem_max(acc["out_peak"], out_peak)
+            acc["slot_peak"] = _elem_max(acc["slot_peak"], slot_peak)
+            acc["rec_peak"] = max(acc["rec_peak"], rec_peak)
         if now_m - self._bcast_at < _BCAST_MIN_INTERVAL:
             return
         # 按键日志增量（页面 MIDI 时间线的唯一数据源）随这条流推走：前端不再
@@ -2961,6 +3037,7 @@ class AsioEngine(object):
             "t": round(time.time(), 3),
             "rms": acc["rms"], "peak": acc["peak"],
             "out_rms": acc["out_rms"], "out_peak": acc["out_peak"],
+            "slot_peak": acc["slot_peak"], "rec_peak": acc["rec_peak"],
             "pos": pos, "state": self.state, "notes": notes,
             "notes_by_port": notes_by_port,
             "log": log, "log_seq": mx,
