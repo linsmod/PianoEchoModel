@@ -74,6 +74,12 @@
 15. 重造代价：仅重渲染 f3m* 240 段（其余 2512 段名确定性、内容逐位
     不变 skip）+ pack 重建；作废 runs/acoustic/chroma12_a1（ep36，旧
     pack 内容）。新契约：split_md5=3b7523dd…（登记见 freeze_log）。
+16. **连带事故与加固（升 harness/v0.3）**：首次 pack 重建被 audio_grid
+    的「成品存在且段数完整即跳过」短路（新旧段名集合恰好相同，pack
+    仍是旧内容+旧 trailer），删旧 pack 后重建方才生效；同时暴露
+    `--check` 只对账段名、不查 trailer split_md5 的盲区——已加指纹
+    对账（`check_against_pack`，stale pack 直接报错），口径层改动走
+    H7 升版 v0.2→v0.3 重冻结。
 
 ## -1. P1 口径收口变更声明（报告第 0 节，2026-10-25）
 

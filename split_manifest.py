@@ -137,7 +137,10 @@ def generate(root, ratios=(0.85, 0.05, 0.04, 0.06), seed=1234, pack=None,
            "names_md5": names_md5(names),
            "splits": splits}
     if pack:
-        problems = check_against_pack(man, pack)
+        problems = check_against_pack(man, pack,
+                                      man_md5=file_md5(manifest_path(root))
+                                      if os.path.exists(manifest_path(root))
+                                      else None)
         if problems:
             raise SystemExit("!! manifest 与 pack 不一致：\n  - "
                              + "\n  - ".join(problems))
@@ -196,10 +199,12 @@ def check_structure(man):
     return problems
 
 
-def check_against_pack(man, pack_path):
+def check_against_pack(man, pack_path, man_md5=None):
     """manifest 段集必须与 pack 索引完全一致（补渲染/删段后静默错位的闸，
     R2）。另校验 norm_scope（R3）：trailer 里 norm_scope 的段集 ==
-    train+val。返回问题列表（空 = 通过）。"""
+    train+val；trailer 内嵌 split_md5 与当前 manifest 文件指纹一致
+    （「旧 pack + 新 manifest」的 stale 态直接报错——2026-10-25 返工
+    事故加固：同名段集下段名对账抓不到，指纹对账能）。返回问题列表。"""
     import packio
     problems = check_structure(man)
     if problems:
@@ -221,6 +226,12 @@ def check_against_pack(man, pack_path):
             problems.append(
                 "norm_scope 段集与 manifest train+val 不一致（R3）：scope 多 %s… "
                 "少 %s…" % (sorted(sc - tr_va)[:3], sorted(tr_va - sc)[:3]))
+        t_md5 = scope.get("split_md5")
+        if t_md5 and man_md5 and t_md5 != man_md5:
+            problems.append(
+                "pack trailer 内嵌 split_md5=%s… 与当前 manifest=%s… 不一致"
+                "（pack 按旧切分构建；重建前先删旧 pack）"
+                % (t_md5[:8], man_md5[:8]))
     return problems
 
 
@@ -269,7 +280,8 @@ def main():
         man = load(root)
         problems = check_structure(man)
         if args.pack and os.path.exists(pack):
-            problems += check_against_pack(man, pack)
+            problems += check_against_pack(
+                man, pack, man_md5=file_md5(manifest_path(root)))
         if args.audit_norm and args.pack and os.path.exists(pack):
             ok, msg = audit_norm_scope(man, pack)
             print("norm_scope 审计：%s" % msg)
