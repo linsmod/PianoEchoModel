@@ -42,6 +42,29 @@ McNemar 链：ep40→80 b=216/c=356 **p≈0**（显著）；ep80→113 b=254/c=2
 
 **harness**：v0.5（冻结于 a782c66，freeze_log 五版连续）。
 
+## 0.5 交接快照（2026-10-25 晚更新，接手先读这段）
+
+- **B1 已完成**：结论=现行 decode 配置即网格最优、off 短板结构性、
+  无口径改动（详见下文「B 结果」+ 合规说明 §-2 批次 22；
+  提交 `1e1c4b3`/`50520cc`）。
+- **任务 A 进行中**：`chroma12_b1_s2345` 臂训练中。**该进程随发起
+  会话中断而停**——但 `last.pt` 每轮落盘，续跑命令（原命令 + `--resume`）：
+
+```powershell
+H:\Python\Python310\python.exe train_bridge.py --root dataset/chroma12 --pack F:\packs\chroma12.pack --proxy runs/acoustic/chroma12_a1/best.pt --tag chroma12_b1_s2345 --seed 2345 --mask_min 1.0 --dur_over_w 1.0 --epochs 130 --patience 15 --resume
+```
+  （--epochs 绝对值 130 不变；轮数先验：b1（seed 1234）128 轮早停、
+  best ep113；速率 ~115-120s/轮 wall，train.log 带 [elapsed] 戳可核。
+  s2345 轨迹贴 b1 同轮曲线：ep15 val evF1 0.267 vs b1 0.264。）
+- **A 后续**：s2345 完 → 起 `chroma12_b1_s3456`（同命令换 tag/seed）→
+  两臂 eval（dev_test 全量，命令见任务 A）→ `python _seed_ci.py`
+  出三种子 mean±CI 表 → 回写「A 结果」+ 合规说明 §-2 续编号 23。
+- **B2 待跑**（命令见任务 B，GPU 串行排在 A 后）。
+- **C1 已实现待消融**：`train_bridge --low-w`（git 50520cc，默认 0=关闭）。
+  冒烟：w2.5 时低音窗期望占比 45.7%→51.3%。**先验警示**：训练段低音
+  起音占比均值已达 0.449——低音短板非数据稀缺所致，loww2 收益可能
+  有限；若无效且 low 差距阻塞门槛，按 C2 升数据集版本评估。
+
 ## 任务 A：多种子方差刻画（先做，~6h GPU）
 
 **为什么**：R11 正式宣称须 ≥3 seeds；当前全部结论是单种子；scale12h
