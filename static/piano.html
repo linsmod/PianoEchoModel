@@ -2404,13 +2404,12 @@ async function bootstrap() {
       const r2 = await post('/api/echo/model', { action: 'load', warmup: true }, 180000);
       if (!r2 || !r2.ok) throw new Error((r2 && r2.error) || '模型加载请求失败');
       if (await waitReady('', performance.now())) return;
-      // 默认模型也没装上（文件被删/契约不符/超时）：弹出模型窗口让用户切换
+      // 默认模型也没装上（文件被删/契约不符/超时）：不弹窗打断进入——
+      // 失败原因留在 mv-msg（开模型窗口可见），卡片红灯/未加载态自己会亮
       $('mv-msg').textContent = '默认模型加载失败，请选择其他模型';
-      mvOpen();
     } catch (e) {
       setStep('echo', 'warn', String((e && e.message) || e));
       $('mv-msg').textContent = '模型加载失败，请选择其他模型';
-      mvOpen();
     }
   })();
 
