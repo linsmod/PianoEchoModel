@@ -68,12 +68,13 @@ def load_reference(ckpt, stats=None, hop_ms=None):
 
 
 # ---------------------------------------------------------------- 通用加载
-def load_submission_runner(runner_dir):
+def load_submission_runner(runner_dir, ckpt_dir=None):
     """加载提交包 runner/：按 runner_spec.json 声明的入口动态 import。
 
     spec: {"entry": "runner.py", "loader": "load"}——entry 相对 runner_dir，
-    loader 是模块级工厂 `load(ckpt_dir) -> runner`。返回 runner 实例；
-    spec 缺失/入口不存在/spec 之外的文件不可导入都直接抛 ValueError
+    loader 是模块级工厂 `load(ckpt_dir) -> runner`。ckpt_dir 显式给出时
+    覆盖 spec（盲测/多 seed：评测器把工厂指到具体 ckpt/<seed>/ 目录）。
+    返回 runner 实例；spec 缺失/入口不存在/无 infer 都直接抛 ValueError
     （pk_intake 捕获后驳回，不给「静默跑了个默认实现」的空间）。
     """
     runner_dir = runner_dir if os.path.isabs(runner_dir) \
@@ -97,8 +98,10 @@ def load_submission_runner(runner_dir):
     factory = getattr(mod, loader, None)
     if not callable(factory):
         raise ValueError("入口 %s 没有 %s()（CR2 工厂）" % (entry, loader))
-    ckpt_dir = spec.get("ckpt_dir") or "../ckpt"
-    runner = factory(os.path.normpath(os.path.join(runner_dir, ckpt_dir)))
+    real_ckpt = ckpt_dir or spec.get("ckpt_dir") or "../ckpt"
+    if not os.path.isabs(real_ckpt):
+        real_ckpt = os.path.normpath(os.path.join(runner_dir, real_ckpt))
+    runner = factory(real_ckpt)
     if not callable(getattr(runner, "infer", None)):
         raise ValueError("runner.infer(pcm, sr) 不存在（CR2 接口）")
     return runner

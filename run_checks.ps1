@@ -19,6 +19,7 @@ $tests = @(
     "test_gain_sig_mismatch.py",      # 红线6：渲染标定不一致告警
     "test_eval_coverage.py",          # 红线7：eval 覆盖率/空值显式（R9）
     "test_pk_intake.py",              # 红线9：H2 提交准入五查（CR2 桩 runner）
+    "test_pk_blind_eval.py",          # 红线10：H4 盲测反馈裁剪不泄漏
     "test_golden_parity.py",          # 红线8：金标准逐位一致（R7）
     "test_determinism_smoke.py",      # R15：同 seed 两次训练 history 一致
     "test_echo_bridge.py"             # 线上链路（server+echo_bridge）不破坏
