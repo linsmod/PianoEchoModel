@@ -859,7 +859,7 @@ function rollNewPhrase(now) {       // 新起一句（仅换归档缓冲，不�
   rollPhrase.length = 0;
   rollPhraseEchoId = null;          // 这句还没配上复述批（配上了记批 id）
   rollPhraseStart = now;
-  rollSetState('演奏中…');
+  // 不写"演奏中…"之类进行时状态：卷轴画面（音符/REC框/批次色块）就是进行时
 }
 function rollTouch(now) {           // 有新活动
   if (!rollActive) {
@@ -1024,7 +1024,7 @@ async function rollSave() {
                 cnt.midi,
         });
         if (j && j.ok) {
-          rollSetState('已存 ' + (j.path || '').split(/[\\/]/).pop() +
+          rollSetState('已存 ' + shortName(j.path) +
                        (p.why ? '（' + p.why + '）' : ''));
         } else {
           rollSetState('保存失败: ' + ((j && j.error) || ''));
@@ -1037,10 +1037,21 @@ async function rollSave() {
     rollSaving = false;
   }
 }
-// 状态栏：一句话 + 最近一次模型结果存档（模型那批另存一个文件）
+// 状态栏：只报**事件结果**（落盘了什么），不报进行时——正在发生的事
+// （弹奏/停手/回放）卷轴画面本身已在表达，文字重复只会滞后打架。
+// 两段各自带 rid（文件名去日期/后缀），排查直接从状态条复制 rid 搜三份文件。
+let rollStateMsg = '';
+function shortName(p) {
+  return String(p || '').split(/[\\/]/).pop()
+    .replace(/^\d{6}_/, '').replace(/\.mid$/, '');
+}
 function rollSetState(msg) {
+  rollStateMsg = msg || '';
+  paintRollState();
+}
+function paintRollState() {
   const parts = [];
-  if (msg) parts.push(msg);
+  if (rollStateMsg) parts.push(rollStateMsg);
   if (rollStateModel) parts.push(rollStateModel);
   $('roll-state').textContent = parts.join(' · ') || '弹一个音开始';
 }
@@ -1327,8 +1338,10 @@ function rollBatchArchive(batch) {
   }).then(j => {
     if (j && j.ok) {
       batch.path = j.out;
-      rollStateModel = '模型已存 ' + String(j.out || '').split(/[\\/]/).pop();
-      rollSetState('');
+      // 只更新模型段、不清 msg：up 那段（"已存 <rid>-up-Nn"）可能还在显示，
+      // 两条事件各自保留（通常同 rid，拼起来一眼看出三份齐了）
+      rollStateModel = '模型已存 ' + shortName(j.out);
+      paintRollState();
     }
   }).catch(e => { console.warn('[echo] 复述结果存档失败:', e); });
 }
