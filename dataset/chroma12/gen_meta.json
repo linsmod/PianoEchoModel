@@ -1,0 +1,47 @@
+{
+  "generator": "gen_chroma12_dataset.py",
+  "generator_md5": "2ee766e6b315890702726adcec877be9",
+  "command": "gen_chroma12_dataset.py --out dataset/chroma12 --workers 20",
+  "args": {
+    "out": "dataset/chroma12",
+    "seed": 12,
+    "hop_ms": 6.0,
+    "sr": 48000,
+    "workers": 20,
+    "force": false,
+    "vst_path": null,
+    "vst_flush_sec": 2.0,
+    "scale": "",
+    "dry_run": false,
+    "audit": false,
+    "root": ""
+  },
+  "git": {
+    "repo": "PianoLLM",
+    "rev": "f1d4742c4af7c1c9026aee7da173d2ecb38ee2fb",
+    "dirty": false,
+    "unknown": false
+  },
+  "n_segments": 2752,
+  "seg_counts": {
+    "F1": 700,
+    "F2": 420,
+    "F3": 240,
+    "F4": 500,
+    "F5": 350,
+    "F6": 380,
+    "F7": 90,
+    "F8": 60
+  },
+  "scenario_table": {
+    "F1": "mono",
+    "F2": "chord",
+    "F3": "sweep",
+    "F4": "repress",
+    "F5": "mix",
+    "F6": "chaos",
+    "F7": "silence",
+    "F8": "pedal"
+  },
+  "created_at": "2026-10-25T00:44:27Z"
+}
