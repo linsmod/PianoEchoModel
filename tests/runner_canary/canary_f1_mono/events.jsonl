@@ -1,0 +1,10 @@
+{"status": "note_on", "note": 60, "velocity": 70, "sample": 4800}
+{"status": "note_off", "note": 60, "velocity": 0, "sample": 15360}
+{"status": "note_on", "note": 64, "velocity": 82, "sample": 21120}
+{"status": "note_off", "note": 64, "velocity": 0, "sample": 31680}
+{"status": "note_on", "note": 67, "velocity": 90, "sample": 37440}
+{"status": "note_off", "note": 67, "velocity": 0, "sample": 48960}
+{"status": "note_on", "note": 62, "velocity": 76, "sample": 53760}
+{"status": "note_off", "note": 62, "velocity": 0, "sample": 64320}
+{"status": "note_on", "note": 65, "velocity": 88, "sample": 70080}
+{"status": "note_off", "note": 65, "velocity": 0, "sample": 81600}

@@ -1,0 +1,6 @@
+{"status": "note_on", "note": 60, "velocity": 80, "sample": 7200}
+{"status": "note_off", "note": 60, "velocity": 0, "sample": 50400}
+{"status": "note_on", "note": 64, "velocity": 78, "sample": 7680}
+{"status": "note_off", "note": 64, "velocity": 0, "sample": 50880}
+{"status": "note_on", "note": 67, "velocity": 82, "sample": 8160}
+{"status": "note_off", "note": 67, "velocity": 0, "sample": 51360}

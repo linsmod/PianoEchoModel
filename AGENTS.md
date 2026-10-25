@@ -192,6 +192,9 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `decode_profile.json` | **解码配置单一来源（R22）**：rounds/commit/init/on_rel/off_rel/agg_win/min_on/min_off/tol_*。线上 echo_bridge、离线 eval、CLI 三处默认值同源；改动须双库同步并记录到报告第 0 节 |
 | `gain_config.py` / `gain_config.json` | 全局渲染增益标定：py 是接口+标定入口（`--calibrate` 实测并写回 json），json 是标定数据（ref_peak/target_peak/gain/标定内容/VST/时间）。渲染统一乘 `gain_config.GAIN`；换 VST 或改插件参数后必须重标；**换标定 = 换数据集版本**（CR3） |
 | `run_checks.ps1` | **一键检查（R18）**：红线测试全量 + pk_contract/decode_profile 指纹 + split manifest/norm_scope 审计 + thr_note 存在性；提交前必须全绿 |
+| `pk_intake.py` | **H2 提交准入（委员会动作，P2）**：OM1 结构/逐 seed 契约（stage/hop/thr_note/gain_sig 对账/harness pin）/CR6 decode 信封静态扫描/canary 实跑（格式/取值域/延迟粗筛 + F1 功能性）/CR7 data_manifest；intake 记录版本化写 `F:\ModelPK-chroma12v1\intake\`；本队提交同通道自检（dogfood） |
+| `pk_runner.py` | **CR2 推理接口契约（内容定义 §4.1）**：`load(ckpt_dir)->runner` / `runner.infer(pcm,sr)->{ok,events,latency_ms}`；参考适配包 `inference.PianoInference`，通用加载器按 `runner/runner_spec.json` 动态 import 第三方 runner；`validate_events` 取值域校验。torch 只经 load 边界进入 |
+| `tests/runner_canary/` | **公开 canary 探针段（H2，委员会资产可入 git；非盲测）**：F1/F2/F7 三段确定性合成（纯音+衰减，`_make_canary.py` 重生成；sha256 清单 `canary_manifest.json`，改动须走变更流） |
 | `test_denoise_proto.py` | R19 红线：`denoise` 提交口径单测（无数据/无硬件）——pos 不写负例、aux 不写可见 MIDI、rounds=1 前向次数 |
 | `test_thr_calibration.py` | R19 红线：0.5 直出 F1 必须劣于扫描阈值（守护 R16 校准义务） |
 | `test_f16_feature_parity.py` | R19 红线：训练/推理特征 f16 口径一致 |
@@ -199,6 +202,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `test_packio_roundtrip.py` | R19 红线：pack 写读往返 + 掉电对账可恢复 |
 | `test_gain_sig_mismatch.py` | R19 红线：渲染标定不一致告警 |
 | `test_eval_coverage.py` | R19 红线：eval 覆盖率/空值显式（R9 全错 fixture） |
+| `test_pk_intake.py` | R19 红线：提交准入五查（H2）——纯 numpy CR2 桩 runner 走通 canary 全链（接口对第三方开放）+ 5 类负例驳回（schema/gain_sig/vault 引用/事件越域/零检出） |
 | `test_golden_parity.py` | R19 红线：金标准逐位一致（R7；夹具在 `tests/golden/`） |
 | `test_determinism_smoke.py` | R15：同 seed 两次 2ep 训练 history 逐位一致 |
 
@@ -243,7 +247,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `audio_feats.py` | 纯 numpy 音频前端：`log_mel` / `log_cqt` |
 | `audio_grid.py` | 离线 CQT 网格（3 bin/半音）、`keyenv()` 逐键包络、`--build-cache`；`--build-cache --pack` 收尾把归一化统计（295 bin 网格 mean/std + **mel/cqt 输入特征统计**）**只嵌进 pack trailer**（2026-10-24 起不再写 `cache/norm.json`，`--cache` 参数废弃仅兼容签名） |
 | `cqt_spectrum.py` | CQT 频谱核心（常量 Q 核 + 分组矩阵 + 抽取），被 `audio_grid` 复用 |
-| `make_submission.py` | **提交包组装（R24）**：`submission_<队名>_<日期>/`（ckpt×seeds + manifest、decode_profile、v2 echo_gap、report 骨架、code_sha.txt） |
+| `make_submission.py` | **提交包组装（R24/OM1）**：`submission_<队名>_<日期>/`（`ckpt/<seed>/best.pt+manifest` ×N + `runner/`（CR2 参考适配+环境声明）+ decode_profile + data_manifest（CR7，无外部数据显式 null）+ v3 echo_gap + report 骨架 + code_sha 含 harness pin）；组完用 `pk_intake.py` 同通道自检 |
 | `dataset_torch.py` | torch Dataset（整段/滑窗、变长 collate、pad_mask） |
 | `model.py` | `PianoSoundLLM`：4 头 + 可选音频分支与 aux 头 |
 | `echo_loss.py` | ECHO 模型 4 头掩码损失（note/onset/dur/velocity/pedal，pos_weight + dur_over 未 close 惩罚；2026-10-25 自 stageA_loss 收敛，掩码课程 make_masks/sample_rate 随 train_stageA 退役） |

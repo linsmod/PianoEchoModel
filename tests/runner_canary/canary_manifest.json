@@ -1,0 +1,22 @@
+{
+  "purpose": "CR2 提交准入 canary 探针段（H2；公开资产，非盲测）",
+  "sr": 48000,
+  "seed": 20261025,
+  "segments": {
+    "canary_f1_mono": {
+      "events.jsonl": "fd343a716b342f0dfc4959d5108cfa1a6bef7db5a3dbc2389be6f77676649292",
+      "meta.json": "a1399258ffd9e60895c0a35f1a7217b6f3076790baf4f14be0802369e35be477",
+      "out.wav": "02a1f14c88dc81be09b308d39efd30382b018a15c20d2dec2d74a75a44b5797b"
+    },
+    "canary_f2_chord": {
+      "events.jsonl": "bc65128bc42ed3f8ca910d9b155e9fb354271c37e86f49ceb7811d0bb54d9829",
+      "meta.json": "d1d0130fd3711920d532f6383178e9faa021e5057f664be7d426d1a1255155e0",
+      "out.wav": "a19b111c485b10368b281f1c02b4c27e154139e7c411b9bd1f944bed98a15d83"
+    },
+    "canary_f7_silence": {
+      "events.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "meta.json": "04d4e37e5661d540503c130144a361fc9edad1133135862feb931ea856df0c09",
+      "out.wav": "57ff194a5ff858d03876be396d193f393971cc131f1b7ba05ab96a1c27d95255"
+    }
+  }
+}
