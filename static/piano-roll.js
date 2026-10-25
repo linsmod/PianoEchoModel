@@ -9,8 +9,8 @@
 //    noteBox），消除原 drawRoll 中散落各处的 g.x(...) / rollEnd(...) / rollBox(...) 重复计算。
 //  - 图例对应的 5 个 section 各自独立成方法：
 //      _drawNotes      → WebUI（蓝）+ MIDI 设备（绿）
-//      _drawBatches    → 模型输出（每批一色）
-//      _drawListen     → 模型REC + 停手判定
+//      _drawBatches    → MODEL OUTPUT
+//      _drawListen     → MODEL INPUT + 停手判定
 //
 // 用法（piano.html）：
 //   <script src="piano-roll.js"></script>
@@ -97,8 +97,8 @@ class RollRenderer {
     this._drawPitchRows();
     this._drawPredictionBg();
     this._drawGrid();
-    this._drawListen(state.listen);              // 图例: 模型REC + 停手判定
-    this._drawBatches(state.preds);              // 图例: 模型输出（每批一色）
+    this._drawListen(state.listen);              // 图例: MODEL INPUT + 停手判定
+    this._drawBatches(state.preds);              // 图例: MODEL OUTPUT
     this._drawTimeScale();
     this._drawNoteNames();
     this._drawNotes(this.rects);                 // 图例: WebUI + MIDI 设备
@@ -156,7 +156,7 @@ class RollRenderer {
     return pat;
   }
 
-  // 图例: 输入(实际弹奏) + 模型REC + 停手判定
+  // 图例: USER PLAY + MODEL INPUT + 停手判定
   //  三段边框虚线统一同一样式（同色 rgba(rgb,.5) + 同 dash [3,3]）。
   //  INPUT 区：这次实际弹奏的音符占用宽度（含按住没抬起的开放音符）——虚线框；
   //           斜线只铺在 INPUT 内、REC 左边界以左的部分（不算满），避免被 REC 半透明纯色透出。

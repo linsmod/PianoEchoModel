@@ -71,7 +71,7 @@
      DAW 通道条式：垂直电平表 + 垂直推子并排；宽度自适应内容不铺满。
      头带颜色与卷帘语义同源：USER=蓝（弹奏音）、MODEL=紫（模型回弹音）、
      MASTER=绿（输出） */
-  .panel.tracks { display: flex; gap: 12px; align-items: stretch; flex-wrap: wrap; padding: 0;
+  .panel.tracks { display: flex; gap: 12px; align-items: stretch; flex-wrap: wrap; padding: 10px 12px;
                   justify-content: center; }
   /* MIDI 设备卡与 LLM 模型卡不单列：分别并进 USER / MODEL 轨
      （弹奏信号本来就是 USER 轨的输入、回弹是 MODEL 轨的信号源） */
@@ -411,7 +411,7 @@
            -webkit-tap-highlight-color: transparent; }
     h1 { font-size: 16px; margin: 0 0 10px; gap: 10px; }
     .panel { padding: 10px; margin-bottom: 10px; }
-    .panel.tracks { flex-direction: column; align-items: stretch; }
+    .panel.tracks { flex-direction: column; align-items: stretch;padding: 0%; }
     .strip { flex: none; }
     .strip-cfg { min-width: 0; }
     /* 长设备名/插件名在窄列里截断，别把卡片撑出屏；自绘控件同保底宽 */
@@ -673,9 +673,9 @@
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>WebUI</span>
       <span class="rl"><i class="sw midi"></i>MIDI 设备</span>
-      <span class="rl"><i class="sw pred-full"></i>模型输出（每批一色）</span>
-      <span class="rl" title="输入区：这次实际弹奏的音符占用宽度（含按住没抬起的开放音符），无填充、只虚线——它随你弹的多寡伸缩；模型 REC 窗是从它右端切出的最大 seconds 子窗"><i class="sw input"></i>输入(实际弹奏)</span>
-      <span class="rl" title="模型REC区：从输入区右端切出的、最大 seconds 宽的窗口（淡填充 + 虚线）——真正送进模型复述的那段；实际弹不够 seconds 时它就只等于已弹的那段，不会画一整段空 REC；淡虚线 = 还在弹，实一点的虚线 = 已冻结（真提交）"><i class="sw eat"></i>模型REC</span>
+      <span class="rl"><i class="sw pred-full"></i>MODEL OUTPUT</span>
+      <span class="rl" title="输入区：这次实际弹奏的音符占用宽度（含按住没抬起的开放音符），无填充、只虚线——它随你弹的多寡伸缩；模型 REC 窗是从它右端切出的最大 seconds 子窗"><i class="sw input"></i>USER PLAY</span>
+      <span class="rl" title="MODEL INPUT区：从输入区右端切出的、最大 seconds 宽的窗口（淡填充 + 虚线）——真正送进模型复述的那段；实际弹不够 seconds 时它就只等于已弹的那段，不会画一整段空 REC；淡虚线 = 还在弹，实一点的虚线 = 已冻结（真提交）"><i class="sw eat"></i>MODEL INPUT</span>
       <span class="rl" title="停手判定区：REC区右边紧挨着的安静段（不填色、只虚线）——最后一个音（含松手）后停满 auto_gap 才提交复述；REC框 + 判定框 = 真正提交的整段"><i class="sw stop"></i>停手判定</span>
     </div>
     <div class="roll-now">▼ 渲染位置</div>
@@ -1083,7 +1083,7 @@ const rollRects = [];                    // 本句所有音 {note,t0,t1,vel,src,
 // → 没有新起音超过 auto_gap（与复述触发的同一判定，不变）即 mark 冻结 →
 // 下一个起音撤销上一个、开新窗。卷轴上同时只有一个：滑动的或上个冻结的。
 // 仅是标记：画不画由音符事件决定；是否真提交由 LLM 复述开没开决定。
-// 画出来是**两个紧挨的框**（见 drawRoll）：模型REC区 = [左缘, t1]（送进模型
+// 画出来是**两个紧挨的框**（见 drawRoll）：MODEL INPUT区 = [左缘, t1]（送进模型
 // 的那段，右缘到最后一个音为止）+ 停手判定区 = [t1, 提交点/now]（REC区之外
 // 右边紧挨的安静段）。两者拼接 = 真提交段 [提交点-seconds, 提交点]。
 // t0/t1 = 段内首/末用户音时刻（墙钟 ms）；notes = 段内音 "note|src" -> {t0,t1}

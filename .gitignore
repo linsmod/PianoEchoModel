@@ -17,5 +17,8 @@ vst_state
 # R2/R1：切分清单与生成元信息是哈希封存的共享契约，必须入库（wav/特征仍忽略）
 !dataset/*/split_manifest.json
 !dataset/*/gen_meta.json
+# CR7：外部数据申报与说明入库可审计（数据本体仍忽略）
+!dataset/hands_ext/README.md
+!dataset/hands_ext/data_manifest.json
 submissions
 logs/
