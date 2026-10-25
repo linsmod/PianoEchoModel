@@ -182,7 +182,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 
 | 脚本 | 用途 |
 |---|---|
-| `pk_contract.py` | **PK 共享契约常量（H7 版本发布制，当前冻结 harness/v0.1）**：HOP_MS=6/TOL=50ms/SCHEMA_VERSION（echo_gap/v3）/HARNESS_VERSION/SEEDS/数据集下限/SCENARIOS（F1–F8）/CR4 指标常量（CHORD_WIN_MS=30/HELD_MIN_MS=300/分层桶）+ 文件指纹/env/git 助手 + `check_hop_ms` 硬闸 + `load_profile`（R20）。改常量 = 走规范 §5.2 变更流 + harness 版本重发布 |
+| `pk_contract.py` | **PK 共享契约常量（H7 版本发布制，当前冻结 harness/v0.2）**：HOP_MS=6/TOL=50ms/SCHEMA_VERSION（echo_gap/v3）/HARNESS_VERSION/SEEDS/DATASET_MIN（chroma12 覆盖下限 CR3 §2.2）/SCENARIOS（F1–F8）/CR4 指标常量（CHORD_WIN_MS=30/HELD_MIN_MS=300/分层桶）+ 文件指纹/env/git 助手 + `check_hop_ms` 硬闸 + `load_profile`（R20）。改常量 = 走规范 §5.2 变更流 + harness 版本重发布 |
 | `pk_stats.py` | **附录 A 指标唯一实现（A.1–A.10）**：事件匹配（\|Δt\| 升序贪心、off 只在 on 已配对键上评）、汇总/覆盖率（None 显式）、bootstrap 95% CI、McNemar（CLI：`pk_stats.py a.json b.json`）、失败案例归因标签；CR4 增补 reattack_rate/和弦完整率/F7 幻觉率/Δt p95（事件池）/分层 F1（strata 块，评测器直接产出，禁参赛方后处理分层）+ per_scenario 逐族块。线上 `_gap` 与离线 eval 都委托它（R6/R7/R9/R11/CR4） |
 | `split_manifest.py` | **切分单一权威（R2）**：生成/校验 `<root>/split_manifest.json`（train/val/calib/dev_test 段名清单，探针 p* 恒归 dev_test）；`--pack` 强对账段集；`--check --audit-norm` 做 R3 norm_scope 审计。训练侧与 eval 全部读它，缺失/不一致直接报错 |
 | `packio.py` | PACKv01 单文件读写：`PackWriter`（**唯一写入口**：续传对账/每段双 flush/结构自检）+ `PackReader`（mmap 视图）；trailer 可**内嵌整包 norm**（hop/mean/std/gain_sig/norm_scope，随 pack 走，训练/推理不用再找 cache/norm.json），`stamp_norm()` 给旧 pack 补录（只重写尾部 JSON）；`pack_dataset()` 是旧 cache 目录模式（npz+features.npz）的适配层 |

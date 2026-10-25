@@ -1,8 +1,40 @@
 # PK 合规改造说明（PianoLLM @ 9bfcec3 → 合规化改造）
 
-- 日期：2026-10-24（v2 合规改造）／2026-10-25 增补 P1 口径收口（schema v3）
-- 依据：《docs/PK_规范_v1.0.md》（R1–R24）、《docs/PK_运作手册_v1.0.md》、《docs/PK_评比评测报告模板_v1.0.md》、《docs/PK_chroma12_内容定义_v1.0.md》（CR4）、《docs/PK_chroma12_harness建设方案_v1.0.md》（P1/H7）
+- 日期：2026-10-24（v2 合规改造）／2026-10-25 增补 P1 口径收口（schema v3）＋P2 harness 主体（harness/v0.2）
+- 依据：《docs/PK_规范_v1.0.md》（R1–R24）、《docs/PK_运作手册_v1.0.md》、《docs/PK_评比评测报告模板_v1.0.md》、《docs/PK_chroma12_内容定义_v1.0.md》（CR3/CR4/CR7/CR9）、《docs/PK_chroma12_harness建设方案_v1.0.md》（P1/P2、H2–H7）、《docs/PK_chroma12_运作模式_v1.0.md》（OM1/OM2/OM6）
 - 范围：本仓库（PianoLLM 队）侧的全部 P0 代码/数据改造；委员会流程项（W0.x/W1.x 中需要主席/对方的动作）与下一轮数据扩量（R4/R5）单列于文末「待办」。
+
+## -2. P2 harness 主体变更声明（报告第 0 节，2026-10-25）
+
+> harness 方案 §5 P2 完成，冻结 **harness/v0.2**（git tag harness-v0.2）：
+
+1. **CR2 接口落地**：`pk_runner.py`——`load(ckpt_dir)->runner` /
+   `runner.infer(pcm,sr)->{ok,events,latency_ms}` 参考适配（包
+   `inference.PianoInference`）+ 按 `runner/runner_spec.json` 动态加载
+   第三方 runner + 事件取值域校验。torch 只经 load 边界进入。
+2. **H2 提交准入 `pk_intake.py`**：OM1 结构 / 逐 seed 契约（含 gain_sig
+   对账、harness pin）/ CR6 decode 信封静态扫描（vault 路径=驳回）/
+   canary 实跑（`tests/runner_canary/` F1/F2/F7 三段公开探针：格式、
+   取值域、延迟粗筛、F1 段功能性 recall≥0.5）/ CR7 data_manifest。
+   intake 记录版本化写委员会侧。红线 9。
+3. **H4 盲测评测 `pk_blind_eval.py`**：CR2 喂段 → pk_stats v3 → 双 json：
+   委员会完整版（vault）+ 参赛侧聚合-only（OM2 白名单 `FEEDBACK_KEYS`，
+   无 rows/worst/strata/段名）；逐族 McNemar vs 参考；`exact_coinc`
+   背题检测载体。红线 10。**夹具全用中性段名，b* 只存 vault。**
+4. **H5 榜单 `pk_registry.py`**：族×指标矩阵 + CR5 门槛列（参考−容许带
+   + F1 mono ≥0.93 不回退锚）+ Holm 校正（CR9）+ 版本化追加（同秒冲突
+   递增后缀——修掉了同秒覆盖隐患）。红线 11。
+5. **H6 污染审计 `pk_audit.py`**：申报∩盲测资产求交 / 工作区 b* 与
+   指纹扫描 / 统计异常（落差 + 精确重合率；复核标记不等于裁定）。红线 12。
+6. **make_submission 对齐 OM1**：`ckpt/<seed>/` + `runner/`（CR2 参考适配
+   + env 声明）+ data_manifest（显式 null 纪律）+ harness pin。
+7. **口径常量**：`DATASET_MIN` 由 v1.0 scale25b 规模下限换为 **chroma12
+   覆盖下限**（CR3 §2.2：每族 train ≥2000 on 事件 / dev_test ≥150 事件
+   ≥40 段 / 音域 36 组合 ≥150 / 力度 8 档 ≥5% / ≥2s 长音 ≥8%）——
+   走 H7 版本发布（v0.1→v0.2），无存量消费方，风险为零。
+8. **验收**：run_checks.ps1 全绿（红线 12 项）；harness/v0.2 指纹清单
+   + freeze_log 委员会侧登记；vault 骨架建立（盲测资产待 chroma12 生成
+   后按 OM3 新种子重造入驻）。
 
 ## -1. P1 口径收口变更声明（报告第 0 节，2026-10-25）
 
@@ -42,7 +74,7 @@
 | 规范文档 md5（docs/PK_规范_v1.0.md） | `3ff7a7c2ac155b41532e4fded6762478` |
 | 模板 md5（docs/PK_评比评测报告模板_v1.0.md） | `eab27141208164581ba98de2704a2fa4` |
 | 运作手册 md5（docs/PK_运作手册_v1.0.md） | `d5c2ae29a917e9351ff78512b8eb11df` |
-| pk_contract.py md5（harness/v0.1 冻结版；v2 旧值 `f406ce6cee16edd430904b2e0cb72d1e` 随 tag echo_gap-v2-final 归档） | `bf14a7b0adf5df850b38b125bb6dc887` |
+| pk_contract.py md5（harness/v0.2 冻结版；v0.1 `bf14a7b0adf5df850b38b125bb6dc887`、v2 旧值 `f406ce6cee16edd430904b2e0cb72d1e` 随 tag 归档） | `81d8cd92edb37eb41ddf68b79490c5bf` |
 | decode_profile.json md5 | `89a5254db06511cc6f584391e7eeb98d` |
 | golden_expected.json md5（schema v3 版） | `b75e325a2ed3819b76f14e06b4a04cfa` |
 | golden_gt.json md5（schema v3 版） | `953426ab9f4adc42881e8d0df1299164` |

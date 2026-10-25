@@ -18,7 +18,7 @@ Python 里也要能 import（inference.py / ckpt_meta.py 会引用）。
   SEEDS             PK 轮统一训练种子（R11）
   SPLITS            切分集合名（R2/R14：val=选模早停、calib=阈值扫描、
                     dev_test=只读不调）
-  DATASET_MIN       scale25b 规模下限（R4，造数验收用）
+  DATASET_MIN       chroma12 覆盖下限（CR3 §2.2，分布审计验收线）
   SCENARIOS         chroma12 场景族表（CR3：F1–F8；F8 诊断不计分）
   CHORD_WIN_MS      A.7 和弦组窗（30ms，与族定义滚奏偏移一致）
   HELD_MIN_MS       A.6 长音判定（GT 持续 >300ms 才计 reattack 分母）
@@ -45,8 +45,10 @@ TOL_ON_MS = 50.0                # on 事件匹配容差（与线上一致，R8�
 TOL_OFF_MS = 50.0               # off 事件匹配容差
 SCHEMA_VERSION = "echo_gap/v3"  # 附录 B 评测 JSON schema（v3 = CR4：rows.scenario
                                 # + strata/per_scenario + A.6-A.10 新指标字段）
-HARNESS_VERSION = "harness/v0.1"  # H7 发布版本（P1 口径收口冻结号；参赛提交
-                                  # manifest/ckpt 契约/评测 json 内嵌，pin 住）
+HARNESS_VERSION = "harness/v0.2"  # H7 发布版本（v0.1=P1 口径收口；v0.2=P2
+                                  # harness 主体：intake/blind_eval/registry/
+                                  # audit；参赛提交 manifest/ckpt 契约/评测
+                                  # json 内嵌，pin 住）
 SEEDS = (1234, 2345, 3456)      # PK 轮统一训练种子（R11）
 BOOTSTRAP_N = 1000              # 95% CI 的段级重采样次数（附录 A.4）
 WARMUP_SEGS = 10                # 延迟测量协议：先跑 10 段 warmup 丢弃（R21）
@@ -74,16 +76,19 @@ PROBE_PREFIX = "p"
 # 盲测段名前缀（委员会封存集，R23；出现于任何训练/校准流程即违规）
 BLIND_PREFIX = "b"
 
-# scale25b 规模与分布下限（R4，造数验收；总段≥1000、dev_test 事件≥800）
+# chroma12 轮数据集覆盖下限（CR3 §2.2，分布审计验收线；取代 v1.0 的
+# scale25b 规模下限——"分得清"的事件量经验下限，首轮后复锚【E3】）
 DATASET_MIN = {
-    "total_segments": 1000,
-    "train": 880,
-    "val": 60,
-    "calib": 20,
-    "dev_test": 60,
-    "dev_test_probes": 30,
-    "dev_test_events": 800,
-    "vel_levels": 8,
+    "train_events_per_family": 2000,     # 计分 7 族每族 train on 事件
+    "dev_test_events_per_family": 150,   # 每族 dev_test on 事件
+    "dev_test_segments_per_family": 40,  # 每族 dev_test 段数（探针 ≥1/3）
+    "blind_events_per_family": 100,      # 盲测侧（vault，委员会审计用）
+    "blind_segments_per_family": 25,
+    "pitch_class_x_region": 150,         # pitch class×音区桶 36 组各 ≥150
+    "vel_levels": 8,                     # 力度 8 档，每档 ≥ 总事件 5%
+    "vel_min_share": 0.05,
+    "long_note_share": 0.08,             # ≥2s 长音全局占比
+    "f5_layered_share": 0.30,            # F5 和弦内力度分层段占比
 }
 
 # ckpt 契约格式版本（ckpt_meta.FORMAT 的口径说明随契约走，这里只留引用名）

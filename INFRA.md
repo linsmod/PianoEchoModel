@@ -11,7 +11,7 @@
 
 | 层 | 内容 | 变更义务 |
 |---|---|---|
-| **口径/评测层**（委员会 harness 源，当前冻结 **harness/v0.1**） | `pk_contract.py`（契约常量/指纹/hop 硬闸，schema echo_gap/v3）、`pk_stats.py`（指标唯一实现 A.1–A.10）、`split_manifest.py`（切分权威）、`packio.py`/`pack_stats.py`（pack 标准 + 分布审计）、`eval_echo_gap.py`、`ckpt_meta.py`、`decode_profile.json`、`tests/golden/` + 8 项红线、`run_checks.ps1` | 动 = 动标准：golden 先行 + run_checks 全绿 + 指纹登记/变更流（AGENTS §4.1A；H7 版本发布） |
+| **口径/评测层**（委员会 harness 源，当前冻结 **harness/v0.2**） | `pk_contract.py`（契约常量/指纹/hop 硬闸，schema echo_gap/v3）、`pk_stats.py`（指标唯一实现 A.1–A.10）、`pk_intake.py`/`pk_blind_eval.py`/`pk_registry.py`/`pk_audit.py`（H2/H4/H5/H6 提交准入→盲测→榜单→审计）、`pk_runner.py`（CR2 接口）、`split_manifest.py`（切分权威）、`packio.py`/`pack_stats.py`（pack 标准 + 分布审计）、`eval_echo_gap.py`、`ckpt_meta.py`、`decode_profile.json`、`tests/golden/` + `tests/runner_canary/` + 红线 12 项、`run_checks.ps1` | 动 = 动标准：golden 先行 + run_checks 全绿 + 指纹登记/变更流（AGENTS §4.1A；H7 版本发布） |
 | **研发层**（数据/训练/推理，参赛自由） | 造数 `gen_*` / `vst_render.py`；训练 `train_acoustic.py` → `train_bridge.py`（`model.py` / `echo_loss.py` / `echo_metrics.py` / `dataset_torch.py`）；推理 `inference.py` / `infer_stageB.py` | 落盘规则（AGENTS §1）+ 应用层实链路验证 |
 | **应用层（App）** | `server.py` + `static/`（单页应用）、`asio_engine.py`、`vst_host.py`、`midi_input.py`、`sessions.py`、`recorder.py`、`echo_bridge.py` | 模型研发一般不动；对称红线（AGENTS §4.1B 应用侧） |
 
