@@ -2500,11 +2500,31 @@ let netDown = false;     // 已判定断开：遮罩挂着的期间不做任何�
 let netES = null;        // 当前 EventSource（断了要 close，浏览器才会停止 retry）
 let srvSid = '';         // 服务端下发的会话标识（首帧带）
 let streamStarted = false;  // 本条流是否已收到过帧（看门狗只在收到帧后才计时判死）
+let frameCount = 0;      // 本条流累计收到的帧数：断流时对账"断在第几帧"
+
+function nowStr() {  // 本地时间带毫秒：与服务端 logs/server.log 的 asctime 对时用
+  const d = new Date();
+  return d.toLocaleTimeString('zh-CN', { hour12: false }) + '.' +
+    String(d.getMilliseconds()).padStart(3, '0');
+}
 
 function showNetMask(msg) {
   if (msg && $('netmsg').textContent !== msg) $('netmsg').textContent = msg;
   if (netDown) return;
   netDown = true;
+  // 断开诊断：每次盖遮罩必打一条（来源=msg 文本本身），并附判定证据——
+  // EventSource 状态、距上帧间隔、引擎状态、busy 豁免窗余量、会话 id、
+  // 是否后台页，与服务端 'SSE 退出' 逐条对账
+  const gapMs = lastFrameAt ? Math.round(performance.now() - lastFrameAt) : -1;
+  const limitMs = (lastState && lastState.state === 'running') ? FRAME_GAP_RUNNING : FRAME_GAP_IDLE;
+  console.warn('[net-down]', msg,
+    '| readyState=', netES ? netES.readyState : '(null)',
+    '| 距上帧=', gapMs, 'ms / 限', limitMs, 'ms',
+    '| 已收帧=', frameCount, '（第', frameCount + 1, '帧未到）',
+    '| engine=', (lastState && lastState.state) || '-',
+    '| busy剩=', Math.max(0, Math.round(netBusyUntil - performance.now())), 'ms',
+    '| sid=', srvSid || '-',
+    '| hidden=', document.hidden, '@', nowStr());
   // 关掉自动重连：EventSource 默认会一直 retry，这里必须掐掉——
   // 否则用户没点之前它自己连上了，遮罩撤掉，页面却还是半死的旧状态。
   if (netES) {
@@ -2521,7 +2541,9 @@ $('btn-retry').onclick = () => reconnect();   // 重走加载流程，不刷新�
 // 几十秒都可能毫无反应）。判据就是帧间隔：
 //   引擎在跑 -> 电平帧约 11ms 一帧，>400ms 没帧 = 已经死了（约 35 帧的量，不会误判）
 //   引擎空闲 -> 服务端每 0.5s 推一个 ping 数据帧，>1.2s 没帧 = 已经死了
-const FRAME_GAP_RUNNING = 400, FRAME_GAP_IDLE = 1200;
+// 调试期（断流排查）放宽到 5s：两档同值，先看断流能不能自愈/后续帧啥样，
+// 别让看门狗 0.4s 就盖遮罩打断现场；定位完改回 400/1200
+const FRAME_GAP_RUNNING = 5000, FRAME_GAP_IDLE = 5000;
 // 引擎长命令（切驱动/关驱动/停流/重配）开工时推 busy 帧：执行期间电平帧
 // 断档属预期，看门狗在窗内不判死（否则 500ms 心跳喂不满 running 态的
 // 400ms 门限，切 ASIO 必弹「连接已断开」）。收尾状态帧把豁免续 2s（流刚
@@ -2550,16 +2572,42 @@ window.addEventListener('error', e =>
 
 function connectSSE() {
   if (netES) {                         // 重连时先把上一条收掉，别留两个流
+    console.warn('[sse-close]', 'connectSSE：主动关闭旧 EventSource'
+      + '（readyState=' + netES.readyState + '）@', nowStr());
     try { netES.close(); } catch (e) { /* ignore */ }
     netES = null;
   }
   lastFrameAt = performance.now();     // 从"开始连"算起，超时同样算挂
+  frameCount = 0;                      // 帧号按本条流从 0 计
   const es = netES = new EventSource('/api/stream');
-  es.onopen = () => { lastFrameAt = performance.now(); };
+  // loading item 收尾：首帧到达（任意帧含 ping）= 流启动成功打勾；
+  // 失败/5s 超时也要落 warn 放行（断线遮罩接管），别把加载流程卡死在这
+  let ssoTimer = 0;
+  const stepDone = (ok, note) => {
+    clearTimeout(ssoTimer);
+    setStep('stream', ok ? 'done' : 'warn', note || '');
+  };
+  ssoTimer = setTimeout(() => { if (!streamStarted) stepDone(false, '超时'); }, 5000);
+  es.onopen = () => {
+    console.info('[sse-open]', 'EventSource 已连上 @', nowStr());
+    lastFrameAt = performance.now();
+  };
   es.onmessage = e => {
+    const first = !streamStarted;      // 首帧判定（置位前）
     streamStarted = true;
+    if (first) stepDone(true, '');     // loading item：首帧到达 = 事件流启动完成
+    frameCount++;
     const f = JSON.parse(e.data);
-    lastFrameAt = performance.now();   // 任何一帧（含 ping）都算"流还活着"
+    const nowMs = performance.now();
+    if (lastFrameAt) {
+      const g = Math.round(nowMs - lastFrameAt);
+      // 90Hz 电平流里正常帧距 ~11ms：单帧迟到 >200ms 必然异常（页面主线程
+      // 卡顿也会造成回调延迟，但那同样是要抓的现象）。只在恢复后的第一帧
+      // 打一条，不会刷屏
+      if (g > 200) console.warn('[frame-lag]', '第', frameCount, '帧迟到：距上帧',
+        g, 'ms @', nowStr());
+    }
+    lastFrameAt = nowMs;               // 任何一帧（含 ping）都算"流还活着"
     if (f.session !== undefined) {      // 首帧带会话标识：换了 = 旧会话已被回收
       if (srvSid && f.session !== srvSid) {
         showNetMask('会话已结束（或服务已重启），请重新连接。');
@@ -2629,6 +2677,11 @@ function connectSSE() {
   };
   es.onerror = () => {
     streamStarted = false;
+    // 事件源报错打点：readyState 0=CONNECTING（浏览器还想重试），
+    // 2=CLOSED（连接已被彻底终止）。这里主动关流 + 盖遮罩。
+    console.warn('[sse-error]', 'EventSource error | readyState=',
+      es.readyState, '(0=CONNECTING,2=CLOSED)', '@', nowStr());
+    if (!streamStarted) stepDone(false, '连接失败');   // 还在 loading 期：步骤条记失败
     // 任何 error 都直接判定断开（不再让浏览器悄悄重连），交给用户点按钮。
     showNetMask(es.readyState === EventSource.CLOSED
       ? '与服务的实时连接已断开（服务没起来或端口不通）。'
@@ -2687,9 +2740,13 @@ const LOAD_STEPS = [
   ['vst', '加载 VST 音源'],
   ['midi', '接入 MIDI 输入'],
   ['echo', '加载 LLM 复述模型'],
+  ['stream', '事件流初帧确认'],
 ];
-// 可选步骤：失败不阻挡进入（比如用没装 torch 的 Python 启动 server）
-const OPTIONAL_STEPS = new Set(['echo']);
+// 可选步骤：失败不阻挡进入（比如用没装 torch 的 Python 启动 server）。
+// stream 也在其中：它的启动排在 bootstrap 的"未全绿"检查之后（enterApp 里），
+// 到达检查点时必然未 done——不放进来会被误判成失败挡住进入；它自己的
+// 成败在 enterApp 里落到步骤条上，失败由断线遮罩接管（可点重连）
+const OPTIONAL_STEPS = new Set(['echo', 'stream']);
 function renderSteps() {
   $('steps').innerHTML = LOAD_STEPS.map(([id, txt]) =>
     `<div class="step" id="step-${id}"><span class="ico"></span>` +
@@ -2736,6 +2793,9 @@ $('btn-retry-load').onclick = () => reconnect();  // 重试 = 整条加载流程
 // 阶段 3（并行）：加载音源 + 接入 MIDI。
 async function bootstrap() {
   renderSteps();
+  setStep('stream', 'active');   // 事件流项从 loading 一开始就转圈：它的启动动作
+                                 // 在 enterApp（最后一步）才发生，不提前点亮的话
+                                 // 它会暗着排几秒队，观感像"这项漏了"
   $('octave').textContent = lsGet(LS.oct, '4');
   $('velocity').value = lsGet(LS.vel, '100');
   $('velocity-val').textContent = $('velocity').value;
@@ -2839,7 +2899,9 @@ async function bootstrap() {
   const savedModel = lsGet(LS.model, '');
   const trackF = (async () => {
     setStep('echo', 'active');
-    refreshEchoModels().catch(() => {});   // ckpt 下拉先填上（失败不挡加载流程）
+    // ckpt 下拉先填上（失败不挡加载流程）：await 到扫描完成——/api/models
+    // 要扫 runs/**/*.pt 全目录，是启动期的 IO 大户，别把它拖到 stream 之后
+    await refreshEchoModels().catch(() => {});
     const waitReady = async (path, t0) => {
       while (performance.now() - t0 < 40000) {
         await new Promise(res => setTimeout(res, 400));
@@ -2958,16 +3020,19 @@ async function bootstrap() {
 // 有失败步骤时由用户拍板：「仍要进入」（界面照常连流）或「重试」（整条流程重跑）
 async function enterApp() {
   $('load-actions').classList.remove('show');
-  connectSSE();
   if (!ticking) { ticking = true; requestAnimationFrame(tick); }   // 只跑一个 rAF 循环
   // 确认进入才开音频流（加载阶段只 open 不 start）：
-  // 钢琴页只发声，不采集输入（capture=false 只创建输出缓冲）
+  // 钢琴页只发声，不采集输入（capture=false 只创建输出缓冲）。
+  // start 排在 connectSSE 之前：loading 期把 open/VST/MIDI/模型/start 全干完，
+  // 流已经稳定出帧了才连 SSE——连上即收到 60Hz 电平帧，消掉"先连流再等
+  // start、首屏只能吃 0.5s ping"的空窗（此前启动初期的帧距抖动就在这段）
   if (engineState !== 'running') {
     const s = await post('/api/start', { capture: false });
     if (!s.ok) cardErr('driver', '启动失败: ' + s.error);
     else engineState = s.state || 'running';   // 响应里带 state；完整刷新由紧随的 SSE 状态帧完成
   }
-  holdUntilConnected();   // 连上实时流之前继续盖着遮罩（第一帧到了才露出界面）
+  holdUntilConnected();   // 必须先置位再连流：首帧一到就撤遮罩（晚了首帧会白来）
+  connectSSE();           // 首帧 → step-stream 打勾；失败/超时 → warn + 断线遮罩接管
   updateCards();          // 卡片状态灯反映当前实际状态，不自动补救
 }
 

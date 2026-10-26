@@ -38,7 +38,6 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from logging.handlers import RotatingFileHandler
 
 from asio_engine import AsioEngine, enumerate_drivers
 from midi_input import enumerate_midi_devices
@@ -165,19 +164,20 @@ def write_roll_mid(notes, path, meta="", base=None):
     return path
 
 def _setup_logging():
-    """进程级落盘日志：RotatingFileHandler（logs/server.log，5MB×3）+ 控制台。
+    """进程级落盘日志：FileHandler **覆盖模式**（logs/server.log，每次启动重写）
+    + 控制台。
 
     以前所有错误只进控制台（HTTP 访问日志还关着），进程窗口一关现场就没了，
     "切驱动没反应/音符不上卷轴"这类问题无从回查。子模块（asio/session/echo）
     各自 getLogger，在这里统一挂 handler；handlers 判空防止重复挂载。
+    用覆盖不用追加/滚动：老日志翻旧账容易误导现场排查，每次启动只留本次现场。
     """
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
     root = logging.getLogger()
-    if not any(isinstance(h, RotatingFileHandler) for h in root.handlers):
+    if not any(isinstance(h, logging.FileHandler) for h in root.handlers):
         os.makedirs(LOGS_DIR, exist_ok=True)
-        fh = RotatingFileHandler(os.path.join(LOGS_DIR, "server.log"),
-                                 maxBytes=5 * 1024 * 1024, backupCount=3,
-                                 encoding="utf-8")
+        fh = logging.FileHandler(os.path.join(LOGS_DIR, "server.log"),
+                                 mode="w", encoding="utf-8")
         fh.setFormatter(fmt)
         root.addHandler(fh)
         sh = logging.StreamHandler()      # 控制台保留：有窗口时仍可直接看
@@ -643,12 +643,17 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- SSE ----------
     def _sse(self, sess):
         if sess is None:
+            log.warning("SSE 主动断开(410)：请求无有效会话 cookie=%r，拒绝挂流",
+                        self._cookies().get(COOKIE_NAME))
             self._json({"error": "会话已结束"}, 410)
             return
         q = store.attach_sse(sess.sid)
         if q is None:                      # 会话正好被回收
+            log.warning("SSE 主动断开(410)：sid=%s.. 挂流时会话已被回收，拒绝挂流",
+                        sess.sid[:8])
             self._json({"error": "会话已结束"}, 410)
             return
+        log.info("SSE 接入：sid=%s..（连接建立，开始推帧）", sess.sid[:8])
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -660,6 +665,7 @@ class Handler(BaseHTTPRequestHandler):
 
         sid = sess.sid
         try:
+            why = "unknown"                # 退出原因：各路径改写，finally 汇总打点
             # 首帧告知会话标识，前端可显示/排障
             self.wfile.write(("data: %s\n\n" % json.dumps(
                 {"session": sid, "ttl": store.ttl})).encode("utf-8"))
@@ -704,6 +710,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                     continue
                 if frame.get("__close__"):   # 会话被回收：主动收尾断开
+                    why = "server-close(会话被回收，见 session 日志 close reason)"
+                    log.warning("SSE 主动断开：sid=%s.. 收到关闭哨兵（会话回收"
+                                "触发，服务端掐断连接）", sid[:8])
                     break
                 # 有帧流时 touch 只在空闲分支走不到：限流 1s 续一次，
                 # 否则引擎在跑时 last_seen 冻结，会话会被 TTL 误杀
@@ -714,9 +723,15 @@ class Handler(BaseHTTPRequestHandler):
                 payload = json.dumps(frame, ensure_ascii=False)
                 self.wfile.write(("data: %s\n\n" % payload).encode("utf-8"))
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
+        except (BrokenPipeError, ConnectionResetError, OSError) as e:
+            # 客户端先断（刷新/关页/前端看门狗 close ES）：非服务端主动断开，
+            # 打点区分方向，排查"到底谁先断的"
+            why = "client-disconnected(%s: %s)" % (type(e).__name__, e)
+        except Exception as e:             # noqa: BLE001
+            why = "unexpected(%s: %s)" % (type(e).__name__, e)
+            raise
         finally:
+            log.info("SSE 退出：sid=%s.. why=%s", sid[:8], why)
             store.detach_sse(sid, q)
             # SSE 结束后直接关闭连接，避免回到 keep-alive 读请求时踩到客户端中止
             self.close_connection = True

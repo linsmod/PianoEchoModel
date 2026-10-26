@@ -132,6 +132,8 @@ class SessionStore:
             s = self._sessions.get(sid)
             if s is None or s.closed:
                 # 会话正好被回收：立刻退订，避免泄漏
+                log.warning("sid=%s.. SSE 挂载被拒：会话已被回收"
+                            "（服务端主动断开新连接）", sid[:8])
                 self.engine.unsubscribe(q)
                 return None
             self._claim_locked(sid)      # 有页面挂上流了：撤销挂起的关闭
@@ -338,8 +340,8 @@ class SessionStore:
                 pass
             self.engine.unsubscribe(q)
 
-        log.info("sid=%s.. close reason=%s sse=%d notes_off=%d midi_slots=%s "
-                 "engine_close_pending=%s（引擎侧释放转锁外执行）",
+        log.info("sid=%s.. 会话回收 reason=%s：主动断开 SSE×%d、补 off×%d、"
+                 "释放 MIDI%s；engine_close_pending=%s（引擎侧释放转锁外执行）",
                  s.sid[:8], reason, len(queues), len(notes), midi_slots, last)
         after = {"reason": reason, "midi_slots": midi_slots, "last": last,
                  "has_hook": self.on_closed is not None}
