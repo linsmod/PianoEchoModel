@@ -128,7 +128,8 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/chroma12_b1-o
 
 ## Warm 短训协议（S1–S4 通用省时选项）
 
-**前置工作（半天，S1 开工前做）**：`train_bridge` 增 `--init <ckpt>`
+**前置工作（✅ 已完成，git 577bad0，2026-10-26）**：`train_bridge` 增
+`--init <ckpt>`
 ——加载父 ckpt 的 state_dict **部分加载**（`strict=False`：新增头
 如 close 缺权重则随机初始化，旧头全继承），lineage 记 warm 帧指向
 父 ckpt（ckpt_meta v0.4 溯源栈原生支持，intake/盲测不歧视 warm 链）。

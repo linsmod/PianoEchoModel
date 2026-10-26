@@ -262,7 +262,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `echo_loss.py` | ECHO 模型 4 头掩码损失（note/onset/dur/velocity/pedal，pos_weight + dur_over 未 close 惩罚；2026-10-25 自 stageA_loss 收敛，掩码课程 make_masks/sample_rate 随 train_stageA 退役） |
 | `echo_metrics.py` | ECHO 模型训练/推理指标（`MaskSampler` 评估掩码、`BinPRF` 阈值无关 PR/AP、`MetricAccumulator` 帧级+事件级、`format_metrics`；2026-10-25 自 metrics_stageA 更名，train_bridge/infer_stageB 共用） |
 | `train_acoustic.py` | 声学代理：MIDI 帧 → 295 bin CQT dB |
-| `train_bridge.py` | 主模型 + 冻结代理的声学损失（含 aux、`contract`） |
+| `train_bridge.py` | 主模型 + 冻结代理的声学损失（含 aux、`contract`）；`--init <ckpt>` warm 暖启（2026-10-26 起）：部分加载同名头全继承/新增头随机初始化、stage 与渲染标定硬校验、lineage 记 warm 帧，与 `--resume` 互斥——结构改造消融的省时通道（协议见 `docs/chroma12_结构改造任务_v1.md`） |
 | `trainlog.py` | stdout/stderr tee 进 run 目录 `train.log` |
 | `model_index.py` | 扫 `runs/**/*.pt` 给页面列表（含兼容性判定） |
 | `check_ckpts.py` | CLI：按「能否直接用于复述」列出所有 ckpt |
