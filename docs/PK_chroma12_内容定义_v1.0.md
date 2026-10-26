@@ -348,6 +348,7 @@ sustain 踏板踩下时，note_off 从音频不可判（键已释放、弦仍振
 | E11 | B2 dur 加权（dur_over_w=3.0）阴性：on F1 回退 0.051、off 无提升、McNemar GT 检出 p=2e-06 | `runs/bridge/chroma12_b1-dow3/eval/` |
 | E12 | C1 音区采样加权（low ×2.0）阴性：strata.low 仅 +0.005（噪声内）、mid/high 双回退、on 回退 0.029；低音起音占比 0.449 已达均值 | `runs/bridge/chroma12_b1-loww2/eval/` |
 | E13 | 真实使用分布（recordings 483 组 in 档）：45% 段含和弦、44% 起音在 30ms 和弦窗、中位最大复音 1、音域 low/mid/high=22%/73%/5% | `echo_replay_report.py` 统计（2026-10-26）；回归集 `runs/echo_replay/freeze/` |
+| E14 | **S0 归因重读（chroma12_b1，v4）**：on 漏检 below_thr 56.9% / late 11.7% / no_peak 31.4%（probe 61.4/11.4/27.2）；off F1 0.181、no_off 28.5%（A.11 不含 off）；FP 2919>FN 1181；F2 P=0.301 reattack=0.881；最弱探针格 cs_s4_low=0.164 / cs_s3_low=0.177。决策门 below_thr 主导→挂起 S1 待裁定 | `runs/bridge/chroma12_b1/eval/20261026T052901Z_denoise_r1_pos_onrel0.6/` + `probe_ladder.json`；任务文档 `docs/chroma12_结构改造任务_v1.md` S0 |
 | — | 完整实验与升级方案 | PianoLLM `docs/乱按泛化升级计划_v1.md`（git `b28a623`） |
 
 **证据表机制（2026-10-26，P1-4）**：harness release 携带本表指纹
