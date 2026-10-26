@@ -218,7 +218,46 @@ echo_gap.json` + `probe_ladder.json`（32 格摘要脚本
 3. 训练/验收同 S1 验收包，主指标 chord_recall/chord_full↑ +
    F2/F6 族，同 seed 配对。
 
-**S3 结果**：（待填）
+**S3 结果**（2026-10-26，快筛档，**未过门（混合信号）**，E16）：
+
+实现说明：组级辅助损失按文档「weakest-first：`-log(min_键 onset 概率)`」
+实现为 **note 概率**（`chord_group_loss`，`index_reduce(amin)` 梯度只流
+各组 argmin）——A.11 归因的 prob 场就是 note 概率（eval_echo_gap→
+infer with_prob），below_thr = note 峰 < thr_note；onset 头不进解码
+（起音由 note 上升沿派生）且已证学不出（0.02% 正样本率）。文档字面
+「onset 概率」按口径校正执行，写进本节。
+
+臂配置：grpw1（`--group_w 1.0`，warm 自 b1/best seed1234，77/77 继承，
+30ep patience 8 lr 1e-4，早停@ep14/best ep6/thr0.98，组损失
+grpL≈0.093/ep·4584 组正常运转；对照 = S2 的 cont30）：
+
+| 指标 | cont30 | grpw1 | Δ |
+|---|---|---|---|
+| dev_test on F1 | 0.5343 | 0.5426 | +0.008 |
+| chord_recall | 0.6106 | **0.6359** | +0.025 |
+| chord_full_rate | 0.3242 | **0.3904** | **+0.066** |
+| F2 (P/R) | 0.339/0.728 | 0.310/**0.854** | P↓ R↑F1 平 |
+| F6 F1 | 0.4282 | **0.4527** | +0.025 |
+| reattack | 0.3606 | 0.4813↑ | +0.121 |
+| Δt | 8.8ms | 11.2ms | +2.4 |
+| 阶梯 overall F1 | 0.6396 | 0.6251 | **-0.015** |
+
+配对 McNemar（354 段）：gt 172:195 p=0.251、pred_fp 87:95 p=0.604
+——**两侧均不显著**。归因：below_thr 55.2%→53.6%（微降）、no_peak
+33.8%→36.4%（微升），方向性存在但未过显著门。
+
+**判定：未过门。**组级指标确有正向移动（chord_full +0.066、F6
++0.025、F2 recall +0.126——weakest-first 在拉组内弱音这件事上
+机制方向成立），但 ①McNemar 两侧 p>0.2 无显著；②阶梯 overall
+-0.015（cs_s4_low 0.328→0.243 等弱格回退）；③reattack +0.121 与
+Δt +2.4ms 回退（thr0.98 混杂不能完全排除，但按字面记回退）。
+金标准 fresh 不启动；w_group=0.5 消融不再展开（方向信号弱于代价）。
+若委员会认为 chord_full 信号值得追，建议换实现路径（组损失只作用于
+被掩格子/组内对比排序），那是另一轮立项。E 表：E16（本条）。
+
+评测产物：`runs/bridge/chroma12_b1-grpw1/eval/20261026T143637Z_*/
+echo_gap.json` + `20261026T143647Z_probe_grpw1/` +
+`probe_ladder.json`。
 
 ## Warm 短训协议（S1–S4 通用省时选项）
 
