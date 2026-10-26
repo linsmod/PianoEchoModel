@@ -1,0 +1,164 @@
+# chroma12 结构改造任务（v1，2026-10-26 落盘）
+
+> 自包含任务文档：不看会话历史即可执行。角色 = **参赛方 §4.1B**
+> （模型/监督结构改造——本轮全部改动在 `echo_loss.py`/目标构造/
+> 解码消费层，不动 §4.1A 口径层文件）。
+> 上位依据：AGENTS.md；证据链：`docs/PK_合规改造说明.md` §-2 批次
+> 20–25、`docs/chroma12_委员会强化任务_v1.md`（E9–E13）。
+>
+> **前置依赖（未完成不得启动 S0）**：委员会任务 P0-2（eval schema
+> v4 含 failure_attribution 三分类归因块）与 P1-3（难度阶梯探针集
+> `tests/probe_ladder/`）已落地。完成一项回写本文「结果」小节并
+> 单独 commit；结果无论阴阳一律续编 E 表（申报委员会复核）。
+
+## 0. 起点事实快照（2026-10-26）
+
+**参考模型**：`runs/bridge/chroma12_b1/best.pt`（seed 1234，早停
+@ep128/best ep113，thr_note 0.97）。dev_test 354 段（v3 口径）：
+on F1 **0.515**（CI 0.486–0.542）、Δt 9.7ms、vel MAE 15.4、
+off F1 **0.181**（no_off 28.5%）、chord_full 0.27、reattack 0.39、
+分层 low/mid/high = 0.441/0.640/0.570、逐族 F2 0.412 / F6 0.408。
+
+**四路杠杆已证死（勿重试）**：
+- B1 解码 off 网格 24 组合：现行配置即最优，off_rel 死旋钮（E10）
+- B2 dur_over_w=3.0：on 回退 0.051、McNemar p=2e-06（E11）
+- C1 low-w=2.0 采样加权：strata.low 仅 +0.005、mid/high 双回退（E12）
+- 多种子方差 ±0.05、弱族 spread 0.069——弱族比较必须同 seed 配对（E 轮 A）
+
+**监督信号现状**（`echo_loss.py::compute_loss`，五头）：
+note/onset 逐帧 BCE（pos_weight 闭式自动）、dur/vel 仅起音格
+smooth-L1、pedal 逐帧 BCE。**三个空白**：
+1. **无 off 监督头**——off 全靠解码时 note 概率下降沿（`off_from=
+   "edge"`，窄域实测 0.887）或 dur 回归派生（0.524）的副产品；
+2. **无组级信号**——和弦同时性没有监督，逐帧逐键独立判决；
+3. **无 reattack 特殊处理**——长音衰减尾的同键再起混在普通负例。
+
+**改造方向依据**：E1/E2（和弦误报 78% 是长衰减同键再触发）、
+E11/E12（间接路已证死）、B1 docstring（off 信号 0.02% 正样本率
+陷阱）。
+
+## 任务 S0：归因重读（半天，不改任何东西）
+
+**为什么**：改造顺序由数据定，不由先验定（B2/C1 教训）。
+
+**做什么**（前置 P0-2/P1-3 已就位）：
+1. 参考模型 dev_test 全量 eval（v4）：
+```powershell
+H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/chroma12_b1/best.pt --root dataset/chroma12
+```
+2. 读 `failure_attribution` 块：off/和弦漏检的 no_peak vs below_thr
+   vs late 占比；reattack 对 precision 的侵蚀。
+3. 难度阶梯基线（对照组，改造前必跑）：
+```powershell
+H:\Python\Python310\python.exe eval_echo_gap.py --root tests/probe_ladder --ckpt runs/bridge/chroma12_b1/best.pt
+```
+4. 逐格成绩落 `runs/bridge/chroma12_b1/probe_ladder.json` 供 S1–S3 对照。
+
+**决策门**：若 off 漏检 no_peak 主导 → S1 先行（默认）；若
+below_thr 意外主导 → 先报委员会（与 B1 结论冲突，需复核）；若
+reattack 侵蚀 > 和弦漏检 → S2 提前。
+
+**S0 结果**：（待填）
+
+## 任务 S1：off 专用监督头（1 天，默认第一优先）
+
+**为什么**：off F1 0.18、28% 音符无松手。间接路（note 下降沿/dur
+派生）内部已优化到头且 B1/B2 证死；0.02% 正样本率下唯一教科书解
+= 直接监督。
+
+**做什么**：
+1. 目标构造：GT 事件 → 每键每个发声段的**结束帧**为正标签
+   （`gt_events` 已含 off 事件，`dataset_torch`/目标帧化处加
+   `close` 通道）。
+2. `echo_loss.compute_loss` 加 close 头损失：逐帧 BCE +
+   pos_weight 闭式自动（同 note 口径），mask 课程沿用。
+3. `model.py` 加第 6 头 `close`（Linear(d,88)，与 note 同形）；
+   `model_cfg` 标记（旧 ckpt 无此头 → 加载兼容：缺头时 close
+   概率置 None，解码回退 edge——**不破坏现有 ckpt 与 CR2 schema**，
+   事件输出格式不变，仅解码内部来源可换）。
+4. `frames_to_events` 增 `off_from="close"`（close 概率过阈值的
+   帧为 off），与 edge 并存，decode_profile 不动默认值。
+5. 训练（同 seed 配对，单变量）：
+```powershell
+H:\Python\Python310\python.exe train_bridge.py --root dataset/chroma12 --pack F:\packs\chroma12.pack --proxy runs/acoustic/chroma12_a1/best.pt --tag chroma12_b1-offh --seed 1234 --mask_min 1.0 --dur_over_w 1.0 --epochs 130 --patience 15
+H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/chroma12_b1-offh/best.pt --root dataset/chroma12
+```
+   长训用 WMI 分离进程（抗会话重启，判活看 last.pt mtime——
+   `_chain_pipeline` 经验，脚本已删需重建）。
+
+**验收包（固化 6 条，每项消融同款）**：
+1. 单变量：除 close 头外与 b1 逐项相同；
+2. dev_test v4 全量 eval + 归因块复算（**no_peak 占比应下降**——
+   结构起效的直接信号）；
+3. 配对 McNemar：`pk_stats.py <b1 eval json> <本臂 eval json>`，
+   off 侧 p<0.05；
+4. 守线：on F1 回退 ≤0.01；
+5. 阶梯探针长音格（2s/4s 档）对比；
+6. E 表续编号（阴/阳都记）。
+
+**S1 结果**：（待填）
+
+## 任务 S2：发声窗难负例加权（1 天，顺序由 S0 数据定）
+
+**为什么**：reattack 0.39 同时污染和弦误报（E1/E2：78%）与幻觉。
+
+**做什么**：
+1. `echo_loss.compute_loss` 加权重项：GT 长音（持续 >
+   `HELD_MIN_MS`=300ms）发声窗 (on+tol_on, off+tol_off] 内同键
+   onset 负例 ×λ（消融 λ∈{2,5}，tag `chroma12_b1-reatt<λ>`）。
+2. 训练/验收同 S1 验收包，主指标 reattack_rate↓ + precision↑，
+   off/和弦格阶梯对照。
+
+**S2 结果**：（待填）
+
+## 任务 S3：和弦组召回辅助损失（1 天，顺序由 S0 数据定）
+
+**为什么**：整和弦全对仅 0.27；逐帧独立 BCE 学不到"同时性"。
+
+**做什么**：
+1. GT 组构造：30ms 锚组窗（同 `pk_stats` A.7 口径）≥2 音成组。
+2. 组级辅助损失（实现二选一，写进「结果」）：
+   a. 组内 weakest-first：`-log(min_键 onset 概率)`（拉最弱音）；
+   b. 组召回软计数：`-log(mean_键 onset 概率)`。
+   权重 w_group 消融 {0.5, 1.0}，tag `chroma12_b1-grp<w>`。
+3. 训练/验收同 S1 验收包，主指标 chord_recall/chord_full↑ +
+   F2/F6 族，同 seed 配对。
+
+**S3 结果**：（待填）
+
+## 任务 S4：组合 × 3 种子（~2 周）
+
+**做什么**：
+1. 存活改造叠加为一个新配置，跑 seed 1234/2345/3456（同命令换
+   `--seed`/tag 后缀 `_s<seed>`；GPU 串行一臂一臂，WMI 分离进程）；
+2. 三种子主指标 mean±CI（`pk_stats.bootstrap_ci`，R11）；
+3. 与 b1 同 seed 配对 McNemar；弱族比较禁裸均值；
+4. 阶梯探针逐格三种子对照；
+5. `run_checks.ps1` 全绿。
+
+**决策门**：3 种子 CI 不重叠地超过现参考 → 提名换代；否则回到
+S1–S3 换下一候选。
+
+**S4 结果**：（待填）
+
+## 任务 S5：参考实现换代（半天流程 + 委员会节点）
+
+**做什么**：
+1. 新 ckpt 过 `pk_intake.py` 同通道自检（契约/decode 信封/canary）；
+2. 提交委员会：盲测 → 榜单 → CR5.1 锚定表更新（P0-1 决议后为
+   相对锚定，无 0.93 事故）；
+3. 换代后 `echo_replay_report --frozen smoke_261026` 复跑真实输入
+   回归集，确认线上场景无回退。
+
+**S5 结果**：（待填）
+
+## 执行顺序与纪律
+
+- 顺序 **S0 → S1 → S2/S3（S0 定序）→ S4 → S5**；S1/S2/S3 每项
+  独立成臂、互不嵌套（单变量纪律），只有通过决策门的改动才叠加。
+- GPU：一臂一臂串行；单臂 ~3–4h（1347 步/ep × ~90 轮）；
+  eval ~5min。长训一律 WMI 分离进程。
+- 统计：p<0.05 才宣称显著；跨种子只认 mean±CI；弱族禁裸均值。
+- 落盘：tag 命名 `chroma12_b1-<variant>(_s<seed>)?`（taglint 正则）；
+  eval 产物版本化目录；本文件「结果」小节 + E 表续编。
+- Python 一律 `H:\Python\Python310\python.exe`。
