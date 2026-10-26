@@ -164,7 +164,46 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/chroma12_b1-o
 2. 训练/验收同 S1 验收包，主指标 reattack_rate↓ + precision↑，
    off/和弦格阶梯对照。
 
-**S2 结果**：（待填）
+**S2 结果**（2026-10-26，快筛档，**阴性**，E15）：
+
+三臂（warm 自 `chroma12_b1/best.pt` seed1234，77/77 继承，30ep
+patience 8，lr 1e-4=默认×0.5，单变量=只差 `--reattack_w`；reatt2
+早停@ep17/best ep9/thr0.97，cont30/reatt5 满 30ep/thr0.95）：
+
+| 臂 | dev_test on F1 (P/R) | off F1 | reattack | chord_r / full | Δt | vel MAE | 阶梯 overall F1 |
+|---|---|---|---|---|---|---|---|
+| cont30 对照 | 0.5343 (0.4865/0.6503) | 0.1826 | 0.3606 | 0.611 / 0.324 | 8.8 | 19.9 | 0.6396 |
+| reatt2 | 0.5365 (0.5075/0.6204) | 0.1837 | **0.3838↑** | 0.537 / 0.234 | 9.1 | 16.2 | 0.6274↓ |
+| reatt5 | 0.5434 (0.5076/0.6433) | 0.1781 | 0.3600（持平） | 0.589 / 0.290 | 8.8 | 18.2 | 0.6402 |
+
+配对 McNemar（354 段）：reatt5 vs cont30 —— pred_fp 55:59
+p=0.779（FP 无显著变化）；**gt 156:106 p=0.0024（对照臂 GT 检出显著
+更多，recall 侧实质性吃亏）**。reatt2 vs cont30 同型（fp 45:49
+p=0.757）。F2 专项：P 0.339→0.321/0.326（不升反降），F2 reattack_rate
+0.827→0.872/0.937（恶化）；阶梯 cs_s*_low 微幅混合（reatt2 在
+s2/s3/s4_low +0.02~0.05，reatt5 混合），ra_* 格持平。
+
+**判定：阴性。**主指标 reattack_rate 未降（reatt5 持平、reatt2 反升）、
+F2 precision 未升、FP 池 McNemar 无显著变化——「发声窗难负例加权压
+假再触发」的机制假设在 0.02%→1.6% 的难负例增强下**不成立**：加权让
+模型在同键发声窗内更保守，代价是 recall（McNemar gt 侧显著），而非
+消灭误触发源。E1/E2 的「和弦误报 78% 是长衰减同键再触发」描述的是
+**误报的构成**，不是**样本加权能治的病因**——再触发的真正驱动在
+note 头对「长音衰减尾概率回升」的建模结构（衰减尾的声学特征与弱
+起音同分布），逐格 BCE 权重改变不了分布重叠。λ∈{2,5} 均未过门，
+S2 关闭，金标准 fresh 不启动。
+
+**副产品（重要，后续快筛归因必须扣除）**：对照臂 warm continue 30ep
+自身 on F1 0.515→0.5343（+0.019）、reattack 0.390→0.361、阶梯
+0.605→0.640——b1 的 evF1 选模点不是 dev_test 最优点，多训 30ep 有
+系统性自然增益。**后续各臂的「提升」宣称必须以 cont30 为基线，不得
+直接与 b1（ep113 best）比**。E 表：E14（S0 诊断快照，已申报）、
+E15（本条，阴性）。
+
+评测产物：`runs/bridge/chroma12_b1-{cont30,reatt2,reatt5}/eval/
+<UTC>_denoise_r1_pos_onrel0.6/echo_gap.json` + `eval/<UTC>_probe_*/
+echo_gap.json` + `probe_ladder.json`（32 格摘要脚本
+`_task_probe_summary.py`，与 S0 产物 32 格 diff=0 逐位同构）。
 
 ## 任务 S3：和弦组召回辅助损失（1 天，**顺位第 2**——S0 裁定：below_thr 集中 F5/F6 重叠掩蔽，weakest-first 直接对症）
 
