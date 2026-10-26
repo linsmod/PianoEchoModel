@@ -269,6 +269,12 @@ fresh 3 种子基线均值 − 2×该基线 CI 半宽**（当前基线 0.966/0.9
 均值 0.962，CI 半宽 ~0.015 → 下限 ≈0.93【E7】）。扩分布不许以牺牲
 既有可用性为代价。
 
+> **〔2026-10-26 审查注记，pending 变更流决议〕**：E9 实测显示 E7
+> 基线模型在 chroma12 F1 族（全音域分布）仅 0.146——本条 0.93 下限
+> 的推导分布（C4–B4 窄域）与判定分布不一致，按字面执行连被锚模型
+> 均不可达。决议草案（挂起改相对锚定 / v2 分档恢复）见
+> `docs/chroma12_委员会强化任务_v1.md` P0-1；正式修订走规范 §5.2。
+
 ---
 
 ## 6. 参赛自由度边界（CR10，委员会立场声明）
@@ -332,6 +338,11 @@ sustain 踏板踩下时，note_off 从音频不可判（键已释放、弦仍振
 | E6 | 口径变化：同 ckpt 同段集 off F1 旧口径 0.890 → 附录 A 新口径 0.571 | `runs/bridge/scale12b_b1/eval/*`（v2）vs v1.0 规范 §1.3 |
 | E7 | scale12 轮 fresh 3 种子基线：0.966/0.952/0.969（均值 0.962） | `runs/bridge/scale12b_b1_s*/eval/*` |
 | E8 | 训练调度随数据量缩放（20ep/patience8 → 0.70–0.93 大方差；120ep/patience20 → 0.93–0.96） | `runs/bridge/scale12h_b1_s*/train.log` |
+| E9 | **CR5.3 锚错配（2026-10-26）**：E7 同批 ckpt 在 chroma12 dev_test F1 族（全音域）on F1 仅 0.150/0.155/0.134（均值 **0.146**，low/high 分层 0.000）vs 其自身窄域 0.962——0.93 下限对 chroma12 F1 族连被锚模型都不可达，条款按字面执行即失效 | `runs/bridge/scale12b_b1_s*/eval/20261026T04*_denoise_r1_pos_onrel0.6/echo_gap.json`；分析与决议草案 `docs/chroma12_委员会强化任务_v1.md` P0-1 |
+| E10 | B1 解码 off 网格无红利：24 组合最优=现行配置，off_rel 死旋钮（设计使然） | `runs/bridge/chroma12_b1/calib_sweep/` |
+| E11 | B2 dur 加权（dur_over_w=3.0）阴性：on F1 回退 0.051、off 无提升、McNemar GT 检出 p=2e-06 | `runs/bridge/chroma12_b1-dow3/eval/` |
+| E12 | C1 音区采样加权（low ×2.0）阴性：strata.low 仅 +0.005（噪声内）、mid/high 双回退、on 回退 0.029；低音起音占比 0.449 已达均值 | `runs/bridge/chroma12_b1-loww2/eval/` |
+| E13 | 真实使用分布（recordings 483 组 in 档）：45% 段含和弦、44% 起音在 30ms 和弦窗、中位最大复音 1、音域 low/mid/high=22%/73%/5% | `echo_replay_report.py` 统计（2026-10-26）；回归集 `runs/echo_replay/freeze/` |
 | — | 完整实验与升级方案 | PianoLLM `docs/乱按泛化升级计划_v1.md`（git `b28a623`） |
 
 ## 附录 E 与 v1.0 规范的条款映射
