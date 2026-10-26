@@ -126,6 +126,31 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/chroma12_b1-o
 
 **S3 结果**：（待填）
 
+## Warm 短训协议（S1–S4 通用省时选项）
+
+**前置工作（半天，S1 开工前做）**：`train_bridge` 增 `--init <ckpt>`
+——加载父 ckpt 的 state_dict **部分加载**（`strict=False`：新增头
+如 close 缺权重则随机初始化，旧头全继承），lineage 记 warm 帧指向
+父 ckpt（ckpt_meta v0.4 溯源栈原生支持，intake/盲测不歧视 warm 链）。
+注意 628 行现状是"bridge 无 --init，从零起步"——本次扩展即移除该
+限制，改动属 §4.1B。
+
+**协议**（消融省 ~5h/项、3 seeds 省 ~6–8h）：
+1. **快筛档**：`--init <对应 seed 臂 best.pt>` + 新头/新损失 +
+   短训 N=30 ep（patience 8）+ **对照臂 = 同起点同 N ep 的
+   continue 臂（无改动）**——对照不同协议，提升归因即被污染
+   （等价于 B2 的"多训了几轮"混淆）；
+2. **金标准档**：S1 至少一项跑 fresh 130 ep 完整对照——防止 warm
+   短训系统性低估新头价值（close 头从零学，30 ep 可能不够）；S4
+   换代候选必须 fresh；
+3. **3 seeds 的省法**：warm 自**各自 seed** 的既有臂（b1→s1234、
+   b1_s2345、b1_s3456）——种子多样性保留，每臂 ~1–1.5h vs 3–4h；
+4. lr：warm 起点在最优点附近，建议降 lr（如 ×0.5）或对新头单独
+   param group 大 lr——写进「结果」小节供复现。
+
+**风险注记**：warm 短训结论只用于筛方向；凡进 E 表的显著宣称，
+金标准档 fresh 复核后才可写"确定提升"。
+
 ## 任务 S4：组合 × 3 种子（~2 周）
 
 **做什么**：
