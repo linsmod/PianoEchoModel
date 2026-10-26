@@ -179,6 +179,10 @@ dev_test，`eval_echo_gap --root dataset/probe_ladder` 直接可评。格 ID
 cs_s4_low=0.164（和弦规模 × 低音区短板的量化刻度），长音格
 0.89–1.0，reattack 格 0.70–0.81；归因块（v4）below_thr=140 /
 late=26 / no_peak=62 指明改进优先级（峰幅度不足 > 结构无峰 > 迟到）。
+健壮性补丁：主进程渲染后改用 `pool.terminate()` 强清场（不依赖可能卡死的
+`join`）；首跑曾因 VST 实例释放偶发挂起使 `Pool.__exit__` 的 join 永不返回
+→ 16 个 worker 孤儿进程驻留、其内 Pianoteq 引擎线程空转占满 CPU。worker
+侧 `atexit` 保留正常退出路径的优雅停 VST。
 
 ## 任务 P1-4：E 表续编——参赛方消融结论入库
 

@@ -306,10 +306,18 @@ def main():
 
     errs, durs = [], []
     if args.workers > 1:
-        with Pool(args.workers, initializer=worker_init,
-                  initargs=(args.vst_path, SR, 512, TAIL_S,
-                            args.vst_flush_sec)) as pool:
+        pool = Pool(args.workers, initializer=worker_init,
+                    initargs=(args.vst_path, SR, 512, TAIL_S,
+                              args.vst_flush_sec))
+        try:
             results = pool.map(worker, jobs)
+        finally:
+            # 兜底：terminate 强清场，不依赖可能卡死的 join。VST 实例释放
+            # 偶发挂起会让主进程随 Pool.__exit__ 的 join 永不返回，导致
+            # worker 进程驻留、其内 Pianoteq 引擎线程持续空转占满 CPU
+            # （本轮 P1-3 第一次跑就因 join 卡死留下 16 个孤儿进程）。
+            pool.terminate()
+            pool.join()
     else:
         worker_init(args.vst_path, SR, 512, TAIL_S, args.vst_flush_sec)
         results = [worker(j) for j in jobs]
