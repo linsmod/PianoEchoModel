@@ -1,0 +1,16 @@
+{"sample": 10958, "t_sec": 0.2283, "status": "note_on", "channel": 0, "note": 64, "velocity": 98}
+{"sample": 11174, "t_sec": 0.2328, "status": "note_on", "channel": 0, "note": 68, "velocity": 94}
+{"sample": 11808, "t_sec": 0.246, "status": "note_on", "channel": 0, "note": 67, "velocity": 98}
+{"sample": 13133, "t_sec": 0.2736, "status": "note_on", "channel": 0, "note": 75, "velocity": 98}
+{"sample": 36701, "t_sec": 0.7646, "status": "note_off", "channel": 0, "note": 75, "velocity": 0}
+{"sample": 40426, "t_sec": 0.8422, "status": "note_off", "channel": 0, "note": 68, "velocity": 0}
+{"sample": 62822, "t_sec": 1.3088, "status": "note_off", "channel": 0, "note": 67, "velocity": 0}
+{"sample": 65626, "t_sec": 1.3672, "status": "note_off", "channel": 0, "note": 64, "velocity": 0}
+{"sample": 84547, "t_sec": 1.7614, "status": "note_on", "channel": 0, "note": 60, "velocity": 96}
+{"sample": 84912, "t_sec": 1.769, "status": "note_on", "channel": 0, "note": 61, "velocity": 95}
+{"sample": 86280, "t_sec": 1.7975, "status": "note_on", "channel": 0, "note": 67, "velocity": 98}
+{"sample": 87326, "t_sec": 1.8193, "status": "note_on", "channel": 0, "note": 77, "velocity": 98}
+{"sample": 124224, "t_sec": 2.588, "status": "note_off", "channel": 0, "note": 61, "velocity": 0}
+{"sample": 135259, "t_sec": 2.8179, "status": "note_off", "channel": 0, "note": 60, "velocity": 0}
+{"sample": 137458, "t_sec": 2.8637, "status": "note_off", "channel": 0, "note": 67, "velocity": 0}
+{"sample": 141134, "t_sec": 2.9403, "status": "note_off", "channel": 0, "note": 77, "velocity": 0}

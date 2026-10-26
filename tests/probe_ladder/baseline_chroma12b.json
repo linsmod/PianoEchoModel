@@ -1,0 +1,464 @@
+{
+ "schema": "probe_ladder_baseline/v1",
+ "created_at": "2026-10-26T05:02:24Z",
+ "manifest": "tests/probe_ladder/probe_ladder_manifest.json",
+ "manifest_schema": "probe_ladder/v1",
+ "n_segments": 96,
+ "source_eval": "runs/bridge/chroma12_b1/eval/20261026T050224Z_probe_ladder_baseline/echo_gap.json",
+ "reference": {
+  "ckpt": "runs/bridge/chroma12_b1/best.pt",
+  "sha256": "fe5cb070ca4145f79bdeafc45718fd89ecc41498be9b8cf4bd7cd149c57731e0",
+  "thr_note": 0.97,
+  "harness": "harness/v0.6",
+  "schema": "echo_gap/v4",
+  "decode": {
+   "mode": "denoise",
+   "rounds": 1,
+   "commit": "pos",
+   "on_rel": 0.6,
+   "off_rel": 0.0,
+   "thr_note": 0.97
+  }
+ },
+ "overall": {
+  "f1": 0.6047,
+  "precision": 0.5495,
+  "recall": 0.7199,
+  "dt_ms": 9.3063,
+  "off_f1": 0.1536,
+  "reattack_rate": 0.4871,
+  "chord_recall": 0.5717,
+  "chord_full_rate": 0.2658,
+  "dt_p95_ms": 31.4
+ },
+ "failure_attribution": {
+  "below_thr": 140,
+  "late": 26,
+  "no_peak": 62,
+  "no_prob": 0,
+  "prob_available": true
+ },
+ "strata_pitch": {
+  "low": 0.3628,
+  "mid": 0.5849,
+  "high": 0.4378
+ },
+ "grids": {
+  "ch_c2_h2": {
+   "f1": 0.8148,
+   "n_segments": 3,
+   "reattack_rate": 0.0,
+   "chord_recall": 0.8333,
+   "failure_attribution": {
+    "below_thr": 2,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "ch_c2_h4": {
+   "f1": 0.6222,
+   "n_segments": 3,
+   "reattack_rate": 0.2222,
+   "chord_recall": 0.8333,
+   "failure_attribution": {
+    "below_thr": 2,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "ch_c3_h2": {
+   "f1": 0.451,
+   "n_segments": 3,
+   "reattack_rate": 0.6389,
+   "chord_recall": 0.6111,
+   "failure_attribution": {
+    "below_thr": 3,
+    "late": 1,
+    "no_peak": 2,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "ch_c3_h4": {
+   "f1": 0.52,
+   "n_segments": 3,
+   "reattack_rate": 0.2778,
+   "chord_recall": 0.6667,
+   "failure_attribution": {
+    "below_thr": 3,
+    "late": 0,
+    "no_peak": 3,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "ch_c4_h2": {
+   "f1": 0.4458,
+   "n_segments": 3,
+   "reattack_rate": 0.5555,
+   "chord_recall": 0.5417,
+   "failure_attribution": {
+    "below_thr": 6,
+    "late": 0,
+    "no_peak": 3,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "ch_c4_h4": {
+   "f1": 0.3381,
+   "n_segments": 3,
+   "reattack_rate": 0.8,
+   "chord_recall": 0.5417,
+   "failure_attribution": {
+    "below_thr": 4,
+    "late": 0,
+    "no_peak": 5,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cr_c2": {
+   "f1": 0.5642,
+   "n_segments": 3,
+   "reattack_rate": 0.6667,
+   "chord_recall": 0.5833,
+   "failure_attribution": {
+    "below_thr": 3,
+    "late": 1,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cr_c4": {
+   "f1": 0.3223,
+   "n_segments": 3,
+   "reattack_rate": 0.8889,
+   "chord_recall": 0.287,
+   "failure_attribution": {
+    "below_thr": 11,
+    "late": 0,
+    "no_peak": 3,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s2_high": {
+   "f1": 0.7588,
+   "n_segments": 3,
+   "reattack_rate": 0.1222,
+   "chord_recall": 0.9444,
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 1,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s2_low": {
+   "f1": 0.5152,
+   "n_segments": 3,
+   "reattack_rate": 0.2222,
+   "chord_recall": 0.5556,
+   "failure_attribution": {
+    "below_thr": 4,
+    "late": 1,
+    "no_peak": 2,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s2_mid": {
+   "f1": 0.7963,
+   "n_segments": 3,
+   "reattack_rate": 0.25,
+   "chord_recall": 0.8889,
+   "failure_attribution": {
+    "below_thr": 1,
+    "late": 0,
+    "no_peak": 1,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s3_high": {
+   "f1": 0.3467,
+   "n_segments": 3,
+   "reattack_rate": 1.2222,
+   "chord_recall": 0.5185,
+   "failure_attribution": {
+    "below_thr": 7,
+    "late": 2,
+    "no_peak": 3,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s3_low": {
+   "f1": 0.1772,
+   "n_segments": 3,
+   "reattack_rate": 0.1111,
+   "chord_recall": 0.213,
+   "failure_attribution": {
+    "below_thr": 14,
+    "late": 2,
+    "no_peak": 2,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s3_mid": {
+   "f1": 0.6069,
+   "n_segments": 3,
+   "reattack_rate": 0.0833,
+   "chord_recall": 0.7593,
+   "failure_attribution": {
+    "below_thr": 4,
+    "late": 2,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s4_high": {
+   "f1": 0.221,
+   "n_segments": 3,
+   "reattack_rate": 1.0,
+   "chord_recall": 0.3389,
+   "failure_attribution": {
+    "below_thr": 10,
+    "late": 1,
+    "no_peak": 7,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s4_low": {
+   "f1": 0.1644,
+   "n_segments": 3,
+   "reattack_rate": 2.3889,
+   "chord_recall": 0.2639,
+   "failure_attribution": {
+    "below_thr": 14,
+    "late": 3,
+    "no_peak": 9,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s4_mid": {
+   "f1": 0.4654,
+   "n_segments": 3,
+   "reattack_rate": 0.6667,
+   "chord_recall": 0.6435,
+   "failure_attribution": {
+    "below_thr": 3,
+    "late": 3,
+    "no_peak": 3,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s5p_high": {
+   "f1": 0.427,
+   "n_segments": 3,
+   "reattack_rate": 0.8111,
+   "chord_recall": 0.4838,
+   "failure_attribution": {
+    "below_thr": 15,
+    "late": 4,
+    "no_peak": 2,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s5p_low": {
+   "f1": 0.2293,
+   "n_segments": 3,
+   "reattack_rate": 1.5111,
+   "chord_recall": 0.3731,
+   "failure_attribution": {
+    "below_thr": 21,
+    "late": 0,
+    "no_peak": 6,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "cs_s5p_mid": {
+   "f1": 0.4071,
+   "n_segments": 3,
+   "reattack_rate": 0.7738,
+   "chord_recall": 0.5532,
+   "failure_attribution": {
+    "below_thr": 10,
+    "late": 5,
+    "no_peak": 5,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "hd_d03_high": {
+   "f1": 0.8333,
+   "n_segments": 3,
+   "reattack_rate": 0.0,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 1,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "hd_d03_low": {
+   "f1": 0.8889,
+   "n_segments": 3,
+   "reattack_rate": 0.0,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 1,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "hd_d03_mid": {
+   "f1": 0.9524,
+   "n_segments": 3,
+   "reattack_rate": 0.0,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "hd_d20_high": {
+   "f1": 0.4508,
+   "n_segments": 3,
+   "reattack_rate": 0.7778,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "hd_d20_low": {
+   "f1": 1.0,
+   "n_segments": 3,
+   "reattack_rate": 0.0,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "hd_d20_mid": {
+   "f1": 0.8857,
+   "n_segments": 3,
+   "reattack_rate": 0.0,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "hd_d40_high": {
+   "f1": 1.0,
+   "n_segments": 3,
+   "reattack_rate": 0.0,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "hd_d40_low": {
+   "f1": 0.9047,
+   "n_segments": 3,
+   "reattack_rate": 0.1111,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "hd_d40_mid": {
+   "f1": 1.0,
+   "n_segments": 3,
+   "reattack_rate": 0.0,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "ra_high": {
+   "f1": 0.6959,
+   "n_segments": 3,
+   "reattack_rate": 0.0,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 0,
+    "no_peak": 4,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "ra_low": {
+   "f1": 0.8077,
+   "n_segments": 3,
+   "reattack_rate": 0.0,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 1,
+    "late": 0,
+    "no_peak": 1,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  },
+  "ra_mid": {
+   "f1": 0.7359,
+   "n_segments": 3,
+   "reattack_rate": 1.0,
+   "chord_recall": null,
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 0,
+    "no_peak": 1,
+    "no_prob": 0,
+    "prob_available": true
+   }
+  }
+ }
+}

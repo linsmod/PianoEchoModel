@@ -163,7 +163,22 @@ rows 已自然携带归因块（参考实现评测时三分类完整）。H7：h
 **验收**：全格段生成 + 清单登记 + 参考实现全格基线成绩公示
 （参赛者对照的"已知最好"）。
 
-**P1-3 结果**：（待填）
+**P1-3 结果**（2026-10-26 完成，freeze_log 2026-10-26 探针集条目）：
+`tests/probe_ladder/gen_probe_ladder.py`（公开生成器，确定性
+seed=20261026）——**32 格 × 3 段 = 96 段**：和弦规模 {2,3,4,5+}×音区
+{low,mid,high}（36）/ 长持续 {0.3,2,4}s×音区（27）/ 同键 reattack×音区
+（9）/ 和弦×根音长持续（18）/ 和弦内 reattack（6）。段集
+`dataset/probe_ladder/`（wav 不入 git，可确定性重造），GT 公开副本
+`tests/probe_ladder/gt/`，sha256 清单
+`tests/probe_ladder/probe_ladder_manifest.json`（schema
+probe_ladder/v1，改动走 H7）；`split_manifest --ratios 0 0 0 1` 全归
+dev_test，`eval_echo_gap --root dataset/probe_ladder` 直接可评。格 ID
+写入 meta.scenario → per_scenario 逐格出数。参考实现全格基线公示：
+`tests/probe_ladder/baseline_chroma12b.json`（chroma12_b1，harness/v0.6）
+——总体 on F1=0.605，阶梯分辨率符合设计：最弱格 cs_s3_low=0.177 /
+cs_s4_low=0.164（和弦规模 × 低音区短板的量化刻度），长音格
+0.89–1.0，reattack 格 0.70–0.81；归因块（v4）below_thr=140 /
+late=26 / no_peak=62 指明改进优先级（峰幅度不足 > 结构无峰 > 迟到）。
 
 ## 任务 P1-4：E 表续编——参赛方消融结论入库
 

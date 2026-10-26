@@ -1,0 +1,4 @@
+{"sample": 13838, "t_sec": 0.2883, "status": "note_on", "channel": 0, "note": 97, "velocity": 32}
+{"sample": 205258, "t_sec": 4.2762, "status": "note_off", "channel": 0, "note": 97, "velocity": 0}
+{"sample": 212717, "t_sec": 4.4316, "status": "note_on", "channel": 0, "note": 90, "velocity": 96}
+{"sample": 404342, "t_sec": 8.4238, "status": "note_off", "channel": 0, "note": 90, "velocity": 0}
