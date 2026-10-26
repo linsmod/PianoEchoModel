@@ -37,9 +37,12 @@ def decode(inp, prefix, prm):
             for e in evs if e["status"] in ("note_on", "note_off")]
 
 
-def _row_from(pred, gt, prm, name, scenario, dur_sec):
-    """与 _make_golden.make_row 同步骤：gap_metrics + 调用方附加字段。"""
-    row = pk_stats.gap_metrics(pred, gt, prm["sr"])
+def _row_from(pred, gt, prm, name, scenario, dur_sec, prob=None):
+    """与 _make_golden.make_row 同步骤：gap_metrics + 调用方附加字段。
+    schema v4：prob（概率场）+ thr（判决阈值）成对给 -> A.11 归因三分类。"""
+    row = pk_stats.gap_metrics(pred, gt, prm["sr"], prob=prob,
+                               thr_note=(prm["thr"] if prob is not None
+                                         else None))
     row["name"] = name
     row["ms"] = 42.0
     row["gt_off_notes"] = sum(1 for e in gt if not e["on"])
@@ -82,27 +85,69 @@ def main():
         gt = json.load(f)
     inp = np.load(os.path.join(GOLDEN, "golden_inputs.npz"))
     prm = exp["params"]
-    dur1, dur2 = prm["dur_sec"]
-    sc1, sc2 = prm["scenarios"]
+    dur1, dur2 = prm["dur_sec"][:2]
+    sc1, sc2 = prm["scenarios"][:2]
 
     pred = decode(inp, "", prm)
     pred_f7 = decode(inp, "f7_", prm)
+    pred_attr = decode(inp, "attr_", prm)
 
     fails = []
     for tag, got, want in (("pred", pred, exp["pred_events"]),
-                           ("pred_f7", pred_f7, exp["f7"]["pred_events"])):
+                           ("pred_f7", pred_f7, exp["f7"]["pred_events"]),
+                           ("pred_attr", pred_attr,
+                            exp["attr"]["pred_events"])):
         if got != want:
             fails.append("%s 事件不一致（%d vs %d）"
                          % (tag, len(got), len(want)))
 
-    row1 = _row_from(pred, gt, prm, "golden_seg", sc1, dur1)
-    row2 = _row_from(pred_f7, [], prm, "golden_f7", sc2, dur2)
+    row1 = _row_from(pred, gt, prm, "golden_seg", sc1, dur1,
+                     prob=inp["p_note"])
+    row2 = _row_from(pred_f7, [], prm, "golden_f7", sc2, dur2,
+                     prob=inp["f7_p_note"])
     _cmp_row("row", row1, exp["row"], fails)
     _cmp_row("row_f7", row2, exp["f7"]["row"], fails)
 
+    # A.11（schema v4）：段3 归因载体（需要段3 GT——从 inputs 重建，与
+    # _make_golden.gt_events 同构；GT 判定不依赖实现变更）
+    T3 = int(inp["attr_p_note"].shape[0])
+    note3 = inp["attr_note"]
+    vel3 = inp["attr_vel"]
+    gt3 = []
+    for k in range(note3.shape[1]):
+        col = note3[:, k].astype(np.int8)
+        d = np.diff(np.concatenate([[0], col, [0]]))
+        for s, e in zip(np.where(d == 1)[0], np.where(d == -1)[0]):
+            gt3.append({"sample": int(s * prm["hop_ms"] / 1000.0 * prm["sr"]),
+                        "note": 21 + k,
+                        "velocity": int(round(float(vel3[s, k])
+                                              * 127.0 / 31.0)),
+                        "on": True})
+            gt3.append({"sample": int(e * prm["hop_ms"] / 1000.0 * prm["sr"]),
+                        "note": 21 + k, "velocity": 0, "on": False})
+    dur3 = round(T3 * prm["hop_ms"] / 1000.0, 3)
+    row3 = _row_from(pred_attr, gt3, prm, "golden_attr", None, dur3,
+                     prob=inp["attr_p_note"])
+    _cmp_row("row_attr", row3, exp["attr"]["row"], fails)
+    # 互斥完备：三桶计数和 == 漏检数；载体三分类各 ≥1（不是空转夹具）
+    fa = row3["failure_attribution"]
+    n_missed = row3["gt_notes"] - row3["matched"]
+    if sum(fa[k] for k in ("below_thr", "late", "no_peak", "no_prob")) \
+            != n_missed:
+        fails.append("A.11 不完备：%s != 漏检 %d" % (fa, n_missed))
+    for k in ("below_thr", "late", "no_peak"):
+        if fa.get(k, 0) < 1:
+            fails.append("夹具未钉住 A.11 %s 载体（%s）" % (k, fa))
+    if not fa.get("prob_available"):
+        fails.append("A.11 prob_available 应为 True（golden 带概率场）")
+
     summ = pk_stats.summarize([row1, row2])
-    for blk in ("mean", "micro", "coverage", "strata", "per_scenario"):
+    for blk in ("mean", "micro", "coverage", "strata", "per_scenario",
+                "failure_attribution"):
         _cmp_block(blk, summ.get(blk), exp[blk], fails)
+    summ3 = pk_stats.summarize([row3])
+    _cmp_block("attr_summary", summ3.get("failure_attribution"),
+               exp["attr"]["summary"], fails)
 
     # R9 空预测用例：零预测 + 有 GT off -> 不崩溃、micro.off_f1 显式 None
     if "empty_pred" in exp:
@@ -140,9 +185,10 @@ def main():
         for f_ in fails:
             print("  - %s" % f_)
         return 1
-    print("test_golden_parity OK：pred %d+%d 事件、row/mean/micro/coverage/"
-          "strata/per_scenario 与 golden 逐位一致（含 empty_pred R9 用例、"
-          "A.6-A.10 夹具断言）" % (len(pred), len(pred_f7)))
+    print("test_golden_parity OK：pred %d+%d+%d 事件、row/mean/micro/"
+          "coverage/strata/per_scenario/failure_attribution 与 golden 逐位"
+          "一致（含 empty_pred R9 用例、A.6-A.10 夹具断言、A.11 归因载体"
+          " %s）" % (len(pred), len(pred_f7), len(pred_attr), fa))
     return 0
 
 

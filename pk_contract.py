@@ -12,7 +12,8 @@ Python 里也要能 import（inference.py / ckpt_meta.py 会引用）。
 内容：
   HOP_MS            全链路帧移（6ms，seoul_aug 管线口径）
   TOL_ON/OFF_MS     事件匹配容差（线上 echo_bridge、离线 eval、CLI 三处统一）
-  SCHEMA_VERSION    echo_gap JSON schema 版本（附录 B；v3 = CR4 增补）
+  SCHEMA_VERSION    echo_gap JSON schema 版本（附录 B；v3 = CR4 增补，
+                    v4 = A.11 失败归因块）
   HARNESS_VERSION   harness 发布版本（H7：口径/评测层指纹冻结号，ckpt 契约
                     与评测 json 都内嵌它，参赛方 pin 版本）
   SEEDS             PK 轮统一训练种子（R11）
@@ -43,14 +44,16 @@ BPO = 36                        # CQT 每八度 bin 数（3 bin/半音）
 N_BINS = 295                    # CQT 网格 bin 数（train_acoustic 目标口径）
 TOL_ON_MS = 50.0                # on 事件匹配容差（与线上一致，R8）
 TOL_OFF_MS = 50.0               # off 事件匹配容差
-SCHEMA_VERSION = "echo_gap/v3"  # 附录 B 评测 JSON schema（v3 = CR4：rows.scenario
-                                # + strata/per_scenario + A.6-A.10 新指标字段）
-HARNESS_VERSION = "harness/v0.5"  # H7 发布版本（v0.1=P1 口径收口；v0.2=P2
+SCHEMA_VERSION = "echo_gap/v4"  # 附录 B 评测 JSON schema（v3 = CR4：rows.scenario
+                                # + strata/per_scenario + A.6-A.10 新指标字段；
+                                # v4 = A.11 失败归因块 failure_attribution）
+HARNESS_VERSION = "harness/v0.6"  # H7 发布版本（v0.1=P1 口径收口；v0.2=P2
                                   # harness 主体；v0.3=split/pack 对账加固；
                                   # v0.4=ckpt 契约 lineage 溯源栈；v0.5=
                                   # dogfood 三修：canary 指定 seed 目录/
-                                  # 提包带 dataset_stats/canary 改 VST 真渲染
-                                  # ）。参赛提交 manifest/ckpt 契约/评测
+                                  # 提包带 dataset_stats/canary 改 VST 真渲染；
+                                  # v0.6=A.11 失败归因块，schema v4）。
+                                  # 参赛提交 manifest/ckpt 契约/评测
                                   # json 内嵌，pin 住
 SEEDS = (1234, 2345, 3456)      # PK 轮统一训练种子（R11）
 BOOTSTRAP_N = 1000              # 95% CI 的段级重采样次数（附录 A.4）

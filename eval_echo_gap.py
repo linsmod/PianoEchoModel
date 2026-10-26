@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-eval_echo_gap.py -- 离线量一份「复述 gap」（与页面同口径；附录 B schema v3）
+eval_echo_gap.py -- 离线量一份「复述 gap」（与页面同口径；附录 B schema v4）
 
 链路：把数据段的 out.wav 当"麦克风听到的音频"喂给推理，GT 用 events.jsonl，
 事件匹配/指标/汇总全部走 pk_stats（附录 A 唯一权威实现），与线上
@@ -8,9 +8,9 @@ echo_bridge._gap 逐位同源（R7 golden 测试钉住）。
 
 R2  切分单一权威：段集来自 <root>/split_manifest.json 的 dev_test（探针恒
     在其中），不再 glob+tail；manifest 与 pack 对账失败直接报错。
-R6  输出 schema v3（版本化目录，禁止覆盖历史）：
+R6  输出 schema v4（版本化目录，禁止覆盖历史）：
       runs/bridge/<tag>/eval/<UTC时间戳>_<decode标签>/echo_gap.json
-    + latest.json 指针。双方字段一致，旧 json（v2 及以前）视为无效存档。
+    + latest.json 指针。双方字段一致，旧 json（v3 及以前）视为无效存档。
 R8  匹配容差 = pk_contract.TOL_ON/TOL_OFF_MS（50ms，与线上一致），写入
     match 字段；不再有硬编码 100ms。
 R9  覆盖率显式（pk_stats.summarize）：零匹配段不静默丢。
@@ -26,6 +26,10 @@ CR4（chroma12 内容定义 §3，schema v3 增补）：
     顶层 strata（A.10 分层 F1）、per_scenario（逐族 mean）块；
     A.6–A.9 新指标（reattack/chord/halluc/dt_p95）由 pk_stats 产出。
     doc["harness"] = pk_contract.HARNESS_VERSION（H7 pin 版本）。
+A.11（schema v4，chroma12 委员会强化任务 P0-2）：
+    推理走 with_prob=True 携带概率场 -> rows[*].failure_attribution
+    漏检三分类（below_thr/late/no_peak；概率场不可用落 no_prob），
+    顶层 failure_attribution 聚合 + per_scenario 逐族计数（全族可复算）。
 
 用法：
   H:\\Python\\Python310\\python.exe eval_echo_gap.py \\
@@ -200,7 +204,7 @@ def main():
     rows = []
     for i, (name, w) in enumerate(todo, 1):
         pcm, sr = load_wav_mono(w)
-        r = eng.infer(pcm, sr)
+        r = eng.infer(pcm, sr, with_prob=True)
         if not r.get("ok"):
             print("  %s 推理失败: %s" % (name, r.get("error")), flush=True)
             skipped.append({"name": name, "reason": str(r.get("error"))})
@@ -210,7 +214,9 @@ def main():
         dur_sec = round(len(pcm) / float(sr), 3)
         g = pk_stats.gap_metrics(r["events"], gt, sr,
                                  tol_on_ms=args.tol_on_ms,
-                                 tol_off_ms=args.tol_off_ms)
+                                 tol_off_ms=args.tol_off_ms,
+                                 prob=r.get("prob"), thr_note=eng.thr,
+                                 hop_ms=eng.hop_ms)
         g["name"] = name
         g["clip"] = name
         g["frames"] = r.get("frames")
@@ -263,6 +269,14 @@ def main():
         pitch_line = "  ".join("%s F1=%s" % (lab, fmt(b.get("f1")))
                                for lab, b in st["pitch"].items())
         print("分层音域: %s" % pitch_line, flush=True)
+    # A.11（schema v4）：漏检归因三分类（概率场不可用时 no_prob 显式）
+    fa = summ.get("failure_attribution") or {}
+    if fa:
+        print("漏检归因: below_thr=%d late=%d no_peak=%d no_prob=%d "
+              "(prob_available=%s)"
+              % (fa.get("below_thr", 0), fa.get("late", 0),
+                 fa.get("no_peak", 0), fa.get("no_prob", 0),
+                 fa.get("prob_available")), flush=True)
     if summ.get("per_scenario"):
         scen_line = "  ".join(
             "%s F1=%s(n=%d)" % (sid, fmt(v["mean"].get("f1")),
@@ -279,7 +293,7 @@ def main():
             "%s F1=%.3f[%s]" % (w["name"], w["f1"], "/".join(w["tags"]))
             for w in worst[:5]) + (" …" if len(worst) > 5 else ""), flush=True)
 
-    # ---- 附录 B schema v3 组装 ----
+    # ---- 附录 B schema v4 组装 ----
     info = (eng.compat or {}).get("info") or {}
     git = pk_contract.git_info()
     doc = {
@@ -312,6 +326,8 @@ def main():
         # CR4（schema v3）：分层 F1（A.10）与逐族 mean；无族标签段集时
         # per_scenario 显式 null
         "strata": summ["strata"],
+        # A.11（schema v4）：失败归因聚合块（逐族计数在 per_scenario 内）
+        "failure_attribution": summ["failure_attribution"],
         "per_scenario": summ["per_scenario"],
         "mcnemar": None,          # 交叉评估后用 pk_stats --mcnemar 补算（A.4）
         "worst": worst,

@@ -14,6 +14,11 @@ schema v3（CR4）起夹具覆盖 A.6–A.10 全部新路径：
     （0.62 不过阈 / 0.95 过阈各一组）。
   * 段2 golden_f7（scenario=F7）：无 GT + 2 个预测 on -> A.8 幻觉率 +
     per_scenario 逐族块。
+  * 段3 golden_attr（schema v4，A.11 失败归因载体，scenario=null）：
+    below_thr（GT on + 概率平台 0.75<0.9 -> 漏检但概率窗有响应）、
+    no_peak（GT on + 概率全 0 -> 预测侧该键整窗无 on）、late（同键连击
+    A/B，预测 on 只在 B——A 距它 66ms ∈ (50,100] 容差窗，峰存在但迟到）；
+    三分类各 ≥1 且 sum == 漏检数（互斥完备断言）。
   * 空预测用例（R9）：有 GT off、预测为空 -> micro.off_f1 显式 None。
 
 跑法（生成/重生成）：
@@ -45,6 +50,7 @@ ON_REL = 0.6                          # 解码 profile 的默认回溯系数
 SEED = 20261024
 T1 = 620                              # 段1 帧数（3.72s）
 T2 = 200                              # 段2 帧数（1.2s，F7 静音）
+T3 = 140                              # 段3 帧数（0.84s，A.11 归因载体）
 F7_SCENARIO = pk_contract.SILENCE_SCENARIO
 
 
@@ -132,11 +138,46 @@ def build_seg2():
             "f7_vel": vel, "f7_pedal": pedal, "f7_dur": dur}
 
 
-def gt_events(inp):
+def build_seg3():
+    """A.11 失败归因载体段（schema v4）：三分类各一个漏检 GT on。
+    below_thr：k=40（MIDI 61）概率平台 0.75（>0 且 <THR=0.9）-> 判决不出
+    on，概率窗（GT 帧 ±tol）max=0.75 -> below_thr；
+    no_peak：k=45（MIDI 66）概率全 0 -> 预测侧该键整窗无 on；
+    late：k=50（MIDI 71）同键连击 A(帧90,8帧)+B(帧101,20帧)，概率只在 B
+    过阈 -> 预测 on@101 配给 B；A 距 on@101 = 11 帧 = 66ms ∈ (50,100]ms
+    -> late（峰存在但迟到/被连击占用）。"""
+    T, N = T3, 88
+    note = np.zeros((T, N), np.uint8)
+    onset = np.zeros((T, N), np.uint8)
+    vel = np.zeros((T, N), np.uint8)
+    dur = np.zeros((T, N), np.float32)
+    p_note = np.zeros((T, N), np.float32)
+    pedal = np.zeros((T, 3), np.float32)
+
+    def strike(t, k, d, v):
+        onset[t, k] = 1
+        note[t:t + d, k] = 1
+        vel[t:t + d, k] = v
+        dur[t, k] = np.log1p(float(d) - 1.0)
+
+    # below_thr：GT on 帧 10 起 25 帧；概率平台 0.75 从帧 8 起 30 帧
+    strike(10, 40, 25, 15)
+    p_note[8:38, 40] = 0.75
+    # no_peak：GT on 帧 60 起 25 帧；概率全 0
+    strike(60, 45, 25, 20)
+    # late：同键连击 A(90, 8) + B(101, 20)；概率只在 B 过阈
+    strike(90, 50, 8, 10)
+    strike(101, 50, 20, 12)
+    p_note[101:121, 50] = 0.93
+    return {"attr_p_note": p_note, "attr_note": note, "attr_onset": onset,
+            "attr_vel": vel, "attr_pedal": pedal, "attr_dur": dur}
+
+
+def gt_events(inp, prefix=""):
     """GT 事件（sample 口径）：note 上升沿为起音、下降沿为止音（与
     eval_echo_gap.load_gt 的输入同构）。"""
-    note = inp["note"]
-    vel = inp["vel"]
+    note = inp[prefix + "note"]
+    vel = inp[prefix + "vel"]
     T, N = note.shape
     out = []
     for k in range(N):
@@ -169,9 +210,11 @@ def decode_pred(inp, prefix=""):
             for e in evs if e["status"] in ("note_on", "note_off")]
 
 
-def make_row(pred, gt, name, scenario, dur_sec, ms=42.0):
-    """gap_metrics + 调用方附加字段（与 eval_echo_gap 同步骤）。"""
-    row = pk_stats.gap_metrics(pred, gt, SR)
+def make_row(pred, gt, name, scenario, dur_sec, ms=42.0,
+             prob=None, thr_note=None):
+    """gap_metrics + 调用方附加字段（与 eval_echo_gap 同步骤）。
+    schema v4：prob/thr_note 成对给出时 A.11 失败归因三分类完整。"""
+    row = pk_stats.gap_metrics(pred, gt, SR, prob=prob, thr_note=thr_note)
     row["name"] = name
     row["ms"] = ms
     row["gt_off_notes"] = sum(1 for e in gt if not e["on"])
@@ -185,17 +228,27 @@ def make_row(pred, gt, name, scenario, dur_sec, ms=42.0):
 def main():
     seg1 = build_seg1()
     seg2 = build_seg2()
+    seg3 = build_seg3()
     inp = dict(seg1)
     inp.update(seg2)
+    inp.update(seg3)
     gt = gt_events(seg1)
+    gt3 = gt_events(seg3, prefix="attr_")
 
     pred1 = decode_pred(seg1)
     pred2 = decode_pred(seg2, prefix="f7_")
+    pred3 = decode_pred(seg3, prefix="attr_")
     dur1 = round(T1 * HOP_MS / 1000.0, 3)
     dur2 = round(T2 * HOP_MS / 1000.0, 3)
-    row1 = make_row(pred1, gt, "golden_seg", None, dur1)
-    row2 = make_row(pred2, [], "golden_f7", F7_SCENARIO, dur2)
+    dur3 = round(T3 * HOP_MS / 1000.0, 3)
+    row1 = make_row(pred1, gt, "golden_seg", None, dur1,
+                    prob=seg1["p_note"], thr_note=THR)
+    row2 = make_row(pred2, [], "golden_f7", F7_SCENARIO, dur2,
+                    prob=seg2["f7_p_note"], thr_note=THR)
+    row3 = make_row(pred3, gt3, "golden_attr", None, dur3,
+                    prob=seg3["attr_p_note"], thr_note=THR)
     summ = pk_stats.summarize([row1, row2])
+    summ3 = pk_stats.summarize([row3])
 
     # R9 空预测用例：有 GT off 事件、预测为空 -> micro.off_f1 显式 None
     empty = make_row([], gt, "golden_empty", None, dur1)
@@ -204,16 +257,21 @@ def main():
     expected = {"params": {"sr": SR, "hop_ms": HOP_MS, "thr": THR,
                            "on_rel": ON_REL, "smooth": 3, "min_on": 6,
                            "min_off": 3, "off_from": "edge",
-                           "dur_sec": [dur1, dur2],
-                           "scenarios": [None, F7_SCENARIO]},
+                           "dur_sec": [dur1, dur2, dur3],
+                           "scenarios": [None, F7_SCENARIO, None]},
                 "pred_events": pred1,
                 "row": {k: v for k, v in row1.items() if k != "name"},
                 "f7": {"pred_events": pred2,
                        "row": {k: v for k, v in row2.items()
                                if k != "name"}},
+                "attr": {"pred_events": pred3,
+                         "row": {k: v for k, v in row3.items()
+                                 if k != "name"},
+                         "summary": summ3["failure_attribution"]},
                 "mean": summ["mean"], "micro": summ["micro"],
                 "coverage": summ["coverage"],
                 "strata": summ["strata"],
+                "failure_attribution": summ["failure_attribution"],
                 "per_scenario": summ["per_scenario"],
                 "empty_pred": {"micro": esum["micro"],
                                "coverage": esum["coverage"]}}
@@ -225,11 +283,13 @@ def main():
               encoding="utf-8") as f:
         json.dump(expected, f, ensure_ascii=False, indent=1)
     st = summ["strata"]
-    print("golden 已生成：GT=%d 事件，pred=%d+%d 事件，F1=%s/%s"
-          % (len(gt), len(pred1), len(pred2), row1["f1"], row2["f1"]))
+    print("golden 已生成：GT=%d 事件，pred=%d+%d+%d 事件，F1=%s/%s/%s"
+          % (len(gt), len(pred1), len(pred2), len(pred3),
+             row1["f1"], row2["f1"], row3["f1"]))
     print("  reattack=%s(n_held=%d) chord=%s/%s 幻觉=%s 次/min"
           % (row1["reattack_rate"], row1["n_held"], row1["chord_recall"],
              row1["chord_full_rate"], row2["halluc_onset_rate"]))
+    print("  A.11 归因（段3）：%s" % row3["failure_attribution"])
     print("  分层音域 F1: %s" % {k: v["f1"] for k, v in st["pitch"].items()})
     return 0
 

@@ -122,7 +122,24 @@ t_sec）**不含概率**。两条候选路径（实现者二选一并记录）�
 放行）；②归因评测走独立旁路（`eval_echo_gap --dump-prob` 单独
 评）。选①时须复跑 canary 确认零行为变化。
 
-**P0-2 结果**：（待填）
+**P0-2 结果**（2026-10-26 完成，harness/v0.6 + schema v4）：
+实现注记**选①**（主链路带概率场）——`PianoInference.infer` 加
+`with_prob=False` 开关（True 时返回 dict 附 `prob` 概率场 [T,N]；
+events 与默认路径零变化，canary F1 段实测 10 事件逐位一致；CR2 公开
+事件 schema 不变，validate_events 无需放行——prob 在返回 dict 顶层
+而非 events 事件内）。`pk_stats.gap_metrics` 增 `failure_attribution`
+（below_thr / late / no_peak 三分类 + 概率场不可用时 `no_prob` 显式桶，
+R9 不冒充；判定 late→below_thr→no_peak 互斥完备），summarize 顶层聚合
+（prob_available 标志）+ per_scenario 逐族计数（全族可复算）；
+`eval_echo_gap` 主链路 with_prob=True 出 v4 块；
+`echo_replay_report.diagnose()` 判读对齐。golden 先行（R7）：段3
+`golden_attr` 三分类载体各 1 + 完备性断言，报告第 0 节声明见
+`docs/PK_合规改造说明.md` §-3。验收：run_checks 全绿（红线 15 项 +
+canary）+ golden 逐位一致 + --limit 5 端到端冒烟。取舍：盲测反馈
+json 白名单**不**加归因块——第三方 runner 无概率场约定，盲测侧三分类
+本就不完整（no_prob 占满），加白名单只会传噪声；委员会完整 json 的
+rows 已自然携带归因块（参考实现评测时三分类完整）。H7：harness/v0.6
+指纹清单 + freeze_log 登记（见下「执行顺序与纪律」同步状态）。
 
 ## 任务 P1-3：难度阶梯公开探针集（扩展 canary 分册）
 

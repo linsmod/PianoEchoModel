@@ -10,11 +10,13 @@
   "off_from": "edge",
   "dur_sec": [
    3.72,
-   1.2
+   1.2,
+   0.84
   ],
   "scenarios": [
    null,
-   "F7"
+   "F7",
+   null
   ]
  },
  "pred_events": [
@@ -467,6 +469,13 @@
    1,
    1
   ],
+  "failure_attribution": {
+   "below_thr": 0,
+   "late": 0,
+   "no_peak": 0,
+   "no_prob": 0,
+   "prob_available": true
+  },
   "ms": 42.0,
   "gt_off_notes": 16,
   "scenario": null,
@@ -550,11 +559,126 @@
     0,
     0
    ],
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   },
    "ms": 42.0,
    "gt_off_notes": 0,
    "scenario": "F7",
    "dur_sec": 1.2,
    "halluc_onset_rate": 100.0
+  }
+ },
+ "attr": {
+  "pred_events": [
+   {
+    "t_sec": 0.606,
+    "status": "note_on",
+    "note": 71,
+    "velocity": 49
+   },
+   {
+    "t_sec": 0.726,
+    "status": "note_off",
+    "note": 71,
+    "velocity": 100
+   }
+  ],
+  "row": {
+   "pred_notes": 1,
+   "gt_notes": 4,
+   "matched": 1,
+   "precision": 1.0,
+   "recall": 0.25,
+   "f1": 0.4,
+   "dt_ms": 0.0,
+   "vel_mae": 0.0,
+   "off_matched": 1,
+   "off_f1": 0.6667,
+   "off_recall": 0.5,
+   "off_dt_ms": 0.0,
+   "dur_mae_ms": 0.0,
+   "no_off": 0,
+   "reattack_rate": null,
+   "reattack_events": 0,
+   "n_held": 0,
+   "chord_recall": null,
+   "chord_full_rate": null,
+   "dt_pairs_ms": [
+    0.0
+   ],
+   "gt_buckets": {
+    "pitch": [
+     "mid",
+     "mid",
+     "mid",
+     "mid"
+    ],
+    "vel": [
+     "4",
+     "6",
+     "3",
+     "4"
+    ],
+    "poly": [
+     "1",
+     "1",
+     "1",
+     "1"
+    ],
+    "dur": [
+     "<0.2s",
+     "<0.2s",
+     "<0.2s",
+     "<0.2s"
+    ]
+   },
+   "pred_buckets": {
+    "pitch": [
+     "mid"
+    ],
+    "vel": [
+     "4"
+    ],
+    "poly": [
+     "1"
+    ],
+    "dur": [
+     "<0.2s"
+    ]
+   },
+   "gt_match": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "pred_match": [
+    1
+   ],
+   "failure_attribution": {
+    "below_thr": 1,
+    "late": 1,
+    "no_peak": 1,
+    "no_prob": 0,
+    "prob_available": true
+   },
+   "ms": 42.0,
+   "gt_off_notes": 4,
+   "scenario": null,
+   "dur_sec": 0.84,
+   "halluc_onset_rate": null
+  },
+  "summary": {
+   "below_thr": 1,
+   "late": 1,
+   "no_peak": 1,
+   "no_prob": 0,
+   "prob_available": true
   }
  },
  "mean": {
@@ -811,12 +935,26 @@
    }
   }
  },
+ "failure_attribution": {
+  "below_thr": 0,
+  "late": 0,
+  "no_peak": 0,
+  "no_prob": 0,
+  "prob_available": true
+ },
  "per_scenario": {
   "F7": {
    "n_segments": 1,
    "n_events_gt": 0,
    "n_events_pred": 2,
    "matched_total": 0,
+   "failure_attribution": {
+    "below_thr": 0,
+    "late": 0,
+    "no_peak": 0,
+    "no_prob": 0,
+    "prob_available": true
+   },
    "mean": {
     "f1": 0.0,
     "precision": 0.0,

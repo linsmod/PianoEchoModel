@@ -37,6 +37,24 @@ CR4 增补（A.6–A.10，schema v3；定义=内容定义 §3，段内计算、�
     的桶、precision 侧按预测事件的桶（同侧同规则）；无 off 的事件不进
     时值层、复音度按已闭合区间计数（至少记 1）。
 
+A.11 失败归因块（failure_attribution，schema v4；chroma12 委员会强化
+任务 P0-2，定义=该文档 + 附录 B v4）：对**漏检 GT on 事件**三分类计数，
+三类对应不同改进路线（解码侧可解 / 时序校准 / 结构侧）：
+  * late    放宽容差 2× 后可配对：同键预测 on 存在于 (tol_on, 2·tol_on]
+            窗（不论该预测事件配对与否——被同键连击占用也是峰存在但错位）；
+  * below_thr 峰幅度不足被 thr_note 砍：GT on 时刻 ±tol_on 帧窗内该键
+            max p_note ∈ (0, thr_note)（「该帧」取 ±tol 窗以容忍概率爬坡
+            滞后；需要概率场——infer(with_prob=True) 的内部调试字段）；
+  * no_peak 预测侧该键整窗无 on：其余全部（概率无响应 / 过阈峰被
+            min_on/smooth 后处理吞掉——后者事件级同为「无 on」）；
+  * no_prob 概率场不可用（第三方 runner 无 with_prob）时 late 之外的
+            漏检进此桶（below_thr/no_peak 无法区分，R9 显式不冒充）。
+分类判定顺序 late -> below_thr -> no_peak，互斥完备（prob 可用时
+sum(三桶) = 漏检数）。rows[*].failure_attribution 为段级计数块；
+summarize 顶层 failure_attribution 为全集聚合，per_scenario 逐族同块
+（dev_test 全族可复算）。概率场帧域与 hop 对齐契约 HOP_MS（check_hop_ms
+护住），GT sample -> 帧按 hop_ms 换算。
+
 行内新增字段（对附录 B 的实现补充，双库同步）：
   rows[*].gt_match / pred_match —— McNemar（A.4）的数据载体：按 GT/预测
   起音顺序的 0/1 检出向量。R12 的 worst（失败案例 top-10）同为实现补充。
@@ -51,7 +69,7 @@ import numpy as np
 
 from pk_contract import SCHEMA_VERSION, TOL_ON_MS, TOL_OFF_MS, \
     BOOTSTRAP_N, CHORD_WIN_MS, HELD_MIN_MS, SILENCE_SCENARIO, \
-    PITCH_BUCKETS, VEL_LEVELS, DUR_EDGES_S, POLY_BUCKETS  # noqa: E402
+    PITCH_BUCKETS, VEL_LEVELS, DUR_EDGES_S, POLY_BUCKETS, HOP_MS  # noqa: E402
 
 # 汇总里允许为 None 的指标（零匹配段/无和弦段/非 F7 段）：显式计数（R9）
 NULLABLE = ("dt_ms", "vel_mae", "off_dt_ms", "dur_mae_ms",
@@ -163,10 +181,70 @@ def halluc_onset_rate(pred_notes, dur_sec, scenario):
     return round(float(pred_notes) / (float(dur_sec) / 60.0), 2)
 
 
-def gap_metrics(pred, gt, sr, tol_on_ms=TOL_ON_MS, tol_off_ms=TOL_OFF_MS):
+ATTR_KEYS = ("below_thr", "late", "no_peak", "no_prob")
+
+
+def failure_attribution(p_on, u_on, u_hit, tol_samples, prob, thr_note, sr,
+                        hop_ms=None):
+    """A.11 失败归因（docstring 口径）：漏检 GT on 事件三分类计数。
+
+    p_on/u_on: (t_samples, key, vel) 列表；u_hit: GT 配对索引集合；
+    tol_samples: on 容差（采样点）；prob: 概率场 [T,N]（None=不可用）；
+    thr_note: 判决阈值（prob 可用时必给）；hop_ms: 概率场帧移（缺省契约值）。
+    返回 dict（ATTR_KEYS + prob_available）；漏检=0 时全 0 计数。"""
+    out = {k: 0 for k in ATTR_KEYS}
+    missed = [j for j in range(len(u_on)) if j not in u_hit]
+    if not missed:
+        out["prob_available"] = prob is not None
+        return out
+    if (prob is None) != (thr_note is None):
+        raise ValueError("failure_attribution：prob 与 thr_note 必须成对给"
+                         "（prob 场无阈值无法判 below_thr，阈值无概率场无意义）")
+    # late：同键预测 on 在 (tol, 2·tol] 窗（事件级判定，与概率场无关）
+    p_t = [(p_on[i][0], p_on[i][1]) for i in range(len(p_on))]
+    for j in missed:
+        t_gt, key = u_on[j][0], u_on[j][1]
+        if any(k == key and tol_samples < abs(tp - t_gt) <= 2.0 * tol_samples
+               for tp, k in p_t):
+            out["late"] += 1
+            continue
+        if prob is None:
+            out["no_prob"] += 1
+            continue
+        # 概率窗：GT on 采样点 -> 帧（帧心近似 frame*hop），半径 = ceil(tol/每帧样本)
+        fph = float(hop_ms if hop_ms else HOP_MS) / 1000.0 * sr
+        if fph <= 0:
+            out["no_prob"] += 1
+            continue
+        f_gt = int(round(t_gt / fph))
+        rad = max(1, int(math.ceil(tol_samples / fph)))
+        lo, hi = max(0, f_gt - rad), min(prob.shape[0], f_gt + rad + 1)
+        k = int(key) - 21
+        if not (0 <= k < prob.shape[1]) or lo >= hi:
+            out["no_prob"] += 1
+            continue
+        p_max = float(np.max(prob[lo:hi, k]))
+        if p_max <= 0.0:
+            out["no_peak"] += 1
+        elif p_max < float(thr_note):
+            out["below_thr"] += 1
+        else:
+            # 过阈峰无 on 事件（被 min_on/smooth 等后处理吞掉）——事件级
+            # 「预测侧该键整窗无 on」，按口径落 no_peak（docstring A.11）
+            out["no_peak"] += 1
+    out["prob_available"] = prob is not None
+    return out
+
+
+def gap_metrics(pred, gt, sr, tol_on_ms=TOL_ON_MS, tol_off_ms=TOL_OFF_MS,
+                prob=None, thr_note=None, hop_ms=None):
     """一段的附录 A.3 指标。pred/gt 为事件列表（status/note/velocity，
     pred 用 t_sec 秒、gt 用 sample 采样点——与 eval_echo_gap.load_gt 和
-    echo_bridge 的输入口径一致）。返回行 dict（见模块 docstring）。"""
+    echo_bridge 的输入口径一致）。
+
+    A.11（schema v4）：prob=概率场 [T,N] + thr_note=判决阈值成对给出时，
+    失败归因三分类完整；缺省（第三方 runner）时漏检归因落 no_prob 桶
+    （显式，不冒充三分类）。返回行 dict（见模块 docstring）。"""
     tol_on = float(tol_on_ms) * sr / 1000.0
     tol_off = float(tol_off_ms) * sr / 1000.0
 
@@ -303,7 +381,11 @@ def gap_metrics(pred, gt, sr, tol_on_ms=TOL_ON_MS, tol_off_ms=TOL_OFF_MS):
             "chord_recall": chord_recall, "chord_full_rate": chord_full,
             "dt_pairs_ms": dt_pairs_ms,
             "gt_buckets": gt_buckets, "pred_buckets": pred_buckets,
-            "gt_match": gt_match, "pred_match": pred_match}
+            "gt_match": gt_match, "pred_match": pred_match,
+            # A.11 失败归因（schema v4；漏检 GT on 的三分类计数块）
+            "failure_attribution": failure_attribution(
+                p_on, u_on, u_hit, tol_on, prob, thr_note, sr,
+                hop_ms=hop_ms)}
 
 
 # ---------------------------------------------------------------- 汇总
@@ -386,9 +468,21 @@ def _strata_block(eval_rows):
     return strata
 
 
+def _attr_total(rows):
+    """A.11 聚合块：段级归因计数相加；prob_available = 各段 AND（任一段
+    概率场不可用则整集三分类降级，no_prob>0 即可读出）。"""
+    out = {k: int(sum((r.get("failure_attribution") or {}).get(k) or 0
+                      for r in rows)) for k in ATTR_KEYS}
+    out["prob_available"] = all(
+        bool((r.get("failure_attribution") or {}).get("prob_available"))
+        for r in rows) if rows else False
+    return out
+
+
 def _per_scenario(eval_rows):
     """CR4 逐族 mean 块：按 rows[*].scenario 分组（无标签段不入；全无标签
-    返回 None——schema 缺省显式 null）。每族独立给宏平均与事件计数。"""
+    返回 None——schema 缺省显式 null）。每族独立给宏平均与事件计数
+    （schema v4：含 A.11 失败归因逐族计数，dev_test 全族可复算）。"""
     sids = sorted({r["scenario"] for r in eval_rows if r.get("scenario")})
     if not sids:
         return None
@@ -402,6 +496,7 @@ def _per_scenario(eval_rows):
                                              for r in rows_s)),
                     "matched_total": int(sum(r.get("matched") or 0
                                              for r in rows_s)),
+                    "failure_attribution": _attr_total(rows_s),
                     "mean": _macro_of(rows_s)}
     return per
 
@@ -413,7 +508,8 @@ def summarize(rows, seed=1234):
     rows 至少含 gap_metrics 的指标键（f1/precision/recall/dt_ms/vel_mae/
     off_f1/off_recall/off_dt_ms/dur_mae_ms/no_off/pred_notes/gt_notes/
     matched/off_matched/ms；CR4 增补：reattack_rate/chord_recall/
-    chord_full_rate/dt_pairs_ms/gt_buckets/pred_buckets/scenario）。"""
+    chord_full_rate/dt_pairs_ms/gt_buckets/pred_buckets/scenario；
+    schema v4 增补：failure_attribution——缺该键的行按全 no_prob 计）。"""
     eval_rows = [r for r in rows if r.get("_skip") is not True]
     skipped = [r for r in rows if r.get("_skip") is True]
     cov = {"n_segments_eval": len(eval_rows),
@@ -481,6 +577,7 @@ def summarize(rows, seed=1234):
         if pooled else None
     return {"mean": mean, "micro": micro, "coverage": cov,
             "strata": _strata_block(eval_rows),
+            "failure_attribution": _attr_total(eval_rows),
             "per_scenario": _per_scenario(eval_rows)}
 
 
@@ -583,8 +680,8 @@ def main():
     with open(args.jsons[0], encoding="utf-8") as f:
         a = json.load(f)
     if a.get("schema") != SCHEMA_VERSION:
-        print("!! %s 不是 %s（v2 及更早 json 视为无效存档；重跑 eval 出 v3）"
-              % (args.jsons[0], SCHEMA_VERSION))
+        print("!! %s 不是 %s（v3 及更早 json 视为无效存档；重跑 eval 出 %s）"
+              % (args.jsons[0], SCHEMA_VERSION, SCHEMA_VERSION))
         return 2
     if len(args.jsons) == 1:
         rows = a.get("rows") or []

@@ -386,6 +386,35 @@ def diagnose(summary, rows):
     if m.get("dt_ms") is not None and p95 and p95 > 30.0 and \
             not any("抖动" in x for x in probs):
         probs.append("起音时序抖动（Δt p95=%.0fms）" % p95)
+    # A.11（schema v4）失败归因对齐：漏检三分类与 eval_echo_gap 同口径。
+    # echo_replay 的推理走默认 infer（不带概率场）——below_thr/no_peak
+    # 不可分，显式提示用 eval_echo_gap（with_prob=True）复算完整三分类。
+    fa_tot = {"late": 0, "below_thr": 0, "no_peak": 0, "no_prob": 0}
+    prob_ok = True
+    for r in rows:
+        b = r.get("failure_attribution")
+        if not b:
+            continue
+        for k in fa_tot:
+            fa_tot[k] += int(b.get(k) or 0)
+        prob_ok = prob_ok and bool(b.get("prob_available"))
+    if fa_tot["late"] > 0:
+        probs.append("起音迟到归因 %d 处（2×容差窗内同键有峰但未配对）："
+                     "判决/回溯滞后，解码侧可缓解" % fa_tot["late"])
+    if fa_tot["no_prob"] > 0:
+        if prob_ok:
+            probs.append("归因计数异常（no_prob>0 但概率场可用）——评测链路"
+                         "不一致，检查 pk_stats 口径")
+        else:
+            probs.append("漏检 %d 处 below_thr/no_peak 不可分（线上推理不带"
+                         "概率场）：完整三分类用 eval_echo_gap 复算"
+                         % fa_tot["no_prob"])
+    elif fa_tot["below_thr"] > 0:
+        probs.append("below_thr 主导（漏检 %d 处峰幅度不足被 thr 砍）：解码"
+                     "侧可解，优先扫 thr/on_rel" % fa_tot["below_thr"])
+    elif fa_tot["no_peak"] > 0:
+        probs.append("no_peak 主导（漏检 %d 处该键整窗无 on）：结构侧问题，"
+                     "调解码无用" % fa_tot["no_peak"])
     if not probs:
         probs.append("未触发诊断阈值，指标正常范围内")
     return probs

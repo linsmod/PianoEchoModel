@@ -1,8 +1,44 @@
 # PK 合规改造说明（PianoLLM @ 9bfcec3 → 合规化改造）
 
-- 日期：2026-10-24（v2 合规改造）／2026-10-25 增补 P1 口径收口（schema v3）＋P2 harness 主体（harness/v0.2）
+- 日期：2026-10-24（v2 合规改造）／2026-10-25 增补 P1 口径收口（schema v3）＋P2 harness 主体（harness/v0.2）／2026-10-26 增补 A.11 失败归因块（schema v4，harness/v0.6）
 - 依据：《docs/PK_规范_v1.0.md》（R1–R24）、《docs/PK_运作手册_v1.0.md》、《docs/PK_评比评测报告模板_v1.0.md》、《docs/PK_chroma12_内容定义_v1.0.md》（CR3/CR4/CR7/CR9）、《docs/PK_chroma12_harness建设方案_v1.0.md》（P1/P2、H2–H7）、《docs/PK_chroma12_运作模式_v1.0.md》（OM1/OM2/OM6）
 - 范围：本仓库（PianoLLM 队）侧的全部 P0 代码/数据改造；委员会流程项（W0.x/W1.x 中需要主席/对方的动作）与下一轮数据扩量（R4/R5）单列于文末「待办」。
+
+## -3. schema v4 变更声明（报告第 0 节，2026-10-26，R7 golden 先行）
+
+> chroma12 委员会强化任务 P0-2（公开侧失败模式归因块）落地，冻结
+> **harness/v0.6**（schema echo_gap/v3 → **v4**）。指标口径变更第 0 节
+> 声明如下（R7：golden 夹具先于实现更新并重生成）：
+
+1. **A.11 失败归因块 `failure_attribution`**（pk_stats 唯一实现）：对
+   漏检 GT on 事件三分类——`below_thr`（GT on ±tol 帧窗内该键
+   max p_note ∈ (0, thr_note)，峰幅度不足被判决阈砍——解码侧可解）/
+   `late`（同键预测 on 落在 (tol, 2·tol] 窗，放宽容差 2× 可配对——
+   时序校准）/`no_peak`（预测侧该键整窗无 on，含过阈峰被 min_on/
+   smooth 吞掉——结构侧）。判定顺序 late→below_thr→no_peak，互斥完备。
+2. **概率场路径（实现注记①）**：`PianoInference.infer` 增加
+   `with_prob=False` 开关——True 时返回 dict 附带内部调试字段
+   `prob`（[T,N] float32 概率场，与 events 同帧域），events 内容与
+   默认路径**零变化**（canary F1 段实测 10 事件逐位一致）。CR2 公开
+   事件 schema 不变（`validate_events` 无需放行——prob 在返回 dict
+   顶层而非 events 事件内，CR2 只约定 ok/events/latency_ms 必需键）。
+   `below_thr` 分类需要概率场：第三方 runner（CR2 无概率约定）评测时
+   漏检落 `no_prob` 显式桶（R9 不冒充三分类），dev_test 自评/委员会
+   参考实现评测均带概率场，三分类完整。
+3. **schema v4 输出**：`rows[*].failure_attribution`（段级计数）+
+   顶层 `failure_attribution`（聚合，`prob_available` 标志）+
+   `per_scenario` 逐族同块（dev_test 全族可复算）。
+   `echo_replay_report.diagnose()` 归因判读对齐同口径（§4.1B 消费方）。
+4. **golden（R7 先行）**：`tests/golden/` 新增段3 `golden_attr`——
+   below_thr（概率平台 0.75<0.9）/no_peak（概率全 0）/late（同键连击
+   66ms∈(50,100]）三分类载体各 1，`sum(桶)==漏检数` 互斥完备断言；
+   段1/段2 row 增归因键（计数全 0 + prob_available=true），逐位一致。
+5. **版本**：`SCHEMA_VERSION=echo_gap/v4`、`HARNESS_VERSION=harness/v0.6`
+   （H7 指纹清单 + freeze_log 委员会侧登记，v3 及更早 json 视为无效
+   存档重跑）。
+6. **验收**：run_checks.ps1 全绿（红线 15 项 + canary + 线上链路）；
+   `test_golden_parity` 逐位一致（含 A.11 载体与完备断言）；
+   eval_echo_gap --limit 5 端到端冒烟出 v4 归因块。
 
 ## -2. P2 harness 主体变更声明（报告第 0 节，2026-10-25）
 

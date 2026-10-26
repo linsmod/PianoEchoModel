@@ -490,8 +490,13 @@ class PianoInference(object):
         return self._torch.from_numpy(feats)[None].to(self.device)
 
     def infer(self, pcm, sr=48000, rounds=None, init=None, thr=None,
-              min_on=None, min_off=None):
-        """波形 -> MIDI 事件。返回 {ok, events, latency_ms, frames, ...}。"""
+              min_on=None, min_off=None, with_prob=False):
+        """波形 -> MIDI 事件。返回 {ok, events, latency_ms, frames, ...}。
+
+        with_prob=True 时返回额外带 "prob"（note 概率场 [T,N] float32，
+        与 events 同帧域同 hop——A.11 失败归因的内部调试字段，schema v4）。
+        缺省 False：线上/CR2 契约行为零变化（CR2 只约定 ok/events/
+        latency_ms，多余键是扩展位；events 内容不受影响）。"""
         if not self.ready:
             return {"ok": False, "error": self.error or "模型未加载"}
         pcm = np.asarray(pcm, dtype=np.float32).ravel()
@@ -566,8 +571,11 @@ class PianoInference(object):
                             "value": e.get("value", 0)})
         self.n_infer += 1
         self.last_ms = round((time.time() - t0) * 1000.0, 1)
-        return {"ok": True, "events": out, "frames": int(audio.shape[1]),
-                "n_events": len(out), "latency_ms": self.last_ms}
+        ret = {"ok": True, "events": out, "frames": int(audio.shape[1]),
+               "n_events": len(out), "latency_ms": self.last_ms}
+        if with_prob:
+            ret["prob"] = pnb[0].cpu().numpy().astype(np.float32)
+        return ret
 
     def unload(self):
         """卸载模型、释放显存（仿 VST 的卸载；下次用时再懒加载）。"""
