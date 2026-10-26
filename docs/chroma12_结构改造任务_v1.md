@@ -151,7 +151,56 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/chroma12_b1-o
 5. 阶梯探针长音格（2s/4s 档）对比；
 6. E 表续编号（阴/阳都记）。
 
-**S1 结果**：（待填）
+**S1 结果**（2026-10-27，快筛档，**未过门（趋势未饱和，待委员会定
+金标准）**，E17/E18）：
+
+实现链全部落地并过单测：model 第 6 头 close（`model_cfg.close_head`
+条件构造，**kwargs 透传，旧 ckpt 零破坏、strict 加载）、close 目标=
+每发声段最后按住帧、pos_weight 闭式自动、`frames_to_events
+off_from="close"`、denoise 收尾精修前向取 close 场、inference 无头
+自动回退 edge、eval `--off-from close`。旧 ckpt+新代码回归：eval 前
+2 段与基线逐位一致。
+
+**第一轮 close（pw 自动→pw_clip 200 截断，E17）**：on F1 0.5372
+（守线 ✓ vs cont30 0.5343）、**off F1 0.0347 / offR 0.030——未接通**。
+诊断实证：close 概率场 p95=0.02、>0.5 帧仅 0.56%——close 正样本率
+~0.02%（每音符 1 格），闭式 pos_weight≈5000 被 `pw_clip=200` 截断；
+200 对 0.02% 级正样本不足（note 头正样本率 2–5% 才够用），正例概率
+压不到 0.5。B1 docstring 的「off 0.02% 正样本率陷阱」在 pw_clip
+参数上具体再现。
+
+**修正轮 close5k（--close_pw 5000 绕 clip，E18）**：头学起来
+（prob_close max=0.998、p99=0.73），但**过阈帧连片**（单段 840 帧
+vs GT off 7 个——头把「正在衰减」整段拉高而非「结束倒数」定位尖
+峰），取首个过阈帧会系统性提前 ~120 帧（off F1 0.033）。修复=解码
+取帧规则改**发声段内 argmax**（段内 max<thr_close 则显式 no_off；
+零训练成本，ckpt 直接复用）：off F1 **0.033→0.103**（3 倍）、offR
+0.091，on F1 不变（argmax 只动 off）。
+
+| 臂 | on F1 | off F1 | offR | 阶梯 overall F1 | 阶梯 off_f1 |
+|---|---|---|---|---|---|
+| cont30(edge) | 0.5343 | **0.1826** | 0.218 | 0.6396 | 0.189 |
+| close(clip200) | 0.5372 | 0.0347 | 0.030 | — | — |
+| close5k(首过阈) | 0.5298 | 0.0326 | 0.039 | 0.6213 | 0.009 |
+| close5k+argmax | 0.5298 | **0.1031** | 0.091 | 0.6213 | 0.071 |
+
+长音格专项（argmax）：hd_d20_high=0.530 / hd_d40_low=0.722 仍弱
+（cont30 edge 口径长音格 0.89–1.0），hd_d03/mid 格 0.80–1.0 正常。
+
+**判定：快筛未过门**（主指标 off F1 0.103 < 对照臂 edge 0.183）。
+但机制部分成立且改善单调（0.035→0.033→0.103，每次修复都有明确归
+因）：①close 头在 0.02% 正样本率下可学（pw 5000 + argmax 取帧）；
+②on 全程守线（close 损失不伤主任务）；③「欠训练」混淆未排除——
+close 头从零学仅 30ep warm（早停@ep14，主任务 val stale 先触发，
+close 头还没收敛；协议预警过「close 头从零学，30ep 可能不够」）。
+**请示委员会**：是否启动一次 fresh 130ep 金标准（~3.5h，close 头
+充分收敛后 off F1 能否过 edge）？趋势未饱和但快筛门未过，按协议
+不自行启动。E 表：E17（clip 截断缺陷）、E18（argmax 修复 + 快筛
+未过门）。
+
+评测产物：`runs/bridge/chroma12_b1-{close,close5k}/eval/<UTC>_s1_*/
+echo_gap.json` + `*_probe_s1_*/` + `probe_ladder.json`；诊断脚本
+`_t_close_diag*.py`（概率场/位置对齐，任务结束删）。
 
 ## 任务 S2：发声窗难负例加权（1 天，**顺位第 1**——S0 裁定：FP 主导 + F2 reattack 0.881，实现最轻先行）
 

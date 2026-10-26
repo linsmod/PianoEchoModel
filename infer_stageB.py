@@ -360,22 +360,36 @@ def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKET
                                     -10.0, 12.0))
         off_close = None
         if off_from == "close" and p_close is not None:
-            # S1 close 口径：每个上升沿向后找首个 p_close>thr_close 的帧作
-            # off（键内 searchsorted 向量化；ts/ks 已按键再按时间排序）。
-            pcb = np.asarray(p_close) > thr_close
+            # S1 close 口径：每键每个发声段（note 清理后的连续段 [s,e)）
+            # 取 p_close **argmax 一帧**为 off（段内 max < thr_close 则该音
+            # 符显式 no_off）。argmax 而非首个过阈帧：close 头对「正在衰减」
+            # 整段响应（E18 诊断：过阈帧连片 840 处 vs GT off 7 个，取首帧
+            # 会系统性提前 ~120 帧），段内 argmax 定位概率峰 = 结束倒数最
+            # 强帧。ts/ks 已按键再按时间排序，逐键段内向量化。
+            pcb = np.asarray(p_close)
+            nbv = nb.astype(np.int8)
             off_close = np.full(len(ts), -1, np.int64)
             uk, first = np.unique(ks, return_index=True)
             bounds = np.append(first, len(ts))
             for ui_i, ui in enumerate(uk):
                 a, b = int(bounds[ui_i]), int(bounds[ui_i + 1])
-                oc = np.nonzero(pcb[:, int(ui)])[0]
-                if len(oc) == 0:
+                col = nbv[:, int(ui)]
+                dd = np.diff(np.concatenate([[0], col, [0]]))
+                segs = list(zip(np.nonzero(dd == 1)[0],
+                                np.nonzero(dd == -1)[0]))
+                if not segs:
                     continue
-                pos = np.searchsorted(oc, ts[a:b] + 1)
-                hit = pos < len(oc)
-                if hit.any():
-                    seg = off_close[a:b]
-                    seg[hit] = oc[pos[hit]]
+                seg_idx = np.searchsorted(
+                    np.array([s for s, _ in segs]), ts[a:b], side="right") - 1
+                for i in range(a, b):
+                    si = seg_idx[i - a]
+                    if si < 0:
+                        continue
+                    s, e = segs[si]
+                    seg_p = pcb[s:e, int(ui)]
+                    t_best = s + int(np.argmax(seg_p))
+                    if seg_p.max() >= thr_close:
+                        off_close[i] = t_best
         for i in range(len(ts)):
             k, t_on = int(ks[i]), int(ts[i])
             add_on(t_on, k)
