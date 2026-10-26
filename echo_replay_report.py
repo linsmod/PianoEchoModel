@@ -21,6 +21,9 @@ chord_recall/chord_full、halluc、dt p95、strata 分层）；族维度：段 s
   python echo_replay_report.py --since "2026-10-26 10:50" [--until "2026-10-26 11:10"]
       [--date 261026] [--models chroma12_b1_s3456/best,chroma12_b1/best]
       [--limit N] [--out runs/echo_replay]
+  python echo_replay_report.py --freeze base          # 本次 pair 集存 freeze/base.json
+  python echo_replay_report.py --frozen base --models <tag>/best
+      # 复跑固定回归集（可换 --models 对比；忽略时间窗过滤）
 """
 import argparse
 import glob
@@ -38,8 +41,28 @@ if HERE not in sys.path:
 os.chdir(HERE)
 
 import pk_stats                                       # noqa: E402
-from pk_stats import match_pairs, _close_times        # noqa: E402
-from pk_contract import SCENARIOS, TOL_ON_MS, TOL_OFF_MS, CHORD_WIN_MS  # noqa: E402
+from pk_stats import match_pairs                      # noqa: E402
+from pk_contract import SCENARIOS, TOL_ON_MS, TOL_OFF_MS, CHORD_WIN_MS, \
+    PITCH_BUCKETS                                     # noqa: E402
+
+try:    # 私有符号不进硬依赖：pk_stats 升版移除时退到本地镜像（口径一致）
+    from pk_stats import _close_times                  # noqa: E402
+except ImportError:                                    # pragma: no cover
+    def _close_times(ons, offs):
+        """镜像 pk_stats._close_times（同键 on→off 栈式闭合）；两处须同步。"""
+        res = [None] * len(ons)
+        stack = {}
+        evs = sorted([(ons[i][0], 0, i, ons[i][1]) for i in range(len(ons))]
+                     + [(offs[j][0], -1, j, offs[j][1])
+                        for j in range(len(offs))])
+        for _t, _k, idx, key in evs:
+            if _k == 0:
+                stack.setdefault(key, []).append(idx)
+            else:
+                st = stack.get(key)
+                if st:
+                    res[st.pop()] = _t
+        return res
 from gen_chord_dataset import load_notes              # noqa: E402
 from vst_render import notes_to_midi_events, render_midi  # noqa: E402
 from inference import PianoInference                  # noqa: E402
@@ -141,6 +164,26 @@ def parse_models(s):
         else:
             out.append((tok, None))
     return out
+
+
+# ---------------------------------------------------------------- 音域分层
+_NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#",
+               "G", "G#", "A", "A#", "B")
+PITCH_LABEL = {"low": "低音", "mid": "中音", "high": "高音"}
+
+
+def pitch_bucket(note):
+    """音域分层口径 = pk_contract.PITCH_BUCKETS（与 pk_stats._pitch_bucket
+    同逻辑；口径改常量即同步，不另设第二套）。"""
+    for lab, lo, hi in PITCH_BUCKETS:
+        if lo <= note <= hi:
+            return lab
+    return PITCH_BUCKETS[-1][0] if note > PITCH_BUCKETS[-1][2] \
+        else PITCH_BUCKETS[0][0]
+
+
+def note_name(note):
+    return "%s%d" % (_NOTE_NAMES[note % 12], note // 12 - 1)
 
 
 # ---------------------------------------------------------------- 族推断
@@ -254,6 +297,10 @@ class Replay(object):
         row["dur_sec"] = round(len(pcm) / float(SR), 3)
         row["ms"] = r.get("latency_ms")
         row["frames"] = r.get("frames")
+        hist = {lab: 0 for lab, _lo, _hi in PITCH_BUCKETS}
+        for p, _s, _e, _v in notes:
+            hist[pitch_bucket(p)] += 1
+        row["gt_pitch_hist"] = hist
         row["halluc_onset_rate"] = pk_stats.halluc_onset_rate(
             row["pred_notes"], row["dur_sec"], row["scenario"])
         row["detail"] = detail_lists(r["events"], notes, SR,
@@ -285,16 +332,45 @@ def diagnose(summary, rows):
         probs.append("幻觉音 %.1f%%（top 音符 %s）：渲染音频中的谐波分量被稳定误读"
                      % (100.0 * n_h / n_p,
                         ", ".join("%d×%d" % kv for kv in top)))
+    # 音域分层漏检集中（口径 = PITCH_BUCKETS）：某桶漏检率 >= 整体 1.5 倍
+    # 且桶内漏检 >=5 才报，防小样本误读；二轮低音/音区补强的靶点证据。
+    miss = [e for r in rows for e in r["detail"]["miss"]]
+    tot_lab = {}
+    for r in rows:
+        for lab, n in (r.get("gt_pitch_hist") or {}).items():
+            tot_lab[lab] = tot_lab.get(lab, 0) + n
+    n_gt_lab = sum(tot_lab.values()) or cov["n_events_gt"] or 0
+    if miss and n_gt_lab:
+        rate_all = len(miss) / float(n_gt_lab)
+        by = {}
+        for e in miss:
+            by.setdefault(pitch_bucket(e["note"]), []).append(e)
+        for lab, _lo, _hi in PITCH_BUCKETS:
+            n_lab = tot_lab.get(lab, 0)
+            sub = by.get(lab) or []
+            if n_lab < 5 or len(sub) < 5:
+                continue
+            rate = len(sub) / float(n_lab)
+            if rate >= 1.5 * rate_all:
+                top = top_counter(sub, k=3)
+                probs.append("%s漏检集中（%s %d/%d=%.0f%% vs 整体 %.0f%%；"
+                             "top 音名 %s）——音区偏置/数据侧补强的靶点"
+                             % (PITCH_LABEL[lab], PITCH_LABEL[lab],
+                                len(sub), n_lab, 100.0 * rate,
+                                100.0 * rate_all,
+                                ", ".join("%s×%d" % (note_name(n), c)
+                                          for n, c in top)))
     cr, cf = m.get("chord_recall"), m.get("chord_full_rate")
     if cr is not None and (cr < 0.70 or (cf is not None and cf < 0.40)):
-        probs.append("和弦召回不足（chord_recall=%.2f, full=%.2f）：多音同起概率峰"
-                     "摊平/分裂，个别音迟到或被轻音掩蔽" % (cr, cf or -1))
+        probs.append("和弦召回不足（chord_recall=%.2f, full=%s）：多音同起概率峰"
+                     "摊平/分裂，个别音迟到或被轻音掩蔽"
+                     % (cr, ("%.2f" % cf) if cf is not None else "n/a"))
     if m["off_f1"] < 0.30:
-        probs.append("off 头失效（off F1=%.2f, no_off %d/%d, dur MAE=%sms）："
+        probs.append("off 头失效（off F1=%.2f, no_off %d/%d, dur MAE=%s）："
                      "时值基本不可用"
                      % (m["off_f1"], cov.get("no_off_total", 0),
                         cov["n_events_pred"],
-                        ("%.0f" % m["dur_mae_ms"])
+                        ("%.0fms" % m["dur_mae_ms"])
                         if m["dur_mae_ms"] is not None else "n/a"))
     if m.get("vel_mae") is not None and m["vel_mae"] > 15:
         probs.append("力度偏差大（vel MAE=%.1f）" % m["vel_mae"])
@@ -340,13 +416,20 @@ def write_md(path, meta, blocks, all_models):
     L.append("")
     L.append("## 1. 模型总览")
     L.append("")
-    L.append("| 模型 | 段 | on F1 | P | R | Δt ms | vel MAE | off F1 | "
-             "no_off | reattach | chord_full |")
-    L.append("|---|---|---|---|---|---|---|---|---|---|---|")
+    L.append("> 样本量提示：本表 n 来自真实复述窗，通常远小于 dev_test 354 段；"
+             "CI 半宽大，模型间差值小于 CI 半宽时不得宣称优劣。")
+    L.append("")
+    L.append("| 模型 | 段 | gt/pred | on F1（95% CI） | P | R | Δt ms | "
+             "vel MAE | off F1 | no_off | reattach | chord_full |")
+    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for mk, summ in all_models.items():
         m, cov = summ["mean"], summ["coverage"]
-        L.append("| %s | %d | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-            mk, cov["n_segments_eval"], fmt(m["f1"]), fmt(m["precision"]),
+        ci = m.get("f1_ci95") or [None, None]
+        L.append("| %s | %d | %d/%d | %s (%s–%s) | %s | %s | %s | %s | %s | "
+                 "%s | %s | %s |" % (
+            mk, cov["n_segments_eval"], cov.get("n_events_gt", 0),
+            cov["n_events_pred"], fmt(m["f1"]), fmt(ci[0], "", 2),
+            fmt(ci[1], "", 2), fmt(m["precision"]),
             fmt(m["recall"]), fmt(m["dt_ms"], "", 1), fmt(m["vel_mae"], "", 1),
             fmt(m["off_f1"], "", 2),
             "%d/%d" % (cov.get("no_off_total", 0), cov["n_events_pred"]),
@@ -433,18 +516,58 @@ def main():
     ap.add_argument("--tol-on-ms", type=float, default=TOL_ON_MS)
     ap.add_argument("--tol-off-ms", type=float, default=TOL_OFF_MS)
     ap.add_argument("--out", default=os.path.join(HERE, "runs", "echo_replay"))
+    ap.add_argument("--freeze", metavar="NAME",
+                    help="把本次 pair 集存为回归快照 <out>/freeze/NAME.json")
+    ap.add_argument("--frozen", metavar="NAME",
+                    help="复跑回归快照 NAME（忽略 --since/--until/--date/--models）")
     args = ap.parse_args()
 
-    ins, outs = scan_recordings(args)
-    pairs = build_pairs(ins, outs, parse_models(args.models))
-    # 输入窗内无实弹的 in 档没有评测意义（GT 为空不算 F7 诊断素材）
-    empty = [p for p in pairs if p["n_in"] == 0]
-    pairs = [p for p in pairs if p["n_in"] > 0]
-    if not pairs:
-        print("时间窗内没有有效复述 pair（in>0 且有模型 out）")
-        return 1
-    print("有效 pair %d 组（剔除空输入 %d 组）；out 档 %d 个"
-          % (len(pairs), len(empty), len(outs)))
+    freeze_dir = os.path.join(HERE, "runs", "echo_replay", "freeze")
+    if args.frozen:
+        fp = (args.frozen if os.path.isabs(args.frozen) else
+              os.path.join(freeze_dir, args.frozen + ".json"))
+        with open(fp, encoding="utf-8") as f:
+            snap = json.load(f)
+        # 快照只存文件名，in/out 重拼当前 recordings（目录迁移不失效）
+        pairs = []
+        for p in snap["pairs"]:
+            q = dict(p)
+            q["in_path"] = os.path.join(REC, p["in_path"])
+            if p.get("out_path"):
+                q["out_path"] = os.path.join(REC, p["out_path"])
+            q["mtime"] = os.path.getmtime(q["in_path"]) \
+                if os.path.exists(q["in_path"]) else 0.0
+            pairs.append(q)
+        outs = {}
+        empty = []
+        print("回归集 %s：pair %d 组"
+              % (os.path.basename(fp), len(pairs)))
+    else:
+        ins, outs = scan_recordings(args)
+        pairs = build_pairs(ins, outs, parse_models(args.models))
+        # 输入窗内无实弹的 in 档没有评测意义（GT 为空不算 F7 诊断素材）
+        empty = [p for p in pairs if p["n_in"] == 0]
+        pairs = [p for p in pairs if p["n_in"] > 0]
+        if not pairs:
+            print("时间窗内没有有效复述 pair（in>0 且有模型 out）")
+            return 1
+        print("有效 pair %d 组（剔除空输入 %d 组）；out 档 %d 个"
+              % (len(pairs), len(empty), len(outs)))
+    if args.freeze:
+        os.makedirs(freeze_dir, exist_ok=True)
+        fp = os.path.join(freeze_dir, args.freeze + ".json")
+        snap = [{"rid": p["rid"], "tag": p["tag"], "variant": p["variant"],
+                 "in_path": os.path.basename(p["in_path"]),
+                 "out_path": (os.path.basename(p["out_path"])
+                              if p.get("out_path") else None),
+                 "n_in": p["n_in"], "n_out": p.get("n_out")}
+                for p in pairs]
+        with open(fp, "w", encoding="utf-8") as f:
+            json.dump({"created_at": time.strftime(
+                           "%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                       "n_pairs": len(snap), "pairs": snap},
+                      f, ensure_ascii=False, indent=1)
+        print("回归快照已存: %s（复跑 --frozen %s）" % (fp, args.freeze))
 
     rp = Replay()
     models = sorted({(p["tag"], p["variant"]) for p in pairs})
@@ -495,6 +618,7 @@ def main():
     d = out_dir_versioned(args.out)
     meta = {"created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "since": args.since, "until": args.until, "date": args.date,
+            "frozen": args.frozen, "freeze_name": args.freeze,
             "n_pairs": len(pairs), "n_out_files": len(outs),
             "tol_on_ms": args.tol_on_ms, "tol_off_ms": args.tol_off_ms,
             "models": ["%s/%s" % (t, v.lower()) for t, v in models],

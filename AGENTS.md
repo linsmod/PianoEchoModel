@@ -247,6 +247,7 @@ powershell -ExecutionPolicy Bypass -File run_checks.ps1
 | `aug_mids.py` | seg mid 派生「节奏不变」的随机变体曲（音高八度×五度 / 力度 / 抖动），内存拼装只落盘成品 |
 | `split_midi_silence.py` | 按静音间隙把长 MIDI 切成小段（seoul 数据源的来源） |
 | `eval_acoustic_png.py` | 声学代理可视化：GT/pred/误差三联图 + 加权 MAE（与 loss 同口径） |
+| `echo_replay_report.py` | **线上复述回放诊断（2026-10-26 登记）**：扫 `recordings/` 的 in 档（GT 权威）→「Pianoteq 离线渲染 → `PianoInference` 官方推理 → `pk_stats` 指标」封闭复现（不经 app/线上解码链路）；按 (tag, BEST/LAST) 分组对比；`diagnose()` 自动归因（reattack/幻觉音名/和弦摊平/off 失效/**音域分层漏检集中**（口径=PITCH_BUCKETS））；模型总览带 95% CI 防小样本误读；`--freeze`/`--frozen` 把真实输入沉淀为固定回归集（路径存文件名，迁移不失效）；产出 `runs/echo_replay/<UTC>/` 版本化禁覆盖 + latest.json |
 | `test_acoustic_loss.py` | `masked_db_loss` 算子单测（dbfs 门控 / db_floor / 相对阈值） |
 | `make_dataset.py` | 一键：渲染两套 → 重建 manifest/stats → 汇总（断点续跑、fail-fast） |
 | `build_dataset.py` | 递归扫录制目录 → `features.npz` + `manifest.json` + `dataset_stats.json` |
