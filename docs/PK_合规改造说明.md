@@ -185,6 +185,17 @@
     last.pt mtime 而非 train.log），管线 `_chain_pipeline.py`
     串行 s3456→eval→三种子快照→B2。
 
+24. **任务 B2 dur 加权消融（dur_over_w=3.0，同 seed 配对）——阴性
+    结果，杠杆废弃**：`chroma12_b1-dow3` vs `chroma12_b1`（均 seed
+    1234，单变量）。早停 @ep110/best ep95。dev_test：on F1 0.464
+    vs 0.515（**回退 0.051**，A.5 守线 0.01 的 5 倍）、off F1
+    0.183 vs 0.181（+0.002）、dur MAE 242 vs 226ms（更差）、
+    strata.low 0.380 vs 0.441（更差）。McNemar GT 检出 b=379/c=258
+    **p=2e-06**。验收全项不通过：dur 头单边罚 ×3 挤压 note 头、
+    换不来 off 收益。任务 B 总结：B1（解码）+B2（dur 加权）两路
+    均未撬动 off 短板——off 信号结构性稀疏（下降沿 0.02% 正样本
+    率），需 off 专用监督口径/模型结构改动，立项二轮评审。
+
 ## -1. P1 口径收口变更声明（报告第 0 节，2026-10-25）
 
 > **指标代码改动 golden 先行声明（R7）**：schema v2 终结于 git tag
