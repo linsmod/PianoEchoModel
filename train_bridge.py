@@ -444,6 +444,10 @@ def main():
                     help="每 epoch 最多多少 step（0=整遍；冒烟用）")
     ap.add_argument("--log_every", type=int, default=10, help="每多少 step 报一次")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--init", default="",
+                    help="warm 暖启 ckpt（部分加载：同名旧头权重全继承，"
+                         "新增头随机初始化；lineage 记 warm 帧指向父 ckpt。"
+                         "与 --resume 互斥：resume 续本 run，init 是新 run）")
     ap.add_argument("--vel_mode", default="last_onset",
                     choices=["cummax", "last_onset"],
                     help="soft_midi 的 vel_now 口径，必须与代理 ckpt 训练时一致")
@@ -455,6 +459,15 @@ def main():
     args = ap.parse_args()
     set_seed.deterministic = bool(args.deterministic)
     set_seed(args.seed)
+    if args.init and args.resume:
+        print("!! --init 与 --resume 互斥：resume 续本 run（last.pt），"
+              "init 是拿别的 ckpt 暖启新 run", flush=True)
+        return 2
+    if args.init and not os.path.isabs(args.init):
+        args.init = os.path.join(HERE, args.init)
+    if args.init and not os.path.exists(args.init):
+        print("!! --init 指定的暖启 ckpt 不存在：%s" % args.init, flush=True)
+        return 2
 
     root = args.root if os.path.isabs(args.root) else os.path.join(HERE, args.root)
     pck = args.proxy if os.path.isabs(args.proxy) else os.path.join(HERE, args.proxy)
@@ -625,11 +638,43 @@ def main():
     best_ep = 0
     stale = 0               # 早停计数：valF1 连续无提升的轮数
     history = []
-    # v0.4 训练溯源栈：resume=本 run 前段栈（bridge 无 --init，从零起步）
+    # v0.4 训练溯源栈：resume=本 run 前段栈；--init=warm 父栈（部分加载，
+    # 同名头权重全继承、新增头随机初始化——结构改造消融的省时通道）
     run_started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     lineage_parent = None
     last_path = os.path.join(out_dir, "last.pt")
-    if args.resume and os.path.exists(last_path):
+    if args.init:
+        ick = torch.load(args.init, map_location=device, weights_only=False)
+        icon = ick.get("contract") or {}
+        if (icon.get("stage") or "") != "B":
+            print("!! --init 的父 ckpt 不是主模型（stage=%s），拒绝暖启"
+                  % (icon.get("stage") or "无契约"), flush=True)
+            return 2
+        # 渲染标定硬校验（同代理纪律）：换标定 = 换数据集版本（CR3），
+        # 跨标定暖启的起点口径错位
+        _isig = icon.get("gain_sig") or ""
+        if _isig and _gsig and _isig != _gsig:
+            print("!! warm 父 ckpt 的渲染标定与当前不一致（父 %s… / 当前 %s…）"
+                  "：请用同标定数据暖启" % (_isig[:8], _gsig[:8]), flush=True)
+            return 2
+        try:
+            incompat = model.load_state_dict(ick["model"], strict=False)
+        except RuntimeError as e:
+            print("!! warm 父 ckpt 与当前模型结构冲突（形状不匹配）：%s" % e,
+                  flush=True)
+            return 2
+        n_total = len(model.state_dict())
+        n_new = len(incompat.missing_keys)
+        n_unexp = len(incompat.unexpected_keys)
+        print("warm 自 %s（父 ep=%s）：继承 %d/%d 项参数，新参数 %d 项随机初始化"
+              "%s" % (args.init, ick.get("epoch"), n_total - n_new - n_unexp,
+                      n_total, n_new,
+                      ("；!! 意外多余键 %d 项（父有子无）：%s"
+                       % (n_unexp, incompat.unexpected_keys[:4]))
+                      if n_unexp else ""), flush=True)
+        lineage_parent = load_lineage(
+            args.init, fallback_tag=os.path.basename(os.path.dirname(args.init)))
+    elif args.resume and os.path.exists(last_path):
         rck = torch.load(last_path, map_location=device, weights_only=False)
         model.load_state_dict(rck["model"])
         start_ep = int(rck.get("epoch", 0)) + 1
