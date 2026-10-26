@@ -84,7 +84,6 @@
                       rgba(120, 150, 210, .07) 0 1px, transparent 1px 14px),
                     linear-gradient(180deg, #12151d 0%, #0c0e13 100%);
                   box-shadow: inset 0 1px 0 rgba(255,255,255,.03); }
-                  box-shadow: inset 0 1px 0 rgba(255,255,255,.03); }
   /* MIDI 设备卡与 LLM 模型卡不单列：分别并进 USER / MODEL 轨
      （弹奏信号本来就是 USER 轨的输入、回弹是 MODEL 轨的信号源） */
   .strip-model .strip-head
@@ -382,13 +381,16 @@
      点左边（显示区）= 该卡的「设置」动作（开窗口/插件界面/重扫接入/ASIO面板）；
      点右边箭头 = 真下拉。风格与原生 select 同源（#222735 底 / var(--line) 边 /
      6px 圆角 / 13px 字号 / 6x10 内边距），悬停与展开按**整条控件**响应；
-     原 <select> 隐藏保留作状态源，显示层从它同步 */
+     原 <select> 隐藏保留作状态源，显示层从它同步。
+     当前值文本可选中（Ctrl+A/拖选复制）：.dd-main 不设 user-select:none——
+     它曾是复制不到值的根因；拖选/双击选词收尾的 click 由 clickAfterSel 拦下，
+     不会误触发"设置"动作 */
   .dd { position: relative; display: flex; align-items: stretch; width: 100%; }
   .strip .dd { min-width: 170px; }   /* 短文本（未选择设备等）时卡片不至于缩窄 */
   .dd-main { flex: 1; min-width: 0; padding: 6px 10px; background: #222735;
              border: 1px solid var(--line); border-radius: 6px 0 0 6px;
              cursor: pointer; overflow: hidden; font-size: 13px;
-             user-select: none; transition: border-color .15s ease; }
+             transition: border-color .15s ease; }
   .dd-main span { display: block; overflow: hidden; text-overflow: ellipsis;
                   white-space: nowrap; }
   .dd-arrow { flex: none; width: 30px; display: flex; align-items: center;
@@ -2430,6 +2432,12 @@ function ddCloseOthers(exceptId) {
     if (el.id !== exceptId) el.classList.remove('open');
   }
 }
+// .dd-main 的值可选中复制后，拖选/双击选词的收尾 click 不能再当成"点左边开
+// 窗口"：本次点击的落点在非折叠选区内 = 是选择操作，让位
+function clickAfterSel(e) {
+  const s = window.getSelection();
+  return !!(s && !s.isCollapsed && e.target && s.containsNode(e.target, true));
+}
 function wireDD(ddId, selId, mainAct, emptyText) {
   const main = $(ddId + '-main'), arrow = $(ddId + '-arrow');
   const list = $(ddId + '-list'), sel = $(selId);
@@ -2438,7 +2446,8 @@ function wireDD(ddId, selId, mainAct, emptyText) {
     const opt = sel.selectedOptions[0];
     $(ddId + '-item').textContent = opt ? opt.textContent : emptyText;
   };
-  main.addEventListener('click', () => {
+  main.addEventListener('click', e => {
+    if (clickAfterSel(e)) return;    // 拖选收尾：别开窗口
     if ($(ddId).classList.contains('open')) close();   // 展开中点左边：动作照走，下拉收起
     runCardAction(mainAct);
   });
@@ -3490,7 +3499,8 @@ function echoDDOpen() {
   $('echo-dd').classList.add('open');
 }
 function echoDDClose() { $('echo-dd').classList.remove('open'); }
-$('echo-dd-main').addEventListener('click', () => {
+$('echo-dd-main').addEventListener('click', e => {
+  if (clickAfterSel(e)) return;   // 拖选收尾：别开模型窗口
   if ($('echo-dd').classList.contains('open')) echoDDClose();   // 展开中点左边：动作照走，下拉收起
   mvOpen();
 });
@@ -3542,7 +3552,8 @@ function rcDDRender() {
 function rcDDOpen() { ddCloseOthers('rc-dd'); rcDDRender(); $('rc-dd').classList.add('open'); }
 function rcDDClose() { $('rc-dd').classList.remove('open'); }
 // 左边显示区没有别的动作（不开窗口不进插件）：点它就是开/收下拉
-$('rc-dd-main').addEventListener('click', () => {
+$('rc-dd-main').addEventListener('click', e => {
+  if (clickAfterSel(e)) return;   // 拖选收尾：别动下拉
   $('rc-dd').classList.contains('open') ? rcDDClose() : rcDDOpen();
 });
 $('rc-dd-arrow').addEventListener('click', e => {
