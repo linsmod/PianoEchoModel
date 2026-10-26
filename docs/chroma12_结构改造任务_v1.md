@@ -50,7 +50,7 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/chroma12_b1/b
    vs late 占比；reattack 对 precision 的侵蚀。
 3. 难度阶梯基线（对照组，改造前必跑）：
 ```powershell
-H:\Python\Python310\python.exe eval_echo_gap.py --root tests/probe_ladder --ckpt runs/bridge/chroma12_b1/best.pt
+H:\Python\Python310\python.exe eval_echo_gap.py --root dataset/probe_ladder --ckpt runs/bridge/chroma12_b1/best.pt
 ```
 4. 逐格成绩落 `runs/bridge/chroma12_b1/probe_ladder.json` 供 S1–S3 对照。
 
@@ -100,9 +100,22 @@ A.11 漏检归因（**口径=漏检 GT on，attr_sum≡FN**；**不覆盖 off �
 3. 「reattack 侵蚀 > 和弦漏检 → S2 提前」：F2 精度瓶颈明确（P=0.301、FP=1012、reattack=0.881），但探针上**专用 ra 格并不弱**，最弱是 cs×low 与 `cr_c4`。不能把 S2 提前成第一优先。
 4. 在委员会未改门之前的**条件排序**（不执行，仅记录）：S1 仍默认第一——依据是 off F1/no_off（A.11 管不到的空白），不是 no_peak 主导；然后 S2（打 F2 精度/假再触发），然后 S3（cs×low + F6 chord_full=0.076）。S1 验收包里「no_peak 占比应下降」也是 on 桶，close 头是 off 监督——验收信号需在 S1 开工前改成 off F1 / no_off，否则会测错头。
 
-**阻塞**：未进 S1。待确认 (a) below_thr 主导是否按门挂起；(b) `--root` 命令与 A.11/off 用词两处文档修正是否现在改。E 表：诊断快照申报 E14（待复核；非消融，harness 附录 D 指纹待复核通过后再打）。
+**阻塞 → 已裁定（委员会，2026-10-26，原始 json 已复核）**：
+1. **below_thr 主导不算与 B1 冲突，解除挂起**——B1/E10 证死的是 off
+   解码网格，below_thr 是 on 峰幅度 vs thr_note（不同头不同旋钮）；
+   below_thr 集中 F5 77%/F6 78%（重叠音掩蔽）= 峰被压低的结构问题
+   而非阈值校准错；FP 2919 > FN 1181 下降阈值不可行（执行者判断
+   采纳）。below_thr 的解药 = S3 抬组内弱峰 + S2 压假再触发。
+2. **文档修正立即生效**：`--root` 路径（已改上）、A.11 口径（只分类
+   on 漏检，off 侧仅有 off F1/no_off）、S1 验收信号改 off F1/no_off。
+3. **顺位裁定：S2 → S3 → S1 快筛连发**（推翻条件排序"S1 仍第一"）：
+   FP 主导 + F2 reattack 0.881 → S2 最先（实现最轻）；below_thr 集中
+   重叠音 → S3 直接对症；S1 挪后无信息损失（A.11 不覆盖 off，机制
+   验证本就靠其消融自身的 off F1/no_off 前后对比），warm 快筛使
+   顺位代价仅半天。每项快筛后按结果排金标准顺序。
+4. **E14 批准入表**（诊断快照，原始 json 复核一致）。
 
-## 任务 S1：off 专用监督头（1 天，默认第一优先）
+## 任务 S1：off 专用监督头（1 天，**顺位第 3**——快筛随 S2/S3 后）
 
 **为什么**：off F1 0.18、28% 音符无松手。间接路（note 下降沿/dur
 派生）内部已优化到头且 B1/B2 证死；0.02% 正样本率下唯一教科书解
@@ -130,8 +143,8 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/chroma12_b1-o
 
 **验收包（固化 6 条，每项消融同款）**：
 1. 单变量：除 close 头外与 b1 逐项相同；
-2. dev_test v4 全量 eval + 归因块复算（**no_peak 占比应下降**——
-   结构起效的直接信号）；
+2. dev_test v4 全量 eval + 归因块复算（**主信号 = off F1↑ / no_off↓**；
+   A.11 不覆盖 off，off 的机制验证就靠本项前后对比）；
 3. 配对 McNemar：`pk_stats.py <b1 eval json> <本臂 eval json>`，
    off 侧 p<0.05；
 4. 守线：on F1 回退 ≤0.01；
@@ -140,7 +153,7 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/chroma12_b1-o
 
 **S1 结果**：（待填）
 
-## 任务 S2：发声窗难负例加权（1 天，顺序由 S0 数据定）
+## 任务 S2：发声窗难负例加权（1 天，**顺位第 1**——S0 裁定：FP 主导 + F2 reattack 0.881，实现最轻先行）
 
 **为什么**：reattack 0.39 同时污染和弦误报（E1/E2：78%）与幻觉。
 
@@ -153,7 +166,7 @@ H:\Python\Python310\python.exe eval_echo_gap.py --ckpt runs/bridge/chroma12_b1-o
 
 **S2 结果**：（待填）
 
-## 任务 S3：和弦组召回辅助损失（1 天，顺序由 S0 数据定）
+## 任务 S3：和弦组召回辅助损失（1 天，**顺位第 2**——S0 裁定：below_thr 集中 F5/F6 重叠掩蔽，weakest-first 直接对症）
 
 **为什么**：整和弦全对仅 0.27；逐帧独立 BCE 学不到"同时性"。
 
