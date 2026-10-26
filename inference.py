@@ -30,6 +30,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # hop 兜底常量 = pk_contract.HOP_MS（6ms）：只在 ckpt 契约没记 hop 时用
 # （R20/G13：旧 5.0 常量与现行 6ms 管线冲突，已废除）
 HOP_MS = _PK_HOP_MS
+# 模型输入的采样率口径 = 训练数据的渲染 sr：全部造数/渲染链路固定 48k
+# （gen_scale_dataset.py SR / render_to_pack / gain_config.json sample_rate）。
+# 线上引擎的 sr 跟着 ASIO 驱动走——切驱动可能 48000 -> 44100（ASIO4ALL 等）。
+# mel/CQT 的 bin 频率 = arange*sr/n_fft，拿口径外的 sr 直接提特征 = 频率轴
+# 整体错位（44100 比 48000 低 ~8.5%），模型会全军覆没（F1 0.00、0 音）。
+# infer 收到口径外的 sr 时先重采样到这个口径再提特征；新 ckpt 契约可带
+# audio_sr 覆盖（旧契约没有该键，按 48k 兜底）。
+_TRAIN_AUDIO_SR = 48000
 _PROFILE = load_profile()      # R22：解码默认值单一来源（decode_profile.json）
 
 
@@ -81,6 +89,8 @@ class PianoInference(object):
         # 特征/事件换算的 hop：显式传入 > ckpt 契约 > 模块常量（5ms 旧管线）
         self._hop_override = float(hop_ms) if hop_ms else None
         self.hop_ms = self._hop_override or HOP_MS
+        # 输入采样率口径：默认 48k，加载后跟随 ckpt 契约（audio_sr，可无）
+        self.audio_sr = _TRAIN_AUDIO_SR
         # 去噪分块帧数：长片段按块跑再拼接（与 infer_stageB.run 同口径）。
         # 作用：① 注意力显存 ② 任何块都 < pos_emb 上限(4096)，不触发补零退化
         # ③ 块长接近训练窗(512)的整数倍，条件更贴近训练分布
@@ -130,6 +140,7 @@ class PianoInference(object):
                 "ckpt_time": self.ckpt_time,
                 "epoch": self.epoch,
                 "hop_ms": self.hop_ms,
+                "audio_sr": self.audio_sr,
                 "max_frames": self.max_frames,
                 "max_seconds": (round(self.max_seconds, 3)
                                 if self.max_seconds else None),
@@ -210,6 +221,10 @@ class PianoInference(object):
         model.eval()
         ep = ck_cpu.get("epoch")
         hop = float((ck_cpu.get("contract") or {}).get("hop_ms") or 0) or None
+        # 输入采样率口径：契约记了 audio_sr 就用它；旧契约没有（训练数据
+        # 全部 48k 渲染）按 _TRAIN_AUDIO_SR 兜底
+        audio_sr = int((ck_cpu.get("contract") or {}).get("audio_sr") or 0) \
+            or _TRAIN_AUDIO_SR
         # 训练窗（ckpt args.window）：位置嵌入与因果注意力只在 [0, window) 内
         # 训过，推理序列超过它就是分布外（pos_emb[window:] 是随机初始化、
         # 从未拿到梯度）。按 ckpt 的 hop 折算秒数；hop 缺失（旧 ckpt）时按
@@ -227,7 +242,8 @@ class PianoInference(object):
         return {"torch": torch, "model": model, "device": dev,
                 "denoise": denoise, "frames_to_events": frames_to_events,
                 "stats": stats, "sec": time.time() - t0, "epoch": ep,
-                "hop_ms": hop, "max_frames": max_frames,
+                "hop_ms": hop, "audio_sr": audio_sr,
+                "max_frames": max_frames,
                 "max_seconds": max_seconds, "thr_note": thr_note,
                 "contract_md5": con_md5}
 
@@ -257,6 +273,7 @@ class PianoInference(object):
                 self.chunk = min(self.chunk, int(mf))
             if self._hop_override is None:      # hop 跟随 ckpt 契约自适应
                 self.hop_ms = float(new.get("hop_ms") or HOP_MS)
+            self.audio_sr = int(new.get("audio_sr") or _TRAIN_AUDIO_SR)
             if self._thr_user is None:          # 阈值跟随 ckpt（val 扫出来的）
                 self.thr = float(new.get("thr_note") or 0.5)
             try:
@@ -430,6 +447,17 @@ class PianoInference(object):
                       % self._watch["error"], flush=True)
 
     # ---------------- 推理 ----------------
+    @staticmethod
+    def _resample(x, sr_in, sr_out):
+        """线性插值重采样（仅喂特征用）：音符内容 <=8kHz，48/44.1 这类近率
+        换算下线性插值的高频衰减 <0.5dB，够用；不引 scipy/torchaudio 依赖。"""
+        n_out = int(round(x.size * sr_out / float(sr_in)))
+        if n_out <= 1:
+            return x
+        pos = np.arange(n_out, dtype=np.float64) * (sr_in / float(sr_out))
+        return np.interp(pos, np.arange(x.size, dtype=np.float64),
+                         x.astype(np.float64)).astype(np.float32)
+
     def _features(self, pcm, sr):
         from audio_feats import audio_features
         mel, cqt = audio_features(pcm, sr, hop_ms=self.hop_ms)
@@ -470,6 +498,12 @@ class PianoInference(object):
         if pcm.size < int(0.3 * sr):
             return {"ok": False, "error": "音频太短"}
         t0 = time.time()
+        # 采样率口径对齐：引擎 sr 跟 ASIO 驱动走（切驱动会变 48k/44.1k），
+        # 模型按训练渲染口径（audio_sr）提特征——口径不符先重采样。事件
+        # 时间以 t_sec 输出、与 sr 无关，下游 gap/播放口径不受影响。
+        if int(sr) != self.audio_sr:
+            pcm = self._resample(pcm, int(sr), self.audio_sr)
+            sr = self.audio_sr
         with self._lock:            # 串行推理
             torch = self._torch
             with torch.no_grad():
