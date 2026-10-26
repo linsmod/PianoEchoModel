@@ -133,8 +133,12 @@ def main():
                     help="off 回溯吸附（0=关闭）")
     ap.add_argument("--min-off", type=int, default=None,
                     help="off 最短持续帧数（缺省读 decode_profile）")
-    ap.add_argument("--off-from", default=None, choices=["edge", "dur"],
-                    help="off 时刻来源（缺省读 decode_profile）")
+    ap.add_argument("--off-from", default=None,
+                    choices=["edge", "dur", "close"],
+                    help="off 时刻来源（缺省读 decode_profile；close=S1 off "
+                         "专用监督头，旧 ckpt 自动回退 edge）")
+    ap.add_argument("--thr-close", type=float, default=None,
+                    help="close 头判决阈值（缺省 0.5）")
     ap.add_argument("--thr", type=float, default=None,
                     help="判决阈值（缺省跟随 ckpt['thr_note']，R16）")
     ap.add_argument("--tol-on-ms", type=float, default=pk_contract.TOL_ON_MS)
@@ -159,6 +163,8 @@ def main():
               "min_off": int(args.min_off if args.min_off is not None
                              else prof.get("min_off", 3)),
               "off_from": args.off_from or prof.get("off_from", "edge"),
+              "thr_close": float(args.thr_close if args.thr_close is not None
+                                 else prof.get("thr_close", 0.5)),
               "profile_md5": prof.get("profile_md5", "")}
     label = args.label or pk_contract.decode_label(prof)
 
@@ -184,7 +190,8 @@ def main():
                          on_rel=decode["on_rel"], off_rel=decode["off_rel"],
                          thr=args.thr,
                          min_on=decode["min_on"], min_off=decode["min_off"],
-                         off_from=decode["off_from"])
+                         off_from=decode["off_from"],
+                         thr_close=decode["thr_close"])
     eng.load()
     decode["thr_note"] = eng.thr    # 实效阈值（显式 --thr 覆盖记录在 manifest）
     print("ckpt=%s  epoch=%s  thr=%s  ready=%s"

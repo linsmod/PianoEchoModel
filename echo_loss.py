@@ -24,17 +24,21 @@ def _wmean(loss_elem, keep):
 
 
 def compute_loss(logits, gt, masks, pad_mask, n_vel=32, weights=None,
-                 pos_weight=None, dur_over_w=0.0):
+                 pos_weight=None, dur_over_w=0.0, onset_neg_w=None):
     """weights: dict(可选) note/onset/vel/pedal/dur_over 的额外权重（M3 防忽略 onset 加权用）。
     pos_weight: dict(可选) note/onset/pedal 的正样本权重（对抗极不平衡：
                 note 正样本 ~5%，onset 帧级正样本 ~0.01%，不加权会塌成恒 0）。
     dur_over_w: 未 close 惩罚权重（0=关闭，旧行为）。见下方 dur_over_loss。
+    onset_neg_w: [B,T,88] 可选，onset 头**负例**格子的逐格权重（S2 发声窗
+                 难负例加权：GT 长音发声窗内同键假再触发 ×λ）。正例格子一律
+                 乘 1（不碰真起音监督）；None=关闭（逐位旧行为）。
     """
     B, T = gt["note"].shape[:2]
-    w = {"note": 1.0, "onset": 1.0, "dur": 1.0, "vel": 1.0, "pedal": 1.0}
+    w = {"note": 1.0, "onset": 1.0, "dur": 1.0, "vel": 1.0, "pedal": 1.0,
+         "close": 1.0}
     if weights:
         w.update(weights)
-    pw = {"note": 1.0, "onset": 1.0, "pedal": 1.0, "off": 1.0}
+    pw = {"note": 1.0, "onset": 1.0, "pedal": 1.0, "off": 1.0, "close": 1.0}
     if pos_weight:
         pw.update(pos_weight)
     pw_t = {k: torch.tensor(float(v), device=pad_mask.device)
@@ -46,9 +50,12 @@ def compute_loss(logits, gt, masks, pad_mask, n_vel=32, weights=None,
     note_loss = _wmean(F.binary_cross_entropy_with_logits(
         logits["note"], gt["note"], reduction="none",
         pos_weight=pw_t["note"]), masks["note"] & r3)
-    onset_loss = _wmean(F.binary_cross_entropy_with_logits(
+    oe = F.binary_cross_entropy_with_logits(
         logits["onset"], gt["onset"], reduction="none",
-        pos_weight=pw_t["onset"]), masks["onset"] & r3)
+        pos_weight=pw_t["onset"])
+    if onset_neg_w is not None:                     # S2：难负例逐格加权
+        oe = oe * torch.where(gt["onset"] > 0.5, 1.0, onset_neg_w)
+    onset_loss = _wmean(oe, masks["onset"] & r3)
 
     # dur 头：显式时长回归（log 域），只在起音格子监督——与 vel 完全同口径。
     # note_off 时刻 = onset + exp(dur)，绕开下降沿 0.02% 正样本率的
@@ -88,14 +95,26 @@ def compute_loss(logits, gt, masks, pad_mask, n_vel=32, weights=None,
         logits["pedal"], gt["pedal"], reduction="none",
         pos_weight=pw_t["pedal"]), masks["pedal"] & r3)
 
+    # S1 close 头（off 专用监督）：每键发声段结束帧为正标签。逐帧 BCE +
+    # pos_weight 闭式自动（同 note 口径，q~0.02%）；mask 课程沿用 note 的
+    # 掩码口径。旧 ckpt / 旧数据路径无 "close" 键 -> 损失为 0（行为不变）。
+    close_loss = torch.zeros((), device=pad_mask.device)
+    if "close" in gt and "close" in logits:
+        keep_c = masks["note"] & r3
+        close_loss = _wmean(F.binary_cross_entropy_with_logits(
+            logits["close"], gt["close"], reduction="none",
+            pos_weight=pw_t["close"]), keep_c)
+
     total = (w["note"] * note_loss + w["onset"] * onset_loss
              + w["dur"] * dur_loss
              + w.get("dur_over", dur_over_w) * dur_over_loss
-             + w["vel"] * vel_loss + w["pedal"] * pedal_loss)
+             + w["vel"] * vel_loss + w["pedal"] * pedal_loss
+             + w["close"] * close_loss)
     return total, {
         "note": float(note_loss), "onset": float(onset_loss),
         "dur": float(dur_loss),
         "dur_over": float(dur_over_loss),
         "vel": float(vel_loss), "pedal": float(pedal_loss),
+        "close": float(close_loss),
         "total": float(total),
     }

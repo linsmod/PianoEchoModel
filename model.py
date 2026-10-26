@@ -22,7 +22,8 @@ import torch.nn as nn
 class PianoSoundLLM(nn.Module):
     def __init__(self, d=768, n_heads=12, n_layers=12, max_len=4096,
                  n_notes=88, n_vel=32, n_pedal=3, dropout=0.1,
-                 causal=True, audio_dim=0, audio_dropout=0.15, aux_heads=True):
+                 causal=True, audio_dim=0, audio_dropout=0.15, aux_heads=True,
+                 close_head=False):
         super().__init__()
         self.d = d
         self.n_notes = n_notes
@@ -72,6 +73,10 @@ class PianoSoundLLM(nn.Module):
         self.dur_head = nn.Linear(d, n_notes)
         self.vel_head = nn.Linear(d, n_notes * n_vel)
         self.pedal_head = nn.Linear(d, n_pedal)
+        # S1 close 头（off 专用监督）：每键发声段的结束帧直接过阈 = note_off。
+        # 条件构造（model_cfg.close_head）：旧 ckpt 无此头 -> 缺头时 close
+        # 概率置 None、解码回退 edge；warm --init 部分加载时新头随机初始化。
+        self.close_head = nn.Linear(d, n_notes) if close_head else None
 
         self._init_weights()
 
@@ -135,6 +140,8 @@ class PianoSoundLLM(nn.Module):
             "velocity": vel_logits,
             "pedal": pedal_logits,
         }
+        if self.close_head is not None:
+            out["close"] = self.close_head(h)
         # 辅助头：只用音频预测该帧哪些键在响（防忽略，训练时加辅助损失）
         if a is not None and self.aux_note_head is not None:
             out["aux_note"] = self.aux_note_head(a)

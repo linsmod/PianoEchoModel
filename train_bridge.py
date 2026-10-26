@@ -81,6 +81,100 @@ def sample_masks(B, T, device, rate, seed=None):
     return MaskSampler("random", rate=rate, seed=seed)(B, T, 88, 3, device)
 
 
+def reatt_mask(note, onset, hop_ms):
+    """S2 发声窗难负例掩码（uint8 [T,88]，0/1）：GT 长音（持续 >
+    pk_contract.HELD_MIN_MS=300ms）的发声窗 (s+tol_on, e+tol_off] 内同键
+    格子=1——这些格子上模型若给 onset 开火就是假再触发。GT onset==1 的
+    格子清零（真连击不是负例）。权重本体（λ）在训练循环合成，dataset
+    只出 0/1 结构，与超参解耦。tol 取 pk_contract.TOL_ON_MS/TOL_OFF_MS。"""
+    T_n, K = note.shape
+    out = np.zeros((T_n, K), dtype=np.uint8)
+    hop = max(float(hop_ms), 1e-6)
+    tol_on_f = int(round(pk_contract.TOL_ON_MS / hop))
+    tol_off_f = int(round(pk_contract.TOL_OFF_MS / hop))
+    held_f = pk_contract.HELD_MIN_MS / hop          # 持续帧数须严格大于
+    for k in range(K):
+        col = np.asarray(note)[:, k].astype(np.int8)
+        d = np.diff(np.concatenate([[0], col, [0]]))
+        for s, e in zip(np.where(d == 1)[0], np.where(d == -1)[0]):
+            if (e - s) > held_f:
+                a = min(T_n, s + tol_on_f + 1)      # 半开窗 (s+tol_on, e+tol_off]
+                b = max(a, min(T_n, e + tol_off_f + 1))
+                out[a:b, k] = 1
+    out[np.asarray(onset) > 0.5] = 0
+    return out
+
+
+def close_target(note):
+    """S1 close 头目标：每键每个发声段 [s,e) 的**结束帧**（最后按住帧
+    e-1）=1。逐帧 BCE + pos_weight 闭式自动（同 note 口径）直接监督 off，
+    绕开下降沿 0.02% 正样本率的解码侧副产品路径（E10/E11 已证间接路到头）。
+    note: [T,88]（uint8/float）；返回 uint8 [T,88]。"""
+    nb = np.asarray(note)
+    out = np.zeros(nb.shape, dtype=np.uint8)
+    d = np.diff(nb.astype(np.int8), axis=0, prepend=np.zeros((1, nb.shape[1])))
+    en = np.nonzero(d == -1)                        # 下降沿位置 = 段结束 e
+    out[en[0] - 1, en[1]] = 1                      # 最后按住帧 e-1
+    return out
+
+
+def chord_groups(note, hop_ms):
+    """S3 和弦组构造（对齐 pk_stats A.7 口径）：note 网格上升沿为起音
+    （与 gt_on_events 同源），按帧排序、与**组首**帧差 ≤ CHORD_WIN_MS
+    （30ms）的连续段归组，≥2 音成组。返回 [[(s,k),...], ...]（帧/键对）。
+    段首延续音（上升沿在窗外）天然缺席——监督信号口径如此，与 GT 事件
+    提取一致。"""
+    hop = max(float(hop_ms), 1e-6)
+    win_f = pk_contract.CHORD_WIN_MS / hop            # 30ms/6ms = 5 帧
+    onsets = []
+    nb = np.asarray(note)
+    d = np.diff(nb, axis=0, prepend=np.zeros((1, nb.shape[1])))
+    fs, ks = np.where(d > 0)
+    order = np.argsort(fs, kind="stable")
+    groups, cur, anchor = [], [], None
+    for i in order:
+        s, k = int(fs[i]), int(ks[i])
+        if cur and (s - anchor) > win_f:
+            if len(cur) >= 2:
+                groups.append(cur)
+            cur, anchor = [], None
+        if not cur:
+            anchor = s
+        cur.append((s, int(k)))
+    if len(cur) >= 2:
+        groups.append(cur)
+    return groups
+
+
+def chord_group_loss(note_logit, groups):
+    """S3 组级辅助损失（weakest-first）：每组 -log(min_键 note 概率) 的组均值。
+
+    note_logit: [B,T,88]；groups: [[(b,s,k),...], ...]（chord_groups 输出加
+    batch 维）。min 的梯度只流到组内最弱音（拉最弱音 = below_thr 的直接
+    对症：A.11 归因 prob 场就是 note 概率场，below_thr = note 峰 < thr_note）。
+    p 用 note 头而非文档字面的 onset 概率：onset 头不进解码（起音由 note
+    上升沿派生），且 onset 头已证学不出（0.02% 正样本率）——差异写进结果。
+    未掩格子的概率≈1（模型可抄 GT），不污染 min；被掩弱音自动成为 min。
+    返回 (标量损失, 组数)；无组返回 0。"""
+    if not groups:
+        return note_logit.sum() * 0.0, 0
+    dev = note_logit.device
+    idx, gid = [], []
+    for g_i, g in enumerate(groups):
+        for (b, s, k) in g:
+            idx.append((b, s, k))
+            gid.append(g_i)
+    tb = torch.tensor([i[0] for i in idx], device=dev, dtype=torch.long)
+    ts = torch.tensor([i[1] for i in idx], device=dev, dtype=torch.long)
+    tk = torch.tensor([i[2] for i in idx], device=dev, dtype=torch.long)
+    tg = torch.tensor(gid, device=dev, dtype=torch.long)
+    lp = F.logsigmoid(note_logit[tb, ts, tk])         # log p（数值稳定）
+    mins = torch.empty(len(groups), device=dev, dtype=lp.dtype)
+    mins.index_reduce_(0, tg, lp, reduce="amin", include_self=False)
+    loss = -mins.mean()                               # 梯度只流各组 argmin
+    return loss, len(groups)
+
+
 def sample_tail_masks(B, T, device):
     """tail 课程：后半段全掩（过去可见、未来要补），与 eval 的
     MaskSampler("tail") 同口径。随机 rate 掩码只覆盖「随机填空」，
@@ -129,6 +223,8 @@ class BridgeDataset(torch.utils.data.Dataset):
             with open(os.path.join(root, "dataset_stats.json"),
                       encoding="utf-8") as f:
                 self.stats = json.load(f)
+        self.hop_ms = float(nm.get("hop_ms")
+                            or self.stats.get("hop_ms") or 6.0)
         self.window, self.stride, self.split = window, stride, split
         print("数据源：pack=%d 段  split=%s: %d 段（manifest md5=%s）"
               % (len(self.pack), split, len(self.segs),
@@ -201,10 +297,15 @@ class BridgeDataset(torch.utils.data.Dataset):
             d = np.diff(np.concatenate([[0], col, [0]]))
             for s, e in zip(np.where(d == 1)[0], np.where(d == -1)[0]):
                 dur[s, k] = float(e - s)
+        # S2 发声窗难负例掩码：GT 长音（持续 > HELD_MIN_MS=300ms）的
+        # 发声窗内同键格子——模型在此给 onset 开火就是假再触发
+        # （E1/E2：和弦误报 78% 是长衰减同键再触发）。真 onset 格子清零。
+        reatt = reatt_mask(note, onset, self.hop_ms)
         return {"db": db, "dbfs": dbfs,
                 "note": note, "onset": onset, "dur": dur,
                 "vel": velocity.astype(np.float32),
                 "pedal": pedal.astype(np.float32),
+                "reatt": reatt, "close": close_target(note),
                 "audio": np.concatenate([mel, cqt, flux],
                                         axis=1).astype(np.float16)}
 
@@ -219,6 +320,8 @@ class BridgeDataset(torch.utils.data.Dataset):
                 "dur": torch.from_numpy(d["dur"][sl]),
                 "vel": torch.from_numpy(d["vel"][sl]),
                 "pedal": torch.from_numpy(d["pedal"][sl]),
+                "reatt": torch.from_numpy(d["reatt"][sl].astype(np.float32)),
+                "close": torch.from_numpy(d["close"][sl].astype(np.float32)),
                 "audio": torch.from_numpy(d["audio"][sl].astype(np.float32)),
                 "db": torch.from_numpy(d["db"][sl].astype(np.float32)),
                 "dbfs": torch.from_numpy(d["dbfs"][sl])}
@@ -227,7 +330,8 @@ class BridgeDataset(torch.utils.data.Dataset):
 def collate(batch):
     T = max(b["note"].shape[0] for b in batch)
     out = {}
-    for k in ("note", "onset", "dur", "vel", "pedal", "audio", "db"):
+    for k in ("note", "onset", "dur", "vel", "pedal", "reatt", "close",
+              "audio", "db"):
         out[k] = torch.stack([F.pad(b[k], (0, 0, 0, T - b[k].shape[0])) for b in batch])
     out["dbfs"] = torch.stack([F.pad(b["dbfs"], (0, T - b["dbfs"].shape[0]))
                               for b in batch])
@@ -427,6 +531,23 @@ def main():
                          "低音起音占比，WeightedRandomSampler 有放回、每 epoch "
                          "窗数不变；0=关闭（默认行为不变）。低音区边界 = "
                          "pk_contract.PITCH_BUCKETS low 桶")
+    ap.add_argument("--reattack_w", type=float, default=0.0,
+                    help="S2 发声窗难负例加权：GT 长音（持续>HELD_MIN_MS="
+                         "300ms）发声窗 (on+tol_on, off+tol_off] 内同键 "
+                         "onset **负例**格子的 BCE 权重 ×λ（E1/E2：和弦误报 "
+                         "78% 是长衰减同键再触发）。0=关闭（默认行为不变）")
+    ap.add_argument("--group_w", type=float, default=0.0,
+                    help="S3 和弦组召回辅助损失权重：每组 -log(min_键 note "
+                         "概率) 的组均值 ×w（A.7 30ms 锚组窗 ≥2 音成组；"
+                         "weakest-first 拉组内最弱音，below_thr 直接对症）。"
+                         "0=关闭（默认行为不变）")
+    ap.add_argument("--close_head", type=int, default=0,
+                    help="S1 off 专用监督头（close）：1=模型加第 6 头并启用 "
+                         "close 损失（model_cfg.close_head 标记，旧 ckpt 无头 "
+                         "时解码回退 edge）；0=关闭（默认行为不变）")
+    ap.add_argument("--close_pw", type=float, default=0.0,
+                    help="close 头 BCE 正样本权重（0=按数据自动：w=(1-q)/q，"
+                         "同 note 口径）")
     ap.add_argument("--tag", default="bridge1")
     ap.add_argument("--out", default="runs/bridge")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -614,12 +735,21 @@ def main():
     print("train=%d val=%d calib=%d 窗口=%d  lam=%.2f"
           % (len(ds_tr), len(ds_va), len(ds_ca), args.window, args.lam),
           flush=True)
+    if args.reattack_w > 0 and ds_tr._cache:
+        _c = _p = 0
+        for it in ds_tr._cache.values():
+            _c += it["reatt"].size
+            _p += int(it["reatt"].sum())
+        print("reattack_w=%.1f  hop=%.1fms：train 难负例格子 %d/%d（%.3f%%）"
+              % (args.reattack_w, ds_tr.hop_ms, _p, _c,
+                 100.0 * _p / max(1, _c)), flush=True)
     if len(ds_tr) == 0:
         print("样本不足", flush=True)
         return 1
 
     model = build_model(args.preset, dropout=0.1, audio_dim=AUDIO_DIM,
-                        audio_dropout=args.audio_dropout).to(device)
+                        audio_dropout=args.audio_dropout,
+                        close_head=bool(args.close_head)).to(device)
     print("主模型 params=%.2fM" % (model.num_params() / 1e6), flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     # note 正样本率 ~2%：pos_weight=1 时 BCE 最优解是恒输出 ~0（贝叶斯
@@ -630,7 +760,7 @@ def main():
     # p* = w·q/(w·q+1-q)，令 p*=0.5（判决阈值）得 w*=(1-q)/q=正负样本比。
     # 换数据集不用重调；--note_pw/--off_pw 填正数则手动覆盖。
     pos_weight = {"note": args.note_pw, "onset": args.onset_pw,
-                  "pedal": 1.0}
+                  "pedal": 1.0, "close": args.close_pw}
 
     start_ep = 1
     best_val = 1e9
@@ -699,7 +829,9 @@ def main():
         model.train()
         acc = {"total": 0.0, "note": 0.0, "onset": 0.0, "dur": 0.0,
                "dur_over": 0.0,
-               "vel": 0.0, "pedal": 0.0, "ac": 0.0}
+               "vel": 0.0, "pedal": 0.0, "close": 0.0, "ac": 0.0}
+        acc_grp = 0.0        # S3 组损失记录（打印/方向性观察，不参与选模）
+        n_grp_tot = 0
         nb = 0
         tot_steps = len(ld_tr)
         t0 = tep = time.time()
@@ -707,6 +839,8 @@ def main():
             gt = {"note": b["note"].to(device), "onset": b["onset"].to(device),
                   "dur": b["dur"].to(device),
                   "velocity": b["vel"].to(device), "pedal": b["pedal"].to(device)}
+            if args.close_head:
+                gt["close"] = b["close"].to(device)
             audio = b["audio"].to(device)
             pad = b["pad_mask"].to(device)
             B, T = gt["note"].shape[:2]
@@ -730,11 +864,28 @@ def main():
                 q = float(((gt["note"] > 0.5) & cell).sum()) / denom
                 pw_now["note"] = min(max((1.0 - q) / max(q, 1e-6), 1.0),
                                      args.pw_clip)
+            if args.close_head and pw_now.get("close", 1.0) <= 0 and denom > 0:
+                q_c = float(((gt["close"] > 0.5) & cell).sum()) / denom
+                pw_now["close"] = min(max((1.0 - q_c) / max(q_c, 1e-6), 1.0),
+                                      args.pw_clip)
             logits = model(gt["note"], gt["onset"], gt["velocity"], gt["pedal"],
                            masks=masks, audio=audio)
+            onw = None
+            if args.reattack_w > 0:
+                onw = 1.0 + (args.reattack_w - 1.0) * b["reatt"].to(device)
             loss, parts = compute_loss(logits, gt, masks, pad,
                                        n_vel=model.n_vel, pos_weight=pw_now,
-                                       dur_over_w=args.dur_over_w)
+                                       dur_over_w=args.dur_over_w,
+                                       onset_neg_w=onw)
+            if args.group_w > 0:                        # S3：组召回辅助损失
+                groups = []
+                for bi in range(B):
+                    groups += [[(bi, s, k) for (s, k) in g] for g in
+                               chord_groups(gt["note"][bi].cpu().numpy(), _hop)]
+                gl, n_grp = chord_group_loss(logits["note"], groups)
+                loss = loss + args.group_w * gl
+                acc_grp += float(gl)
+                n_grp_tot += n_grp
             l_ac, ac_val = acoustic_loss(proxy, logits, b["db"].to(device),
                                         b["dbfs"].to(device), pad, mean_t, std_t,
                                         args.lam, vel_mode=args.vel_mode)
@@ -752,7 +903,7 @@ def main():
             opt.zero_grad(set_to_none=True)
             nb += 1
             for k in ("total", "note", "onset", "dur", "dur_over",
-                      "vel", "pedal"):
+                      "vel", "pedal", "close"):
                 acc[k] += parts[k]
             acc["ac"] += ac_val
             if nb % max(1, args.log_every) == 0 or nb == tot_steps:
@@ -766,10 +917,14 @@ def main():
                 break
         nb = max(1, nb)
         msg = ("  ep %d  main=%.4f (n=%.2f o=%.2f d=%.2f ov=%.3f v=%.2f "
-               "p=%.2f)  L_ac=%.2fdB  %.1fs") % (
+               "p=%.2f c=%.2f)  L_ac=%.2fdB  %.1fs") % (
             ep, acc["total"] / nb, acc["note"] / nb, acc["onset"] / nb,
             acc["dur"] / nb, acc["dur_over"] / nb, acc["vel"] / nb,
-            acc["pedal"] / nb, acc["ac"] / nb, time.time() - t0)
+            acc["pedal"] / nb, acc["close"] / nb, acc["ac"] / nb,
+            time.time() - t0)
+        if args.group_w > 0:
+            msg += "  grpL=%.4f(%d组)" % (
+                acc_grp / max(1, nb), n_grp_tot)
         # ---- calib 阈值扫描（R14：解码超参只准在 calib split 上选；
         # val 专心选模/早停，dev_test 只读不调）----
         etp = {th: 0.0 for th in THR_SWEEP}
@@ -810,7 +965,8 @@ def main():
         # 选模/早停指标 = val 事件级 F1 @ calib 阈值（R13：early stop 与
         # best 均以 val 事件级 F1（在 calib 阈值下）为准）
         vsum = {"total": 0.0, "note": 0.0, "onset": 0.0, "dur": 0.0,
-                "dur_over": 0.0, "vel": 0.0, "pedal": 0.0, "ac": 0.0}
+                "dur_over": 0.0, "vel": 0.0, "pedal": 0.0, "close": 0.0,
+                "ac": 0.0}
         vtp = vfp = vfn = 0.0
         otp = ofp = ofn = 0.0
         etp_v = efp_v = efn_v = 0.0
@@ -823,6 +979,8 @@ def main():
                        "dur": vb["dur"].to(device),
                        "velocity": vb["vel"].to(device),
                        "pedal": vb["pedal"].to(device)}
+                if args.close_head:
+                    vgt["close"] = vb["close"].to(device)
                 vpad = vb["pad_mask"].to(device)
                 vB, vT = vgt["note"].shape[:2]
                 vmasks = {k: v.to(device) for k, v in
@@ -835,13 +993,22 @@ def main():
                     q = float(((vgt["note"] > 0.5) & vcell).sum()) / vdenom
                     pw_va["note"] = min(max((1.0 - q) / max(q, 1e-6), 1.0),
                                         args.pw_clip)
+                if args.close_head and pw_va.get("close", 1.0) <= 0 \
+                        and vdenom > 0:
+                    q_c = float(((vgt["close"] > 0.5) & vcell).sum()) / vdenom
+                    pw_va["close"] = min(max((1.0 - q_c) / max(q_c, 1e-6),
+                                             1.0), args.pw_clip)
                 vlog = model(vgt["note"], vgt["onset"], vgt["velocity"],
                              vgt["pedal"], masks=vmasks,
                              audio=vb["audio"].to(device))
+                vonw = None
+                if args.reattack_w > 0:
+                    vonw = 1.0 + (args.reattack_w - 1.0) * vb["reatt"].to(device)
                 vloss, vparts = compute_loss(vlog, vgt, vmasks, vpad,
                                              n_vel=model.n_vel,
                                              pos_weight=pw_va,
-                                             dur_over_w=args.dur_over_w)
+                                             dur_over_w=args.dur_over_w,
+                                             onset_neg_w=vonw)
                 _, vac = acoustic_loss(proxy, vlog, vb["db"].to(device),
                                        vb["dbfs"].to(device), vpad, mean_t,
                                        std_t, args.lam,
@@ -905,7 +1072,8 @@ def main():
                "sens": sens}
         history.append(rec)
         mcfg = {"dropout": 0.1, "audio_dim": AUDIO_DIM,
-                "audio_dropout": args.audio_dropout}
+                "audio_dropout": args.audio_dropout,
+                "close_head": bool(args.close_head)}
         ck = {"model": model.state_dict(), "args": vars(args), "proxy": pck,
               "preset": args.preset, "model_cfg": mcfg,
               "contract": make_contract(

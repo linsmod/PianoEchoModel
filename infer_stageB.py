@@ -63,7 +63,8 @@ def window_aggregate(prob, win):
 @torch.no_grad()
 def denoise(model, audio, T, rounds=1, thr_note=0.5, thr_onset=0.5,
             thr_pedal=0.5, temperature=1.0, B=1, init="zero", thr_init=0.5,
-            commit="pos", aux_boost=2.0, agg_win=0, return_prob=False):
+            commit="pos", aux_boost=2.0, agg_win=0, return_prob=False,
+            return_close=False):
     """返回 (note, onset, dur, velocity, pedal) 帧张量 [B,T,*]（全部已解除掩码）。
 
     dur 是 log1p 域的时长预测（连续值，不阈值化）：note_off 时刻由
@@ -195,6 +196,12 @@ def denoise(model, audio, T, rounds=1, thr_note=0.5, thr_onset=0.5,
     vel = lg["velocity"].argmax(-1).to(vel.dtype)
     if has_dur and "dur" in lg:
         dur = lg["dur"]
+    if return_close:
+        # S1 off_from="close" 通道：close 概率取收尾精修前向（完整上下文，
+        # 与 dur/vel 同一取法）；模型无 close 头（旧 ckpt）时为 None，
+        # 上层据此回退 edge 解码。
+        p_close = torch.sigmoid(lg["close"]) if "close" in lg else None
+        return note, onset, dur, vel, pedal, p_note, p_close
     if return_prob:
         return note, onset, dur, vel, pedal, p_note
     return note, onset, dur, vel, pedal
@@ -244,7 +251,7 @@ def clean_note(note, min_on=6, min_off=3):
 def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKETS,
                      use_onset=False, smooth=3, min_on=6, min_off=3, dur=None,
                      off_from="edge", p_note=None, on_rel=0.0, max_back=6,
-                     off_rel=0.0):
+                     off_rel=0.0, p_close=None, thr_close=0.5):
     """note[T,88] onset[T,88] vel[T,88](桶) pedal[T,3] dur[T,88](log1p) -> events
 
     onset 头目前学不出 per-key 判别（见 README 的 M2 结论），所以默认
@@ -253,6 +260,10 @@ def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKET
       "edge"（默认）note 的下降沿——note 列已过平滑+最短音清理，边界可靠；
              实测 off F1 0.887 vs dur 派生 0.524（最小集 12 探针，thr=0.9）
       "dur"       旧口径：onset + exp(dur)（显式时长头，绕开下降沿稀疏陷阱）
+      "close"     S1 off 专用监督头：p_close>thr_close 的首帧 = off（每键
+                  每发声段一帧正样本直接监督）。p_close 为 None（旧 ckpt
+                  无 close 头）时按 "edge" 处理——调用方负责告警。
+                  close 模式下找不到过阈帧的音符不发 off（显式 no_off）。
     先做多数表决去抖 + 最短音符/最短空格清理，否则假起音会爆量。
     """
     if smooth and smooth > 1:
@@ -347,10 +358,33 @@ def frames_to_events(note, onset, vel, pedal, hop_ms=5.0, vel_buckets=VEL_BUCKET
             # 时长头口径：off = 起音 + exp(dur)（clamp 防异常 logit 的 expm1 溢出）
             durs = np.expm1(np.clip(np.asarray(dur)[ts, ks].astype(np.float64),
                                     -10.0, 12.0))
+        off_close = None
+        if off_from == "close" and p_close is not None:
+            # S1 close 口径：每个上升沿向后找首个 p_close>thr_close 的帧作
+            # off（键内 searchsorted 向量化；ts/ks 已按键再按时间排序）。
+            pcb = np.asarray(p_close) > thr_close
+            off_close = np.full(len(ts), -1, np.int64)
+            uk, first = np.unique(ks, return_index=True)
+            bounds = np.append(first, len(ts))
+            for ui_i, ui in enumerate(uk):
+                a, b = int(bounds[ui_i]), int(bounds[ui_i + 1])
+                oc = np.nonzero(pcb[:, int(ui)])[0]
+                if len(oc) == 0:
+                    continue
+                pos = np.searchsorted(oc, ts[a:b] + 1)
+                hit = pos < len(oc)
+                if hit.any():
+                    seg = off_close[a:b]
+                    seg[hit] = oc[pos[hit]]
         for i in range(len(ts)):
             k, t_on = int(ks[i]), int(ts[i])
             add_on(t_on, k)
-            if durs is not None:
+            if off_close is not None:
+                # close 口径：无过阈帧 = 该音符显式 no_off（验收信号直接反映
+                # close 头开没开火），不回退下降沿
+                if off_close[i] >= 0:
+                    add(int(off_close[i]), "note_off", note=k + NOTE_MIN)
+            elif durs is not None:
                 off_t = t_on + max(1, int(round(float(durs[i]))))
                 if off_t < T:
                     add(off_t, "note_off", note=k + NOTE_MIN)

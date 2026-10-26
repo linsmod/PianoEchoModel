@@ -45,7 +45,7 @@ class PianoInference(object):
     def __init__(self, ckpt=None, stats=None, device=None, rounds=None,
                  init=None, thr=None, min_on=None, min_off=None, hop_ms=None,
                  chunk=1024, commit=None, agg_win=None, on_rel=None,
-                 off_rel=None, off_from=None):
+                 off_rel=None, off_from=None, thr_close=None):
         # 解码默认值 = decode_profile.json（R22）：线上 echo_bridge、离线
         # eval、CLI 三处同一份；调用方显式传参才覆盖
         self.ckpt = ckpt or os.path.join(
@@ -86,6 +86,9 @@ class PianoInference(object):
         # 也不会生效）
         self.off_from = (_PROFILE.get("off_from", "edge")
                          if off_from is None else off_from)
+        # S1 close 头判决阈值（off_from="close" 时用）：close 头 pos_weight
+        # 闭式自动把正例概率压在 ~0.5（同 note 口径），0.5 判决。
+        self.thr_close = 0.5 if thr_close is None else float(thr_close)
         # 特征/事件换算的 hop：显式传入 > ckpt 契约 > 模块常量（5ms 旧管线）
         self._hop_override = float(hop_ms) if hop_ms else None
         self.hop_ms = self._hop_override or HOP_MS
@@ -519,12 +522,18 @@ class PianoInference(object):
                 # 分块去噪再拼接（与 infer_stageB.run 同口径）：任何块都
                 # < pos_emb 上限，不触发 >4096 帧的补零退化；跨块音符的
                 # off 时刻由 dur 全局派生，不受块边界影响
+                use_close = (self.off_from == "close")
                 if T <= self.chunk:
-                    note, onset, dur, vel, pedal, pnb = self._denoise(
+                    dr = self._denoise(
                         self.model, audio, T, rounds=r, thr_note=thr,
                         init=init or self.init, thr_init=0.5, B=1,
                         commit=self.commit, agg_win=self.agg_win,
-                        return_prob=True)
+                        return_prob=True, return_close=use_close)
+                    if use_close:
+                        note, onset, dur, vel, pedal, pnb, pclose = dr
+                    else:
+                        note, onset, dur, vel, pedal, pnb = dr
+                        pclose = None
                 else:
                     parts = []
                     t0f = 0
@@ -535,7 +544,7 @@ class PianoInference(object):
                             rounds=r, thr_note=thr,
                             init=init or self.init, thr_init=0.5, B=1,
                             commit=self.commit, agg_win=self.agg_win,
-                            return_prob=True))
+                            return_prob=True, return_close=use_close))
                         t0f = t1f
                     note = torch.cat([p[0] for p in parts], dim=1)
                     onset = torch.cat([p[1] for p in parts], dim=1)
@@ -543,7 +552,21 @@ class PianoInference(object):
                     vel = torch.cat([p[3] for p in parts], dim=1)
                     pedal = torch.cat([p[4] for p in parts], dim=1)
                     pnb = torch.cat([p[5] for p in parts], dim=1)
+                    pclose = (torch.cat([p[6] for p in parts], dim=1)
+                              if use_close else None)
                 nb = note[0].cpu().numpy() > 0.5
+                eff_off_from = self.off_from
+                pclose_np = None
+                if use_close:
+                    if pclose is None:
+                        # 旧 ckpt 无 close 头：回退 edge（告警一次，口径可预期）
+                        if not getattr(self, "_close_warned", False):
+                            print("!! off_from=close 但模型无 close 头（旧 "
+                                  "ckpt），回退 edge 解码", flush=True)
+                            self._close_warned = True
+                        eff_off_from = "edge"
+                    else:
+                        pclose_np = pclose[0].cpu().numpy()
                 evs = self._frames_to_events(
                     nb, onset[0].cpu().numpy() > 0.5, vel[0].cpu().numpy(),
                     pedal[0].cpu().numpy(), hop_ms=self.hop_ms, smooth=3,
@@ -554,7 +577,8 @@ class PianoInference(object):
                             if (self.on_rel > 0 or self.off_rel > 0) else None),
                     on_rel=(thr * self.on_rel if self.on_rel > 0 else 0.0),
                     off_rel=(thr * self.off_rel if self.off_rel > 0 else 0.0),
-                    off_from=self.off_from)
+                    off_from=eff_off_from, p_close=pclose_np,
+                    thr_close=self.thr_close)
         out = []
         for e in evs:
             st = e["status"]
@@ -575,6 +599,8 @@ class PianoInference(object):
                "n_events": len(out), "latency_ms": self.last_ms}
         if with_prob:
             ret["prob"] = pnb[0].cpu().numpy().astype(np.float32)
+            if pclose is not None:
+                ret["prob_close"] = pclose[0].cpu().numpy().astype(np.float32)
         return ret
 
     def unload(self):
