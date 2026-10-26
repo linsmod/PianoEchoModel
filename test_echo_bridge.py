@@ -37,6 +37,8 @@ class FakeEngine(object):
         self.echo_mute = bool(on)
 
     def echo_audio(self, seconds, end_ago=0.0):
+        self.audio_calls = getattr(self, "audio_calls", [])
+        self.audio_calls.append((float(seconds), float(end_ago)))
         n = min(int(seconds * self.sample_rate), len(self._pcm))
         back = min(int(end_ago * self.sample_rate),
                    max(0, len(self._pcm) - n))
@@ -186,6 +188,33 @@ def test_trigger_plays(monkeypatch_ret=None):
           % (r["n_events"], eng.played), flush=True)
 
 
+def test_trigger_frontend_window():
+    """前端提交的 win_ms/end_ms 决定取音窗（句子多长取多长，下限 0.5s）；
+    超过模型训练窗的部分从头部截断（_eff_seconds 上限）——位置嵌入只在
+    [0,window) 内训过，超窗即分布外。rid 用前端传入的（同 id 配对存档）。"""
+    sr = 48000
+    pcm = np.zeros(int(5 * sr), dtype=np.float32)
+    # 信号放在缓冲末段：1.2s 窗取 [3.8, 5.0]s，3.0s 窗取 [2.0, 5.0]s 都能盖住
+    pcm[int(4.2 * sr):int(4.6 * sr)] = 0.2      # 非静音
+    user = [{"sample": int(4.2 * sr), "note": 60, "on": True, "velocity": 90},
+            {"sample": int(4.6 * sr), "note": 60, "on": False, "velocity": 0}]
+    eng = FakeEngine(pcm, sr, [(e["sample"], e["note"], e["on"], e["velocity"],
+                                PORT_WEB) for e in user])
+    br = EchoBridge(eng)
+    br.infer = FakeInfer()
+    br.cfg["lead_ms"] = 30
+    br.infer.max_seconds = 3.0                  # 模型训练窗（折合秒）
+    r = br.trigger(win_ms=1200, end_ms=0, request_id="pdeadbeef")
+    assert r["ok"] and r["request_id"] == "pdeadbeef", r
+    assert eng.audio_calls[-1] == (1.2, 0.0), eng.audio_calls  # 句子实际宽度
+    r = br.trigger(win_ms=9000, end_ms=0)       # 长句：截到训练窗 3.0s
+    assert r["ok"], r
+    assert eng.audio_calls[-1] == (3.0, 0.0), eng.audio_calls
+    time.sleep(0.9)                             # 等播放线程跑完再退出
+    print("test_trigger_frontend_window OK audio_calls=%s" % (eng.audio_calls,),
+          flush=True)
+
+
 def test_overlap_plays_even_when_user_acting():
     """重叠也播：auto 触发不再做命中判定——推理期间用户还按着音也照常回放。
     （2026-10 起混音台可管两路音量/取音，不再靠整批枪毙避免声音纠缠。）"""
@@ -274,6 +303,32 @@ def test_auto_fires_on_new_note_after_cursor():
     br._echoed_to = n0                # 游标推到当前：没有新键，别空转
     assert br._auto_should_fire(n0, sr, win) is False   # noqa: SLF001
     print("test_auto_fires_on_new_note_after_cursor OK", flush=True)
+
+
+def test_auto_loop_window_from_last_batch():
+    """闭环续拍取「上一批回弹实际发声」段：win = now-(play_t0+首个note_on)，
+    不是整条滚动窗；无上一批/无起音时回退整窗（_loop_window 返回空 dict）。"""
+    eng = FakeEngine(np.zeros(int(5 * 48000), np.float32), 48000)
+    br = EchoBridge(eng)
+    assert br._loop_window() == {}                    # noqa: SLF001 无批
+    br.last = {"play_t0": time.time() - 2.0,
+               "all_events": [{"t_sec": 0.3, "status": "note_on", "note": 60},
+                              {"t_sec": 0.8, "status": "note_off", "note": 60}]}
+    w = br._loop_window()                             # noqa: SLF001
+    assert 1400 <= w["win_ms"] <= 1800 and w["end_ms"] == 0, w
+    br.last = {"play_t0": time.time(), "all_events": []}   # 无起音：回退
+    assert br._loop_window() == {}                    # noqa: SLF001
+    # 带窗口触发：取音按 win 走（FakeInfer 无 max_seconds，不截）
+    eng._pcm[int(4.0 * 48000):int(4.4 * 48000)] = 0.2
+    eng._notes = [(int(4.0 * 48000), 60, True, 90, PORT_ECHO)]
+    br.infer = FakeInfer()
+    br.cfg["lead_ms"] = 30
+    r = br.trigger(**w)
+    assert r["ok"], r
+    assert eng.audio_calls[-1][0] * 48000 >= 1.4 * 48000 - 4800, eng.audio_calls
+    time.sleep(0.9)
+    print("test_auto_loop_window_from_last_batch OK w=%s audio=%s"
+          % (w, eng.audio_calls), flush=True)
 
 
 def test_auto_loop_follows_model_send():
@@ -522,10 +577,12 @@ if __name__ == "__main__":
     test_gap_miss_and_extra()
     test_gap_no_off_detected()
     test_trigger_plays()
+    test_trigger_frontend_window()
     test_silence_rejected()
     test_repeat_trigger_replays_whole_batch()
     test_auto_only_note_off_no_crash()
     test_auto_fires_on_new_note_after_cursor()
+    test_auto_loop_window_from_last_batch()
     test_auto_loop_follows_model_send()
     test_auto_blocked_while_holding()
     test_overlap_plays_even_when_user_acting()

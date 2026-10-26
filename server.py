@@ -550,6 +550,16 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/echo/panic":
             echo.panic()
             self._json({"ok": True})
+        elif path == "/api/echo/trigger":
+            # 前端驱动复述：监听窗冻结时提交，带句子实际边界——
+            #   win_ms = 句首到现在的宽度，end_ms = 窗口右缘距今多少毫秒（0=现在）
+            # 服务端按 [now-end_ago-win_ms, now-end_ago] 取音，模型只听这句话
+            # （含停手安静尾），回弹不再按整窗坐标延迟。request_id 前端生成
+            # （与服务端 p+8hex 同口径）：句归档与复述批同 id 配对。
+            # 没带 win_ms = 旧口径（服务端按自身 seconds 整窗取，_auto_loop 兜底）。
+            self._json(echo.trigger(
+                request_id=_safe_rid(body.get("request_id")),
+                win_ms=body.get("win_ms"), end_ms=body.get("end_ms")))
         elif path == "/api/roll/save":
             # MIDI 时间线：一次传输（一句）停止时落盘（通道区分归属，见 write_roll_mid）。
             # 文件名 YYMMDD_<rid>-up-<N>n：rid = 这句关联的复述批 request_id

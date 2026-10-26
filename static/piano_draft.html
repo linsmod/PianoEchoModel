@@ -1676,6 +1676,7 @@ function drawRoll() {
       now - rollListen.t1 > rollAutoGapMs) {
     rollListen.live = false;
     rollListen.submitT = now;
+    echoFire(now);   // 前端驱动复述：句边界此刻确定，马上提交（带窗口/rid）
   }
   if (rollActive) { rollNow = now; rollSweep(now); rollUpdate(now); }
   rollPendingSweep(now);   // 过了边界还在等关联复述批的句子：宽限到期就丢弃
@@ -3043,7 +3044,10 @@ function paintAutoCtl(st, errText) {
     const rid = st.last.request_id;
     if (rid) echoAppliedId = rid;
     echoHadResult = true;
-    status.textContent = '已复述 · ' + echoGapText(g);
+    // spendMs = 这一批的总耗时（取音+推理+调度，total_ms；roundtrip_ms 同值）
+    const spend = st.last.total_ms != null ? st.last.total_ms : st.last.roundtrip_ms;
+    status.textContent = 'Infer: ' + echoGapText(g) +
+      (spend != null ? ' · spend ' + echoNum(spend, 0) + 'ms' : '');
   } else if (!echoHadResult) {
     status.textContent = on ? '等你弹…' : '';
   }
@@ -3066,6 +3070,30 @@ async function echoSet(on) {
   paintEchoCard(j && j.state);
   rollPrediction(j && j.state);   // 万一这一帧带着没见过的预测批（幂等去重）
   return j;
+}
+
+// 前端驱动复述：监听窗冻结（停手判定成立）= 句子边界确定。此刻提交
+// /api/echo/trigger 并带上窗口参数——服务端按 [now-win_ms, now] 取音，
+// 模型只听「这句话 + 停手判定的安静尾」，而不是整条 3s 滚动窗。这样：
+//   * 输出 t_sec 就是句子内坐标，回弹立即开始（不再按整窗深度延迟）；
+//   * INPUT/OUTPUT 两块在卷帘上自然对齐。
+// rid 前端生成（newRid，与服务端 p+8hex 同口径）：句归档 rollSavePhrase
+// 与复述批同 id 配对。end_ms=0 = 窗口右缘就是现在（冻结帧的 now）。
+// 服务端 auto 判定保留作兜底（页面隐藏/后台 rAF 暂停时整窗续拍）；正常
+// 情况下前端 rAF(~16ms) 比服务端 0.2s 巡检先到，busy + _echoed_to 游标
+// 保证同句不会两拍。
+function echoFire(now) {
+  if (!echoOn || netDown) return;
+  const L = rollListen;
+  const win_ms = Math.max(500, Math.round(now - L.t0));
+  post('/api/echo/trigger', { request_id: newRid(), win_ms, end_ms: 0 })
+    .then(r => {
+      if (r && !r.ok && r.error && !r.starting && !r.busy) {
+        // 取音/推理被拒（音频不足、静音、未就绪）：就地提示，不打断弹奏
+        $('echo-status').textContent = '跳过: ' + r.error;
+      }
+    })
+    .catch(() => {});              // 断线自有遮罩兜底，这里不重复报
 }
 
 $('echo-sec').onchange = () => {

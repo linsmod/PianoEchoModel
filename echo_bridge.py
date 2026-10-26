@@ -445,7 +445,7 @@ class EchoBridge(object):
         这个，用户想各取所需自己调——回弹照常播，重叠也播。
         """
         if self.busy:
-            return {"ok": False, "error": "上一次复述还没结束"}
+            return {"ok": False, "busy": True, "error": "上一次复述还没结束"}
         if self.engine.state != "running":
             return {"ok": False, "error": "音频未就绪（先连接设备/加载音源）"}
         self._last_use = time.monotonic()
@@ -469,9 +469,12 @@ class EchoBridge(object):
         t_start = time.monotonic()
         try:
             self._sync_seconds()   # 模型就绪/热替换后把REC窗收进训练窗
-            # 前端提交了实际窗口就用它（前后端句边界一致）；否则按自身配置
+            # 前端提交了实际窗口就用它（前后端句边界一致）；否则按自身配置。
+            # win_ms 也要收进模型训练窗：前端句子可能长于窗口（长句不截头），
+            # 超窗部分从头部裁掉——位置嵌入只在 [0,window) 内训过，超了就是
+            # 分布外（与 _sync_seconds 同一道理）
             if win_ms:
-                sec = max(0.5, float(win_ms) / 1000.0)
+                sec = min(max(0.5, float(win_ms) / 1000.0), self._eff_seconds())
                 end_ago = max(0.0, float(end_ms or 0) / 1000.0)
             else:
                 sec = self._eff_seconds()
@@ -590,6 +593,26 @@ class EchoBridge(object):
         return {"ok": True}
 
     # ---------------- 自动模式 ----------------
+    def _loop_window(self):
+        """自动触发的取音窗（win_ms/end_ms kwargs）：取「上一批回弹实际发声」
+        那段（play_t0 + 首个 note_on 起，到触发点止），而不是整条滚动窗——
+        与前端提交 win_ms 同一语义。这样闭环续拍（MODEL send 开，模型听自己
+        的回声）输出按回声内坐标排、下一拍立即接续，不再按整窗深度延迟；
+        用户句触发（页面隐藏时的兜底路径）时窗里是回声尾 + 新句，同样贴右。
+        拿不到上一批信息（无批/无起音/时钟倒退）返回空 dict 回退整窗。
+        上限由 trigger() 收进训练窗，这里不重复钳。"""
+        b = self.last
+        try:
+            ons = [float(e["t_sec"]) for e in (b.get("all_events") or [])
+                   if e.get("status") == "note_on"]
+            t0w = float(b["play_t0"])
+        except Exception:
+            return {}
+        if not ons:
+            return {}
+        win_ms = int(round((time.time() - (t0w + min(ons))) * 1000))
+        return {"win_ms": win_ms, "end_ms": 0} if win_ms > 0 else {}
+
     def _auto_should_fire(self, n0, sr, win):
         """auto 触发判定（抽成方法便于测试）：窗口里有「游标之后的新键」、
         且停手够 auto_gap 才触发。
@@ -655,7 +678,8 @@ class EchoBridge(object):
                         sr = int(self.engine.sample_rate or 48000)
                         win = int(float(self.cfg["seconds"]) * sr)
                         if self._auto_should_fire(n0, sr, win):
-                            self.trigger(play=True, auto=True)
+                            self.trigger(play=True, auto=True,
+                                         **self._loop_window())
             except Exception as e:      # noqa: BLE001
                 self.error = "auto: %s: %s" % (type(e).__name__, e)
                 _perr("auto 循环异常: " + self.error)
