@@ -105,7 +105,7 @@
   .strip .info { display: flex; flex-direction: column; gap: 14px; margin-top: 0;
                  flex: 1 1 auto; min-width: 0; margin-right: 10px; }
                  /* gap 14 = 视觉 6px：cell 负 margin（-4px×2）吃掉 8px——
-                    USER 轨三张卡 / MODEL 轨两张卡同列共存时不互相压悬停高亮 */
+                    USER / MODEL 轨三张卡同列共存时不互相压悬停高亮 */
   .strip .cell { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
   /* MIDI 输入 2 卡暂不启用：仅 CSS 隐藏——槽位/状态源/JS 链路全部保留，
      要恢复时删掉这一行即可 */
@@ -221,7 +221,9 @@
   .roll-legend .sw.local { background: var(--accent); }
   .roll-legend .sw.midi { background: var(--ok); }
   /* 完整输出预览：模型整批预测加显示偏移渲染在右侧窗（与真实播放时刻解耦） */
-  .roll-legend .sw.pred-full { background: rgba(197,146,255,.75); }
+  /* MODEL OUTPUT 图例 = 当前配色组的 3 色（MODEL 轨「配色组」切换，JS 同步） */
+  .roll-legend .sw.pred { background: rgba(197,146,255,.75); }
+  .roll-legend .sw.pred + .sw.pred { margin-left: 2px; }
   /* 虚线框选：模型这次吃进去（复述推理输入）的音频区间（深色底 + 虚线描边）。
      右缘到最后一个音为止——之后的安静段是停手判定框（见图例 .stop），两个框
      各是各、紧挨着不重叠；长度受 seconds（REC窗）限制，吹满即封顶；
@@ -398,6 +400,14 @@
   .dd-list .dd-item:hover { background: #1d2430; }
   .dd-list .dd-item.cur { color: var(--accent); }
   .dd-list .dd-item.dis { color: #6d737d; cursor: not-allowed; }
+  /* 配色组下拉（MODEL 轨）：主显示区/列表项带 3 枚小色块（当前组的色） */
+  #rc-dd-main { display: flex; align-items: center; gap: 6px; }
+  #rc-dd-main .rc-name { flex: 1; min-width: 0; }
+  #rc-dd-sw { display: flex; gap: 2px; flex: none; }
+  .rc-sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
+  .dd-item.rc { display: flex; align-items: center; gap: 8px; }
+  .dd-item.rc .rc-swbox { display: flex; gap: 2px; flex: none; }
+  .dd-item.rc .rc-name { flex: 1; min-width: 0; }
 
   /* ---- 移动端（≤760px）----
      桌面版三条轨横排、悬停提示的设计在窄屏上放不下：
@@ -558,6 +568,16 @@
           <select id="echomodel" style="display:none" title="当前模型（状态源，选项由 echoModelsRender 维护）"></select>
           <div class="v sub" id="i-echo-sub">点击加载</div>
         </div>
+        <div class="cell" id="c-rcolor"
+             data-hint="MODEL 输出配色组（每组 3 色）：卷帘里每批模型输出在这 3 色上循环，图例 MODEL OUTPUT 与键盘回弹高亮同步同色。切换立即生效，画面上已有的批次按各自批序整体换装">
+          <div class="k"><i class="dot"></i>配色组</div>
+          <div class="dd" id="rc-dd">
+            <div class="dd-main" id="rc-dd-main"
+                 title="下拉切换配色组"><span class="rc-name" id="rc-dd-item">（配色）</span><span id="rc-dd-sw"></span></div>
+            <div class="dd-arrow" id="rc-dd-arrow" title="下拉切换配色组">▼</div>
+            <div class="dd-list" id="rc-dd-list"></div>
+          </div>
+        </div>
       </div>
       <div class="strip-mix">
         <div class="mix-top">
@@ -673,7 +693,7 @@
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>WebUI</span>
       <span class="rl"><i class="sw midi"></i>MIDI 设备</span>
-      <span class="rl"><i class="sw pred-full"></i>MODEL OUTPUT</span>
+      <span class="rl" title="模型输出：每批在当前配色组的 3 色上循环（相邻批次异色可分），键盘回弹高亮同批同色。配色组在 MODEL 轨「配色组」卡里换"><i class="sw pred" id="lg-mc0"></i><i class="sw pred" id="lg-mc1"></i><i class="sw pred" id="lg-mc2"></i>MODEL OUTPUT</span>
       <span class="rl" title="输入区：这次实际弹奏的音符占用宽度（含按住没抬起的开放音符），无填充、只虚线——它随你弹的多寡伸缩；模型 REC 窗是从它右端切出的最大 seconds 子窗"><i class="sw input"></i>USER PLAY</span>
       <span class="rl" title="MODEL INPUT区：从输入区右端切出的、最大 seconds 宽的窗口（淡填充 + 虚线）——真正送进模型复述的那段；实际弹不够 seconds 时它就只等于已弹的那段，不会画一整段空 REC；淡虚线 = 还在弹，实一点的虚线 = 已冻结（真提交）"><i class="sw eat"></i>MODEL INPUT</span>
       <span class="rl" title="停手判定区：REC区右边紧挨着的安静段（不填色、只虚线）——最后一个音（含松手）后停满 auto_gap 才提交复述；REC框 + 判定框 = 真正提交的整段"><i class="sw stop"></i>停手判定</span>
@@ -702,6 +722,7 @@
       <table>
         <thead><tr>
           <th data-sort="mtime">训练时间<span class="ar">▼</span></th>
+          <th title="训练耗时 = 契约 lineage 各训练段（scratch/resume/warm）时长之和，不含段间空闲；悬停看逐段明细">训练耗时</th>
           <th title="ckpt 路径（只显示末两段，完整路径看悬停）">模型</th>
           <th data-sort="stage">阶段</th>
           <th data-sort="epoch">ep</th>
@@ -729,7 +750,8 @@ const LS = { dev: 'piano_dev', vst: 'piano_vst', vst2: 'piano_vst2', oct: 'piano
              midi2: 'piano_midi2', midi2name: 'piano_midi2_name',
              model: 'piano_model', auto: 'piano_echo_auto',
              ecsec: 'piano_echo_sec', gap: 'piano_echo_gap',
-             mixer: 'piano_mixer', vstnames: 'piano_vst_names' };
+             mixer: 'piano_mixer', vstnames: 'piano_vst_names',
+             rcolors: 'piano_roll_colors' };
 // 两路 MIDI 输入的槽位配置：slot 是服务端引擎槽位（0/1），各自记住偏好
 const MIDI_SLOTS = [
   { slot: 0, sel: 'midilist',  lsIdx: LS.midi,  lsName: LS.midiname,   card: 'midi'  },
@@ -790,11 +812,13 @@ function modelNoteOn(note, batch, ts, vel) {
   let e = m.get(id);
   if (!e) {
     e = { n: 0, rgb: (batch && batch.rgb) || MODEL_RGB_DEFAULT,
+          ci: (batch && batch.colorIdx != null) ? batch.colorIdx : null,
           ts: ts || Date.now(), vel: vel || MODEL_VEL_DEFAULT };
     m.set(id, e);
   }
   e.n += 1;
   if (batch && batch.rgb) e.rgb = batch.rgb;
+  if (batch && batch.colorIdx != null) e.ci = batch.colorIdx;
   if (ts) e.ts = ts;              // 同音重按（reattack）刷新层序时间戳
   if (vel) e.vel = vel;
   applyActive();
@@ -1112,15 +1136,31 @@ let rollLastEchoT = 0;                   // 已见过的 last.t（兜底去重�
 const rollPreds = [];                    // 批次（新的在后）
 const rollBatchIds = new Set();          // 已建批的 request_id（同一批可能从
                                          // SSE / 触发响应 / config 响应三条路进来）
-const ROLL_BATCH_RGB = [
-  '197,146,255',   // 紫（默认）
-  '150,190,255',   // 蓝
-  '255,160,215',   // 粉
-  '150,235,205',   // 青
-  '255,205,140',   // 橙
-  '180,230,130',   // 黄绿
-];                                            // 每批一色：叠着的几批要能分开看
-let rollBatchColorIdx = 0;                    // 配色单调递增（不因旧批出窗而撞色）
+// 图例颜色组：每组 3 色，MODEL 轨「配色组」卡切换——批次在这 3 色上循环
+// （相邻叠批永远异色），卷帘批次条/区域框、图例 MODEL OUTPUT、键盘回弹
+// 高亮三处同组同色。默认组前 3 色 = 旧版 6 色调色板前 3 色，视觉延续。
+const ROLL_COLOR_GROUPS = [
+  { name: '霓虹', rgb: ['197,146,255', '150,190,255', '255,160,215'] },
+  { name: '青碧', rgb: ['150,235,205', '150,190,255', '180,230,130'] },
+  { name: '暖阳', rgb: ['255,205,140', '255,160,215', '180,230,130'] },
+  { name: '果糖', rgb: ['255,160,215', '150,235,205', '255,205,140'] },
+];
+let rollColorGroup = 0;                    // 当前组下标（localStorage 恢复，rcDDPaint 同步）
+let rollBatchColorIdx = 0;                 // 配色单调递增（不因旧批出窗而撞色）
+function rollGroupRGB(i) { return ROLL_COLOR_GROUPS[rollColorGroup].rgb[((i % 3) + 3) % 3]; }
+// 换组：卷帘里已有批次按各自建批时的循环位（colorIdx）整体换装，
+// 正在回弹的键盘高亮同换（modelNotes 条目记 ci），图例 3 色块同步。
+function rollColorGroupSet(gi) {
+  if (!(gi >= 0 && gi < ROLL_COLOR_GROUPS.length)) gi = 0;
+  rollColorGroup = gi;
+  try { localStorage.setItem(LS.rcolors, String(gi)); } catch (e) { /* ignore */ }
+  for (const b of rollPreds) if (b.colorIdx != null) b.rgb = rollGroupRGB(b.colorIdx);
+  for (const m of modelNotes.values())
+    for (const e of m.values())
+      if (e.ci != null) e.rgb = rollGroupRGB(e.ci);
+  applyActive();                           // 键盘高亮按新色重画
+  rcDDPaint();                             // 下拉主显示 + 图例 3 色块
+}
 let rollAutoGapMs = 700;                 // 停手判定：#echo-gap 下拉框驱动（复述开着时与服务端 auto_gap 同步）
 const rollSaveQ = [];                    // 保存中的句子排队（payload 在入队时抓好）
 let rollSaving = false;
@@ -1547,12 +1587,14 @@ function rollBatchAdd(b) {
     tMin = Math.min(tMin, r.t0);
     tMax = Math.max(tMax, r.t1 === null ? r.t0 : r.t1);
   }
+  const ci = rollBatchColorIdx++;           // 组内循环位：换配色组时旧批按位换装
   const batch = {
     id, t: b.t || 0, playT0: base,
     seconds: b.seconds || 0,
     notes, inNotes, playing: new Set(), saved: false, path: '',
     gap: b.gap || null,
-    rgb: ROLL_BATCH_RGB[(rollBatchColorIdx++) % ROLL_BATCH_RGB.length],
+    colorIdx: ci % 3,
+    rgb: rollGroupRGB(ci),
     // 实际发声区间：整批（这一批的输出从 now+lead 起整块回弹）。
     // 右缘 = 完整模型输出窗（模型帧同步、输出与输入等长 = seconds），
     // 不随音符收窄——空输出批也占满整窗，肉眼可见「模型什么都没出」。
@@ -1965,6 +2007,10 @@ async function refreshDevices() {
 // 状态快照 -> 界面。服务端推送（SSE）与首次拉取共用这一条路径，页面不再轮询 /api/state
 function applySnapshot(j) {
   lastState = j;
+  // 状态帧到了 = 命令已收尾，但流可能刚重启、电平帧尚未恢复节奏（HAR 实测
+  // status 后 ~425ms 看门狗再次误判）：不清零，改为续 2s 宽限，等第一帧
+  // 电平到达（下面 onmessage 里）才真正解除。正常运行时 netBusyUntil=0 不受影响
+  if (netBusyUntil) netBusyUntil = performance.now() + NET_STATUS_GRACE;
   engineState = j.state;
   if (j.driver && j.driver.name) {
     $('i-sr').textContent = j.driver.sample_rate + ' Hz / ' + j.driver.buffer_size;
@@ -2439,10 +2485,20 @@ $('btn-retry').onclick = () => reconnect();   // 重走加载流程，不刷新�
 //   引擎在跑 -> 电平帧约 11ms 一帧，>400ms 没帧 = 已经死了（约 35 帧的量，不会误判）
 //   引擎空闲 -> 服务端每 0.5s 推一个 ping 数据帧，>1.2s 没帧 = 已经死了
 const FRAME_GAP_RUNNING = 400, FRAME_GAP_IDLE = 1200;
+// 引擎长命令（切驱动/关驱动/停流/重配）开工时推 busy 帧：执行期间电平帧
+// 断档属预期，看门狗在窗内不判死（否则 500ms 心跳喂不满 running 态的
+// 400ms 门限，切 ASIO 必弹「连接已断开」）。收尾状态帧把豁免续 2s（流刚
+// 重启、电平帧未续上时防二次误判），第一帧电平到达才真正解除（onmessage
+// 清零）；命令卡死超窗则恢复判定——窗宽盖住最长的引擎
+// 命令即可（open 含拆驱动 + 自动重启流）
+const NET_BUSY_GRACE = 20000;
+const NET_STATUS_GRACE = 2000;   // busy 后收尾状态帧的续宽：盖住流重启到电平帧续上的间隙
+let netBusyUntil = 0;
 let lastFrameAt = 0;
 setInterval(() => {
   // 后台标签页不判定：浏览器会节流/冻结后台页，帧间隔没有意义；回来时重新起算
   if (!streamStarted || !lastFrameAt || netDown || document.hidden) return;
+  if (performance.now() < netBusyUntil) return;   // 引擎忙窗：500ms 心跳足证活着
   const gap = performance.now() - lastFrameAt;
   const limit = (lastState && lastState.state === 'running') ? FRAME_GAP_RUNNING : FRAME_GAP_IDLE;
   if (gap > limit) showNetMask('SSE disconnected.');
@@ -2474,6 +2530,12 @@ function connectSSE() {
     if (netDown) return;         // 已断开：别再用旧数据刷新界面
     // 状态帧（kind === 'state'）：服务端在所有状态变更点主动推，前端不轮询 /api/state
     if (f.kind === 'state') { applySnapshot(f); return; }
+    // busy 帧：引擎开始执行会停音频的长命令（切设备/关驱动/停流/驱动侧
+    // 重配），期间电平帧断档是预期——给看门狗挂豁免窗，别弹「连接已断开」
+    if (f.kind === 'busy') {
+      netBusyUntil = performance.now() + NET_BUSY_GRACE;
+      return;
+    }
     // 按键日志：连上时的近史帧（kind='log'）与之后电平帧里的增量同一格式，
     // 统一在这里处理（rollLogEvent 内部按 seq 游标去重）
     if (Array.isArray(f.log)) {
@@ -2509,7 +2571,10 @@ function connectSSE() {
     // 电平帧（约 11ms）同时带按 port 的当前活动音：MIDI 输入的琴键高亮
     // 接近零延迟；分层对账只动自己层，不牵连别的层还在响的同名音
     if (f.notes_by_port) syncNotesFromServer(f.notes_by_port);
-    if (f.rms || f.out_peak || f.slot_peak || f.rec_peak != null) latest = f;
+    if (f.rms || f.out_peak || f.slot_peak || f.rec_peak != null) {
+      latest = f;
+      netBusyUntil = 0;   // 电平帧续上了 = 流真的在跑，看门狗恢复满灵敏度
+    }
   };
   es.onerror = () => {
     streamStarted = false;
@@ -2865,6 +2930,7 @@ async function reconnect() {
   netDown = false;      // 允许重新判定
   srvSid = '';          // 新会话，重新认
   lastFrameAt = 0;
+  netBusyUntil = 0;     // 上一轮的引擎忙窗不作数
   // MIDI 判定标志复位：否则 applySnapshot 在重试的 stage1~3 之间拿到
   // 「服务端暂无 MIDI」的快照时（接入标记还是上一轮的）会把 midilist
   // 归位成空值，trackE 就误报「未检测到 MIDI 输入设备」——
@@ -3122,6 +3188,29 @@ function mvTime(t) {
          p(d.getHours()) + ':' + p(d.getMinutes());
 }
 
+// 训练耗时（ckpt 契约里嵌着：contract.lineage 各训练段 started/ended）。
+// 取各段时长之和（scratch/resume/warm 分段累加，不含段间空闲）——比
+// 首末差更接近真实算力占用（分段跑训练是常态，见 AGENTS §3.0 --resume）。
+// 悬停给出逐段明细。旧 ckpt 无契约/无 lineage 显示 '-'。
+function mvDur(m) {
+  const lin = m.contract && m.contract.lineage;
+  if (!Array.isArray(lin) || !lin.length) return { txt: '-', tip: '' };
+  let ms = 0;
+  const seg = [];
+  for (const f of lin) {
+    const a = Date.parse(f.started_at || ''), b = Date.parse(f.ended_at || '');
+    if (isNaN(a) || isNaN(b) || b <= a) continue;
+    ms += b - a;
+    seg.push((f.kind || '?') + ' ' + Math.round((b - a) / 60000) + 'm');
+  }
+  if (!ms) return { txt: '-', tip: '' };
+  const h = Math.floor(ms / 3600000), mn = Math.round((ms % 3600000) / 60000);
+  return {
+    txt: h ? (h + 'h' + String(mn).padStart(2, '0') + 'm') : (mn + 'm'),
+    tip: '逐段（kind 时长）：\n' + seg.join('\n'),
+  };
+}
+
 // 模型名：路径末两段（runs/bridge/minimal_b2/last.pt → minimal_b2/last.pt）
 function mvShort(p) {
   const seg = String(p || '').split('/').filter(Boolean);
@@ -3249,6 +3338,7 @@ function mvRender() {
       (cls ? ' class="' + cls + '"' : '') +
       ' title="' + mvEsc(mvParams(m)) + '">' +
       '<td>' + mvTime(m.mtime) + '</td>' +
+      '<td title="' + mvDur(m).tip + '">' + mvDur(m).txt + '</td>' +
       '<td class="mv-path" title="' + m.path + '">' + mvShort(m.path) + '</td>' +
       '<td><span class="' + (usable ? 'mv-ok' : 'mv-no') + '">●</span> ' + m.stage + warn + '</td>' +
       '<td>' + (m.epoch === null || m.epoch === undefined ? '-' : m.epoch) + '</td>' +
@@ -3256,7 +3346,7 @@ function mvRender() {
       '<td>' + p + '</td>' +
       '<td class="mv-metric">' + metric + '</td>' +
       '<td>' + m.size_mb + 'MB</td></tr>';
-  }).join('') || '<tr><td colspan="8" style="color:var(--dim);padding:14px">' +
+  }).join('') || '<tr><td colspan="9" style="color:var(--dim);padding:14px">' +
     (MV.tab === 'ok' ? '没有可用模型——切到「全部」看不可用的原因'
                      : '没有匹配的模型') + '</td></tr>';
   document.querySelectorAll('#models-ov th[data-sort]').forEach(th => {
@@ -3369,6 +3459,59 @@ $('echo-dd-arrow').addEventListener('click', e => {
 document.addEventListener('click', e => {
   if (!e.target.closest || !e.target.closest('#echo-dd')) echoDDClose();
 });
+
+// ---------------- 配色组下拉（MODEL 轨）：图例颜色组选择 ----------------
+// 每组 3 色，主显示区/列表项都带 3 枚小色块；选择即换组——卷帘里模型输出
+// 批次、图例 MODEL OUTPUT、正在回弹的键盘高亮全部同步（见 rollColorGroupSet）。
+// 纯前端偏好（不动服务端任何状态），localStorage 记住选择。
+function rcSwatches(el, rgb) {
+  el.innerHTML = '';
+  for (const c of rgb) {
+    const i = document.createElement('i');
+    i.className = 'rc-sw';
+    i.style.background = 'rgba(' + c + ',.8)';
+    el.appendChild(i);
+  }
+}
+function rcDDPaint() {
+  const g = ROLL_COLOR_GROUPS[rollColorGroup];
+  $('rc-dd-item').textContent = g.name;
+  rcSwatches($('rc-dd-sw'), g.rgb);
+  for (let k = 0; k < 3; k++)
+    $('lg-mc' + k).style.background = 'rgba(' + g.rgb[k] + ',.75)';
+}
+function rcDDRender() {
+  const list = $('rc-dd-list');
+  list.innerHTML = '';
+  ROLL_COLOR_GROUPS.forEach((g, gi) => {
+    const d = document.createElement('div');
+    d.className = 'dd-item rc' + (gi === rollColorGroup ? ' cur' : '');
+    const name = document.createElement('span');
+    name.className = 'rc-name';
+    name.textContent = g.name;
+    const sw = document.createElement('span');
+    sw.className = 'rc-swbox';
+    rcSwatches(sw, g.rgb);
+    d.appendChild(name); d.appendChild(sw);   // 与主显示区同排布：名在左、3 色块靠右
+    d.onclick = () => { rcDDClose(); if (gi !== rollColorGroup) rollColorGroupSet(gi); };
+    list.appendChild(d);
+  });
+}
+function rcDDOpen() { ddCloseOthers('rc-dd'); rcDDRender(); $('rc-dd').classList.add('open'); }
+function rcDDClose() { $('rc-dd').classList.remove('open'); }
+// 左边显示区没有别的动作（不开窗口不进插件）：点它就是开/收下拉
+$('rc-dd-main').addEventListener('click', () => {
+  $('rc-dd').classList.contains('open') ? rcDDClose() : rcDDOpen();
+});
+$('rc-dd-arrow').addEventListener('click', e => {
+  e.stopPropagation();                       // 别冒泡到 document 的"点外关闭"
+  $('rc-dd').classList.contains('open') ? rcDDClose() : rcDDOpen();
+});
+document.addEventListener('click', e => {
+  if (!e.target.closest || !e.target.closest('#rc-dd')) rcDDClose();
+});
+// 启动：恢复上次的组（无记录 = 默认组「霓虹」），图例 3 色块刷成本组色
+rollColorGroupSet(parseInt(lsGet(LS.rcolors, '0'), 10) || 0);
 
 // 旧「#echomodel 点整块开窗口」监听已随自绘下拉退役：select 隐藏后不再
 // 接收事件，左/右分区行为见上面 echo-dd 的接线。

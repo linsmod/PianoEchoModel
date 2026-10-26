@@ -722,6 +722,11 @@ _STATUS_CMDS = frozenset((
     "panel", "tone", "recstart", "recstop",
 ))
 
+# 会把音频流停掉的命令：开工前先广播一帧 busy——执行期间电平帧断档是
+# 预期，前端看门狗在命令窗口内不把 500ms 心跳误判成断流（弹「连接已
+# 断开」）。不含 vstload：加载插件不碰驱动，电平帧照流。
+_BUSY_CMDS = frozenset(("open", "close", "stop", "start"))
+
 # SSE 电平帧的最小广播间隔（秒）：约 60Hz。音频块越小（128 样本 ≈ 375 帧/秒）
 # 越需要它——前端 rAF 只要 60fps，每块全量 json.dumps + SSE 写盘是纯浪费，
 # 还会和音频回调抢 GIL（同进程里音符 POST 的处理、复述推理都被拖慢，
@@ -1107,6 +1112,7 @@ class AsioEngine(object):
                     if (self._driver_params_changed()
                             and time.monotonic() - self._reconfig_at > 1.5):
                         self._reconfig_at = time.monotonic()
+                        self._announce_busy("reconfig")   # 重配同样 stop/start 流
                         try:
                             self._reconfigure_output()
                         except Exception as e:  # noqa: BLE001
@@ -1118,6 +1124,8 @@ class AsioEngine(object):
                 continue
             try:
                 handler = getattr(self, "_do_" + name)
+                if name in _BUSY_CMDS:
+                    self._announce_busy(name)  # 执行期间电平帧停：先给前端打个招呼
                 self._busy_cmd = name          # 供 _post 超时日志指认卡在哪条命令
                 reply["result"] = handler(args)
             except Exception as e:  # noqa: BLE001
@@ -1731,6 +1739,14 @@ class AsioEngine(object):
     def push_status(self):
         """把当前状态广播给所有 SSE 订阅者：状态变化即时到达，前端不轮询。"""
         self._broadcast(self.status())
+
+    def _announce_busy(self, cmd):
+        """长命令（会停音频回调）开工前广播 busy 帧：电平帧断档属预期，前端
+        看门狗在命令窗口内不判死；命令收尾的 push_status 自然解除豁免。"""
+        try:
+            self._broadcast({"kind": "busy", "cmd": cmd})
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------------- 订阅（SSE） ----------------
     def subscribe(self):
