@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230f1115'/%3E%3Crect x='4' y='6' width='5' height='20' fill='%23fff'/%3E%3Crect x='11' y='6' width='5' height='20' fill='%23fff'/%3E%3Crect x='18' y='6' width='5' height='20' fill='%23fff'/%3E%3Crect x='25' y='6' width='3' height='20' fill='%23fff'/%3E%3Crect x='8' y='6' width='3' height='12' fill='%230f1115'/%3E%3Crect x='15' y='6' width='3' height='12' fill='%230f1115'/%3E%3Crect x='22' y='6' width='3' height='12' fill='%230f1115'/%3E%3C/svg%3E">
 <title>Web Piano - ASIO + VST</title>
 <style>
   :root {
@@ -72,13 +73,26 @@
      头带颜色与卷帘语义同源：USER=蓝（弹奏音）、MODEL=紫（模型回弹音）、
      MASTER=绿（输出） */
   .panel.tracks { display: flex; gap: 12px; align-items: stretch; flex-wrap: wrap; padding: 10px 12px;
-                  justify-content: center; }
+                  justify-content: center;
+                  /* 远处一团冷光晕（径向渐变叠暗底）：strip 卡挡在光前面，
+                     卡片轮廓被暗部衬出来——近暗远亮的空气透视对比 */
+                  /* CSS 手绘纹理 1 号：细斜向交叉网格，隐约的工程制图感 */
+                  background:
+                    repeating-linear-gradient(45deg,
+                      rgba(120, 150, 210, .07) 0 1px, transparent 1px 14px),
+                    repeating-linear-gradient(-45deg,
+                      rgba(120, 150, 210, .07) 0 1px, transparent 1px 14px),
+                    linear-gradient(180deg, #12151d 0%, #0c0e13 100%);
+                  box-shadow: inset 0 1px 0 rgba(255,255,255,.03); }
+                  box-shadow: inset 0 1px 0 rgba(255,255,255,.03); }
   /* MIDI 设备卡与 LLM 模型卡不单列：分别并进 USER / MODEL 轨
      （弹奏信号本来就是 USER 轨的输入、回弹是 MODEL 轨的信号源） */
   .strip-model .strip-head
       { color: #cfa6ff; background: rgba(197, 146, 255, .10); }
   .strip { flex: 0 1 auto; display: flex; flex-direction: column;
-           background: #12151c; border: 1px solid var(--line); border-radius: 8px;
+           background: linear-gradient(180deg, #1e2330 0%, #181c27 100%);
+           border: 1px solid #333b4d; border-radius: 8px;
+           box-shadow: 0 2px 8px rgba(0,0,0,.35);   /* 暗底上把卡片托起来 */
            padding: 0 10px 10px; }
   .strip-head { display: flex; align-items: baseline; gap: 8px; margin: 0 -10px 8px;
                 padding: 5px 10px; font-size: 12px; font-weight: 600;
@@ -89,9 +103,13 @@
      USER/MODEL 静该槽监听（REC 照常），MASTER 静整条母线（推子值不动） */
   .mix-top .mute-btn { min-width: 36px; padding: 2px 0; text-align: center;
                        font-weight: 600; }
-  .strip-user   .strip-head { color: #9fc0ff; background: rgba(79, 140, 255, .10); }
-  .strip-model  .strip-head { color: #cfa6ff; background: rgba(197, 146, 255, .10); }
-  .strip-master .strip-head { color: #9fd6b0; background: rgba(62, 207, 142, .08); }
+  /* 头带渐变：各轨本色从左往右渐隐——像一道光从卡头扫过 */
+  .strip-user   .strip-head { color: #9fc0ff;
+    background: linear-gradient(90deg, rgba(79, 140, 255, .30) 0%, rgba(79, 140, 255, .10) 45%, rgba(79, 140, 255, .04) 100%); }
+  .strip-model  .strip-head { color: #cfa6ff;
+    background: linear-gradient(90deg, rgba(197, 146, 255, .30) 0%, rgba(197, 146, 255, .10) 45%, rgba(197, 146, 255, .04) 100%); }
+  .strip-master .strip-head { color: #9fd6b0;
+    background: linear-gradient(90deg, rgba(62, 207, 142, .26) 0%, rgba(62, 207, 142, .09) 45%, rgba(62, 207, 142, .03) 100%); }
   /* strip 卡内左右结构：grid 显式两行——头带通栏在上（背景出血到卡两缘），
      下面左=配置（音源/MIDI/ckpt 卡）、右=混音区（电平表+推子）。不用 flex-wrap
      凑合：width:100% 的头带在行布局里右负 margin 不扩展盒子，背景会短一截 */
@@ -221,7 +239,7 @@
   .roll-legend .sw.local { background: var(--accent); }
   .roll-legend .sw.midi { background: var(--ok); }
   /* 完整输出预览：模型整批预测加显示偏移渲染在右侧窗（与真实播放时刻解耦） */
-  /* MODEL OUTPUT 图例 = 当前配色组的 3 色（MODEL 轨「配色组」切换，JS 同步） */
+  /* MODEL OUTPUT 图例 = 当前音符配色的 3 色（MODEL 轨「音符配色」切换，JS 同步） */
   .roll-legend .sw.pred { background: rgba(197,146,255,.75); }
   .roll-legend .sw.pred + .sw.pred { margin-left: 2px; }
   /* 虚线框选：模型这次吃进去（复述推理输入）的音频区间（深色底 + 虚线描边）。
@@ -400,7 +418,7 @@
   .dd-list .dd-item:hover { background: #1d2430; }
   .dd-list .dd-item.cur { color: var(--accent); }
   .dd-list .dd-item.dis { color: #6d737d; cursor: not-allowed; }
-  /* 配色组下拉（MODEL 轨）：主显示区/列表项带 3 枚小色块（当前组的色） */
+  /* 音符配色下拉（MODEL 轨）：主显示区/列表项带 3 枚小色块（当前组的色） */
   #rc-dd-main { display: flex; align-items: center; gap: 6px; }
   #rc-dd-main .rc-name { flex: 1; min-width: 0; }
   #rc-dd-sw { display: flex; gap: 2px; flex: none; }
@@ -477,7 +495,7 @@
   <!-- 三条轨（strip）= 头带（通栏+静音radio）+ 上配置（音源/MIDI/ckpt）+ 下混音（表/推子）。
        给喇叭听的是 MASTER（推子后），给模型/硬盘的是各轨直出（推子前） -->
   <div class="strip strip-user">
-      <div class="strip-head" title="乐器轨：直出（推子前）同时喂 MASTER 与 REC">USER<span class="strip-role">乐器轨</span>
+      <div class="strip-head" title="乐器轨：直出（推子前）同时喂 MASTER 与 REC"><span class="strip-name">USER</span><span class="strip-role">乐器轨</span>
       </div>
       <div class="strip-cfg info">
         <div class="cell" id="c-vst" data-state="idle"
@@ -542,7 +560,7 @@
     </div>
 
     <div class="strip strip-model">
-      <div class="strip-head" title="乐器轨：直出（推子前）同时喂 MASTER 与 REC">MODEL<span class="strip-role">乐器轨</span>
+      <div class="strip-head" title="乐器轨：直出（推子前）同时喂 MASTER 与 REC"><span class="strip-name">MODEL</span><span class="strip-role">乐器轨</span>
       </div>
       <div class="strip-cfg info">
         <div class="cell" id="c-vst2" data-state="idle"
@@ -569,12 +587,12 @@
           <div class="v sub" id="i-echo-sub">点击加载</div>
         </div>
         <div class="cell" id="c-rcolor"
-             data-hint="MODEL 输出配色组（每组 3 色）：卷帘里每批模型输出在这 3 色上循环，图例 MODEL OUTPUT 与键盘回弹高亮同步同色。切换立即生效，画面上已有的批次按各自批序整体换装">
-          <div class="k"><i class="dot"></i>配色组</div>
+             data-hint="MODEL 输出音符配色（每组 3 色）：卷帘里每批模型输出在这 3 色上循环，图例 MODEL OUTPUT 与键盘回弹高亮同步同色。切换立即生效，画面上已有的批次按各自批序整体换装">
+          <div class="k"><i class="dot"></i>音符配色</div>
           <div class="dd" id="rc-dd">
             <div class="dd-main" id="rc-dd-main"
-                 title="下拉切换配色组"><span class="rc-name" id="rc-dd-item">（配色）</span><span id="rc-dd-sw"></span></div>
-            <div class="dd-arrow" id="rc-dd-arrow" title="下拉切换配色组">▼</div>
+                 title="下拉切换音符配色"><span class="rc-name" id="rc-dd-item">（配色）</span><span id="rc-dd-sw"></span></div>
+            <div class="dd-arrow" id="rc-dd-arrow" title="下拉切换音符配色">▼</div>
             <div class="dd-list" id="rc-dd-list"></div>
           </div>
         </div>
@@ -608,7 +626,7 @@
     </div>
 
     <div class="strip strip-master">
-      <div class="strip-head">MASTER<span class="strip-role">监听 · 推子后</span></div>
+      <div class="strip-head"><span class="strip-name">MASTER</span><span class="strip-role">监听 · 推子后</span></div>
       <div class="strip-cfg info">
         <div class="cell" id="c-driver" data-state="idle" data-act="panel"
              data-hint="点击卡片打开 ASIO 控制面板（采样率/缓冲在这里改）。点左侧设备名打开 ASIO 面板，点右侧箭头下拉切换输出设备（选择即连接）">
@@ -693,7 +711,7 @@
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>WebUI</span>
       <span class="rl"><i class="sw midi"></i>MIDI 设备</span>
-      <span class="rl" title="模型输出：每批在当前配色组的 3 色上循环（相邻批次异色可分），键盘回弹高亮同批同色。配色组在 MODEL 轨「配色组」卡里换"><i class="sw pred" id="lg-mc0"></i><i class="sw pred" id="lg-mc1"></i><i class="sw pred" id="lg-mc2"></i>MODEL OUTPUT</span>
+      <span class="rl" title="模型输出：每批在当前音符配色的 3 色上循环（相邻批次异色可分），键盘回弹高亮同批同色。音符配色在 MODEL 轨「音符配色」卡里换"><i class="sw pred" id="lg-mc0"></i><i class="sw pred" id="lg-mc1"></i><i class="sw pred" id="lg-mc2"></i>MODEL OUTPUT</span>
       <span class="rl" title="输入区：这次实际弹奏的音符占用宽度（含按住没抬起的开放音符），无填充、只虚线——它随你弹的多寡伸缩；模型 REC 窗是从它右端切出的最大 seconds 子窗"><i class="sw input"></i>USER PLAY</span>
       <span class="rl" title="MODEL INPUT区：从输入区右端切出的、最大 seconds 宽的窗口（淡填充 + 虚线）——真正送进模型复述的那段；实际弹不够 seconds 时它就只等于已弹的那段，不会画一整段空 REC；淡虚线 = 还在弹，实一点的虚线 = 已冻结（真提交）"><i class="sw eat"></i>MODEL INPUT</span>
       <span class="rl" title="停手判定区：REC区右边紧挨着的安静段（不填色、只虚线）——最后一个音（含松手）后停满 auto_gap 才提交复述；REC框 + 判定框 = 真正提交的整段"><i class="sw stop"></i>停手判定</span>
@@ -1128,6 +1146,8 @@ let rollPhraseStart = 0;                 // 本句起点（存档 meta 用）
 let rollPhraseEchoId = null;               // 当前这句关联的复述批 id（没配上=null）
 const rollPhrase = [];                   // 本句的音符（归档缓冲；显示用 rollRects)
 let rollSinceSeq = 0;                    // /api/notes/log 游标（记账序号 seq）
+let srvClockOff = 0;                     // 服务端钟偏 ms（电平帧 f.t 实测，随帧修正）：
+                                         // 音符事件 t = e.t + srvClockOff，对端锚打歪也能自愈
 let rollLastEchoT = 0;                   // 已见过的 last.t（兜底去重）
 // 模型输出**按批**存：一次复述结果 = 一批 = 一份独立状态（音符、正在响的
 // 音、是否已存档）。卷帘右半屏可能同时叠着两批（旧批还没滑出窗、新批已经
@@ -1136,7 +1156,7 @@ let rollLastEchoT = 0;                   // 已见过的 last.t（兜底去重�
 const rollPreds = [];                    // 批次（新的在后）
 const rollBatchIds = new Set();          // 已建批的 request_id（同一批可能从
                                          // SSE / 触发响应 / config 响应三条路进来）
-// 图例颜色组：每组 3 色，MODEL 轨「配色组」卡切换——批次在这 3 色上循环
+// 图例颜色组：每组 3 色，MODEL 轨「音符配色」卡切换——批次在这 3 色上循环
 // （相邻叠批永远异色），卷帘批次条/区域框、图例 MODEL OUTPUT、键盘回弹
 // 高亮三处同组同色。默认组前 3 色 = 旧版 6 色调色板前 3 色，视觉延续。
 const ROLL_COLOR_GROUPS = [
@@ -1412,9 +1432,13 @@ function rollLogEvent(e) {
   // seq 游标去重：SSE 连上时的近史帧与之后的增量帧可能重叠（同一事件既在
   // 近史里、还躺在服务端的待推缓冲中），按 seq 跳过已见过的，避免"同音出现
   // 多个随流副本"
-  if (e.seq !== undefined && e.seq <= rollSinceSeq) return;
+  if (e.seq !== undefined && e.seq <= rollSinceSeq) {
+    console.log('[drop-seq]', 'ev.seq=', e.seq, 'cursor=', rollSinceSeq);
+    return;
+  }
   if (e.seq !== undefined) rollSinceSeq = e.seq;
-  const t = e.t * 1000, note = e.note;
+  // t 过钟偏修正：e.t 与帧头 f.t 同一把服务端尺子，加回实测偏移即得本机墙钟
+  const t = e.t * 1000 + srvClockOff, note = e.note;
   // 键盘按下状态分层记账（与卷轴绘制无关，旧事件也要记：加载重放靠它恢复
   // 各层最新状态；下面对"停止状态的迟到旧事件"的丢弃只影响画条，不影响层）
   if (e.port === 1 || e.port === 2) {
@@ -1426,7 +1450,11 @@ function rollLogEvent(e) {
   rollEnsureRange(note);
   // 停止状态下迟到的旧事件不开新句：它所属的那一句已经存过了（页面加载时
   // 会一次性拉回最近 10s 历史，不做"加载即存档"的意外行为）
-  if (!rollActive && t < Date.now() - (ROLL_IDLE_MS + 500)) return;
+  if (!rollActive && t < Date.now() - (ROLL_IDLE_MS + 500)) {
+    console.log('[drop-stale]', 'ev.t=', Math.round(t), 'now=', Date.now(),
+                'lag=', Math.round(Date.now() - t), 'seq=', e.seq);
+    return;
+  }
   if (e.on) {
     if (e.port === 3) {
       // 模型这一批的音：归属到**具体那一批**（按播放区间，见 rollBatchAt），
@@ -1587,7 +1615,7 @@ function rollBatchAdd(b) {
     tMin = Math.min(tMin, r.t0);
     tMax = Math.max(tMax, r.t1 === null ? r.t0 : r.t1);
   }
-  const ci = rollBatchColorIdx++;           // 组内循环位：换配色组时旧批按位换装
+  const ci = rollBatchColorIdx++;           // 组内循环位：换音符配色时旧批按位换装
   const batch = {
     id, t: b.t || 0, playT0: base,
     seconds: b.seconds || 0,
@@ -2507,6 +2535,10 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) lastFrameAt = performance.now();   // 回到前台重新计时
 });
 
+// 临时调试：任何未捕获异常都打出来（渲染路径被异常中断时定位用）
+window.addEventListener('error', e =>
+  console.error('[page-err]', e.message, '@line', e.lineno, e.error || ''));
+
 function connectSSE() {
   if (netES) {                         // 重连时先把上一条收掉，别留两个流
     try { netES.close(); } catch (e) { /* ignore */ }
@@ -2570,10 +2602,20 @@ function connectSSE() {
     }
     // 电平帧（约 11ms）同时带按 port 的当前活动音：MIDI 输入的琴键高亮
     // 接近零延迟；分层对账只动自己层，不牵连别的层还在响的同名音
-    if (f.notes_by_port) syncNotesFromServer(f.notes_by_port);
+    if (f.notes_by_port) {
+      if (Object.keys(f.notes_by_port).length) {
+        console.log('[notes]', JSON.stringify(f.notes_by_port), 'log:', (f.log || []).length);
+      }
+      syncNotesFromServer(f.notes_by_port);
+    }
     if (f.rms || f.out_peak || f.slot_peak || f.rec_peak != null) {
       latest = f;
       netBusyUntil = 0;   // 电平帧续上了 = 流真的在跑，看门狗恢复满灵敏度
+      // 时钟偏移随帧修正：f.t 是服务端发帧时的墙钟（time.time()），与本地
+      // Date.now() 的差就是服务端钟偏。音符事件的时间戳（log 里的 e.t）与
+      // f.t 同一把尺子，卷轴记 t 时统一加回偏移——服务端锚打歪（如切驱动
+      // 后 tw 落后）也不再影响渲染，自愈于每帧
+      if (typeof f.t === 'number') srvClockOff = f.t * 1000 - Date.now();
     }
   };
   es.onerror = () => {
@@ -3460,7 +3502,7 @@ document.addEventListener('click', e => {
   if (!e.target.closest || !e.target.closest('#echo-dd')) echoDDClose();
 });
 
-// ---------------- 配色组下拉（MODEL 轨）：图例颜色组选择 ----------------
+// ---------------- 音符配色下拉（MODEL 轨）：图例颜色组选择 ----------------
 // 每组 3 色，主显示区/列表项都带 3 枚小色块；选择即换组——卷帘里模型输出
 // 批次、图例 MODEL OUTPUT、正在回弹的键盘高亮全部同步（见 rollColorGroupSet）。
 // 纯前端偏好（不动服务端任何状态），localStorage 记住选择。

@@ -900,6 +900,7 @@ class AsioEngine(object):
         # 时间线的音符时刻**不用它**——设备实际采样率与标称值有偏差时样本时钟
         # 会相对墙钟线性漂移（见 _log_note 的 tw）。
         self._echo_t0 = None
+        self._start_wall = None               # 本次 start 的墙钟锚（_log_note 用）
         self._echo_sr = None
         self._pc0 = None                   # start 时的 perf_counter（tw 的锚）
         self._note_log = deque(maxlen=4096)   # (sample_pos, note, on, velocity, port, channel, seq, t_wall)
@@ -1376,8 +1377,12 @@ class AsioEngine(object):
         #     两者有偏差时误差随运行时间线性累积（音符起点逐渐向左漂，
         #     USB 声卡/外接时钟/面板改率都会触发）；
         #   * sp 仍按样本记账，供复述取音频与 gap 对齐用（那边要的是样本精度）。
-        if self._pc0 is not None:
-            tw = self._echo_t0 + (time.perf_counter() - self._pc0)
+        if self._start_wall is not None:
+            # 墙钟锚 = 本次 start 的 time.time()：tw ≈ 当前墙钟（平滑单调，
+            # 见 _do_start）。以前误用 _echo_t0（样本时间轴原点，含累计样本
+            # 时长）当锚——切驱动重启流后 tw 恒定落后墙钟（差=echo_samples/sr，
+            # 实测 40s），页面把所有音符判陈旧丢弃，卷轴永久不渲染
+            tw = self._start_wall + (time.perf_counter() - self._pc0)
         else:
             tw = time.time()          # 还没启动过：退化到系统时钟
         ev = (int(sp), int(note), bool(on), int(vel),
@@ -2201,6 +2206,7 @@ class AsioEngine(object):
         # 必须赶在 driver.start() 之前：回调一启动就开始记样本。
         self._echo_sr = float(self.sample_rate or 48000)
         self._pc0 = time.perf_counter()
+        self._start_wall = time.time()   # _log_note 的墙钟锚（必须与 _pc0 同一刻）
         self._echo_t0 = time.time() - (int(self._echo_samples) / self._echo_sr)
         # 上一段流还没随电平帧播出去的日志事件**保留**（不随重启作废）：
         # 推给页面的增量只带记账时记下的墙钟 tw（_log_note 里按当时的锚换算，
