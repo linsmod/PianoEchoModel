@@ -350,6 +350,12 @@ sustain 踏板踩下时，note_off 从音频不可判（键已释放、弦仍振
 | E13 | 真实使用分布（recordings 483 组 in 档）：45% 段含和弦、44% 起音在 30ms 和弦窗、中位最大复音 1、音域 low/mid/high=22%/73%/5% | `echo_replay_report.py` 统计（2026-10-26）；回归集 `runs/echo_replay/freeze/` |
 | — | 完整实验与升级方案 | PianoLLM `docs/乱按泛化升级计划_v1.md`（git `b28a623`） |
 
+**证据表机制（2026-10-26，P1-4）**：harness release 携带本表指纹
+（`harness_releases/harness_vX.json` 的 `evidence_table` 字段）；
+**参赛方消融可申报入表**——书面申报（实验设置/数据/结论 + 可复现
+产物路径）经委员会复核后编 E 号追加，阴性结果与阳性同等收录（阴性
+共享是 harness 独有价值）；申报不含盲测资产（R23），产物须可复算。
+
 ## 附录 E 与 v1.0 规范的条款映射
 
 | v1.0 条款 | chroma12 处置 |
