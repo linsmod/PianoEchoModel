@@ -2,6 +2,9 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230f1115'/%3E%3Crect x='4' y='6' width='5' height='20' fill='%23fff'/%3E%3Crect x='11' y='6' width='5' height='20' fill='%23fff'/%3E%3Crect x='18' y='6' width='5' height='20' fill='%23fff'/%3E%3Crect x='25' y='6' width='3' height='20' fill='%23fff'/%3E%3Crect x='8' y='6' width='3' height='12' fill='%230f1115'/%3E%3Crect x='15' y='6' width='3' height='12' fill='%230f1115'/%3E%3Crect x='22' y='6' width='3' height='12' fill='%230f1115'/%3E%3C/svg%3E">
 <title>Web Piano - ASIO + VST</title>
 <style>
   :root {
@@ -32,8 +35,9 @@
   /* 每个卡片自带状态灯：灰=空闲/未接入，蓝闪=进行中，绿=就绪，红=出错 */
   .info .cell { padding: 4px 8px; margin: -4px -8px; border-radius: 6px;
                 transition: background .15s ease; }
-  .info .cell[data-act] { cursor: pointer; }
-  .info .cell[data-act]:hover { background: #1e2430; }
+  /* 卡片不做悬停高亮/手型（与音源卡同观感）；可点性由 title/提示文案表达。
+     ckpt 卡点击开模型窗口、MIDI/驱动卡点击各自动作——功能不变 */
+  .info .cell[data-act="echo"] { cursor: default; }
   .info .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%;
                background: #3a4150; margin-right: 6px; vertical-align: middle;
                transition: background .2s ease, box-shadow .2s ease; }
@@ -63,6 +67,114 @@
                   gap: 2px; width: 110px; }
   .info .meters .mini-meter { margin: 0; }
   .info .meters .lbl { width: 10px; }
+
+  /* ---- 三条轨（tracks）：竖式 strip 卡直接排在 panel 里 ----
+     DAW 通道条式：垂直电平表 + 垂直推子并排；宽度自适应内容不铺满。
+     头带颜色与卷帘语义同源：USER=蓝（弹奏音）、MODEL=紫（模型回弹音）、
+     MASTER=绿（输出） */
+  .panel.tracks { display: flex; gap: 12px; align-items: stretch; flex-wrap: wrap; padding: 10px 12px;
+                  justify-content: center;
+                  /* 远处一团冷光晕（径向渐变叠暗底）：strip 卡挡在光前面，
+                     卡片轮廓被暗部衬出来——近暗远亮的空气透视对比 */
+                  /* CSS 手绘纹理 1 号：细斜向交叉网格，隐约的工程制图感 */
+                  background:
+                    repeating-linear-gradient(45deg,
+                      rgba(120, 150, 210, .07) 0 1px, transparent 1px 14px),
+                    repeating-linear-gradient(-45deg,
+                      rgba(120, 150, 210, .07) 0 1px, transparent 1px 14px),
+                    linear-gradient(180deg, #12151d 0%, #0c0e13 100%);
+                  box-shadow: inset 0 1px 0 rgba(255,255,255,.03); }
+  /* MIDI 设备卡与 LLM 模型卡不单列：分别并进 USER / MODEL 轨
+     （弹奏信号本来就是 USER 轨的输入、回弹是 MODEL 轨的信号源） */
+  .strip-model .strip-head
+      { color: #cfa6ff; background: rgba(197, 146, 255, .10); }
+  .strip { flex: 0 1 auto; display: flex; flex-direction: column;
+           background: linear-gradient(180deg, #1e2330 0%, #181c27 100%);
+           border: 1px solid #333b4d; border-radius: 8px;
+           box-shadow: 0 2px 8px rgba(0,0,0,.35);   /* 暗底上把卡片托起来 */
+           padding: 0 10px 10px; }
+  .strip-head { display: flex; align-items: baseline; gap: 8px; margin: 0 -10px 8px;
+                padding: 5px 10px; font-size: 12px; font-weight: 600;
+                border-bottom: 1px solid var(--line); border-radius: 7px 7px 0 0;
+                white-space: nowrap; }
+  .strip-head .strip-role { font-weight: normal; font-size: 11px; color: var(--dim); }
+  /* 混音区顶部的标准静音（M）：DAW 通道条惯例——M 亮红=该轨/母线哑掉。
+     USER/MODEL 静该槽监听（REC 照常），MASTER 静整条母线（推子值不动） */
+  .mix-top .mute-btn { min-width: 36px; padding: 2px 0; text-align: center;
+                       font-weight: 600; }
+  /* 头带渐变：各轨本色从左往右渐隐——像一道光从卡头扫过 */
+  .strip-user   .strip-head { color: #9fc0ff;
+    background: linear-gradient(90deg, rgba(79, 140, 255, .30) 0%, rgba(79, 140, 255, .10) 45%, rgba(79, 140, 255, .04) 100%); }
+  .strip-model  .strip-head { color: #cfa6ff;
+    background: linear-gradient(90deg, rgba(197, 146, 255, .30) 0%, rgba(197, 146, 255, .10) 45%, rgba(197, 146, 255, .04) 100%); }
+  .strip-master .strip-head { color: #9fd6b0;
+    background: linear-gradient(90deg, rgba(62, 207, 142, .26) 0%, rgba(62, 207, 142, .09) 45%, rgba(62, 207, 142, .03) 100%); }
+  /* strip 卡内左右结构：grid 显式两行——头带通栏在上（背景出血到卡两缘），
+     下面左=配置（音源/MIDI/ckpt 卡）、右=混音区（电平表+推子）。不用 flex-wrap
+     凑合：width:100% 的头带在行布局里右负 margin 不扩展盒子，背景会短一截 */
+  .strip { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+           grid-template-rows: auto minmax(0, 1fr);
+           grid-template-areas: "head head" "cfg mix"; }
+  .strip-head { grid-area: head; }
+  .strip-cfg { grid-area: cfg; }
+  .strip-mix { grid-area: mix; }
+  /* strip 内复用 .info/.cell 体系（状态灯/悬停/文本口径不变），只改排布为竖排 */
+  .strip .info { display: flex; flex-direction: column; gap: 14px; margin-top: 0;
+                 flex: 1 1 auto; min-width: 0; margin-right: 10px; }
+                 /* gap 14 = 视觉 6px：cell 负 margin（-4px×2）吃掉 8px——
+                    USER / MODEL 轨三张卡同列共存时不互相压悬停高亮 */
+  .strip .cell { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+  /* MIDI 输入 2 卡暂不启用：仅 CSS 隐藏——槽位/状态源/JS 链路全部保留，
+     要恢复时删掉这一行即可 */
+  #c-midi2 { display: none; }
+  .strip select { max-width: 150px; }   /* 名字长限宽省略：条宽由内容定，不铺满 */
+  /* 混音区（右列）：上中下三段网格，上下两段顶着卡内上下缘——
+     上 = 静音 radio（MASTER 无 radio，留空占位同高，三卡顶部对齐）；
+     中 = LR 电平表 + 推子（三卡同构：LR 挨着、表与推子等高，垂直铺满
+          剩余高度并给上下 padding）；
+     下 = 去向下拉（USER/MODEL：Send To Master / Send To Model；
+          MASTER 留空占位同高，三卡底部对齐） */
+  .strip-mix { margin-left: auto; padding: 8px 0 8px 10px; margin-top: 0;
+               border-left: 1px dashed var(--line); align-self: stretch;
+               display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+               justify-items: center; }
+  .mix-top { display: flex; align-items: center; justify-content: center;
+             min-height: 22px; }
+  .mix-mid { display: flex; gap: 10px; align-items: stretch;
+             justify-content: center; width: 100%; min-height: 0;
+             padding: 2px 0; }
+  .mix-bot { display: flex; align-items: center; justify-content: center;
+             min-height: 26px; width: 100%; }
+  .mix-bot select { max-width: 130px; font-size: 12px; padding: 3px 6px; }
+  .vm-col { display: flex; flex-direction: column; align-items: center;
+            gap: 3px; min-height: 0; }
+  .vm-lbl { font-size: 10px; color: var(--dim); }
+  /* 标签盒定高：表列与推子列的标签等高，中段拉伸时电平表与推子才严格等高 */
+  .vm-col .vm-lbl, .vm-col .fv { height: 14px; line-height: 14px; }
+  .vmeter { position: relative; width: 10px; flex: 1 1 auto;
+            min-height: 80px; background: #0a0c10;
+            border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+  /* 染色按绝对刻度铺满整条轨道（底绿→顶红），clip 从顶部裁出实际电平：
+     与原横向表同一原则——渐变不随宽度缩放，小音量不会在头部顶出一段红 */
+  .vmeter .fill { position: absolute; inset: 0;
+                  background: linear-gradient(0deg, #2f9e6e 0%, #b8d94a 70%, #ff5f6b 92%);
+                  clip-path: inset(100% 0 0 0); }
+  .vmeter .peak { position: absolute; left: 0; right: 0; height: 2px; background: #fff;
+                  top: calc(100% - 1px); }
+  /* 推子/滑条显式 accent 色：各浏览器默认 accent 不一样（有蓝有紫），
+     显式指定后两端渲染一致，且 hover/拖动恒定这一色、不再变化 */
+  input[type=range] { accent-color: #b14fca; }
+  /* 垂直推子：writing-mode 竖轨，direction: rtl = 底 0 / 顶 150（越推越响）；
+     高度随中段拉伸，与 LR 电平表等高 */
+  .strip input[type=range] { writing-mode: vertical-lr; direction: rtl;
+                             width: 22px; flex: 1 1 0; min-height: 80px;
+                             height: auto; padding: 0; margin: 0; }
+                             /* basis 必须 0：竖向 range 内在高度 ~129px，
+                                basis:auto 会让它顶着 129 撑高中段（min-height 管不到） */
+  .fv { min-width: 30px; text-align: center; color: var(--text);
+        font-variant-numeric: tabular-nums; font-size: 12px; }
+  .strip .mini { align-self: center; }
+  .dim-lbl { color: var(--dim); font-size: 12px; flex: none; }
 
   /* 钢琴键盘 */
   #keyboard { position: relative; height: 190px; margin-top: 12px; user-select: none;
@@ -126,7 +238,9 @@
   .roll-legend .sw.local { background: var(--accent); }
   .roll-legend .sw.midi { background: var(--ok); }
   /* 完整输出预览：模型整批预测加显示偏移渲染在右侧窗（与真实播放时刻解耦） */
-  .roll-legend .sw.pred-full { background: rgba(197,146,255,.75); }
+  /* MODEL OUTPUT 图例 = 当前音符配色的 3 色（MODEL 轨「音符配色」切换，JS 同步） */
+  .roll-legend .sw.pred { background: rgba(197,146,255,.75); }
+  .roll-legend .sw.pred + .sw.pred { margin-left: 2px; }
   /* 虚线框选：模型这次吃进去（复述推理输入）的音频区间（深色底 + 虚线描边）。
      右缘到最后一个音为止——之后的安静段是停手判定框（见图例 .stop），两个框
      各是各、紧挨着不重叠；长度受 seconds（REC窗）限制，吹满即封顶；
@@ -262,6 +376,95 @@
              align-items: center; }
   .mv-foot .grow { flex: 1; overflow: hidden; text-overflow: ellipsis;
                    white-space: nowrap; }
+
+  /* ---- 卡片自绘下拉（各卡通用）：[当前值 | ▼] 复合控件 ----
+     点左边（显示区）= 该卡的「设置」动作（开窗口/插件界面/重扫接入/ASIO面板）；
+     点右边箭头 = 真下拉。风格与原生 select 同源（#222735 底 / var(--line) 边 /
+     6px 圆角 / 13px 字号 / 6x10 内边距），悬停与展开按**整条控件**响应；
+     原 <select> 隐藏保留作状态源，显示层从它同步。
+     当前值文本可选中（Ctrl+A/拖选复制）：.dd-main 不设 user-select:none——
+     它曾是复制不到值的根因；拖选/双击选词收尾的 click 由 clickAfterSel 拦下，
+     不会误触发"设置"动作 */
+  .dd { position: relative; display: flex; align-items: stretch; width: 100%; }
+  .strip .dd { min-width: 170px; }   /* 短文本（未选择设备等）时卡片不至于缩窄 */
+  .dd-main { flex: 1; min-width: 0; padding: 6px 10px; background: #222735;
+             border: 1px solid var(--line); border-radius: 6px 0 0 6px;
+             cursor: pointer; overflow: hidden; font-size: 13px;
+             transition: border-color .15s ease; }
+  .dd-main span { display: block; overflow: hidden; text-overflow: ellipsis;
+                  white-space: nowrap; }
+  .dd-arrow { flex: none; width: 30px; display: flex; align-items: center;
+              justify-content: center; background: #222735;
+              border: 1px solid var(--line); border-left: none;
+              border-radius: 0 6px 6px 0; cursor: pointer; color: var(--dim);
+              font-size: 10px; user-select: none;
+              transition: border-color .15s ease, color .15s ease; }
+  /* 悬停/展开是整条控件的状态：两半一起亮，别一边亮一边灰 */
+  .dd:hover .dd-main, .dd:hover .dd-arrow,
+  .dd.open .dd-main, .dd.open .dd-arrow { border-color: var(--accent); }
+  .dd.open .dd-arrow { color: var(--text); }
+  /* 展开时与控件融为整体：只圆外侧上角（内侧接缝保持直角，否则相接的
+     两个圆角会在中缝顶部凹出缺口），列表贴上（无间隙）只圆下角；
+     列表不再画顶边框，控件自带的下边框充当两者的分隔线 */
+  .dd.open .dd-main { border-radius: 6px 0 0 6px; }
+  .dd.open .dd-arrow { border-radius: 0 6px 0 0; }
+  .dd.open .dd-list { top: 100%; border-top: none; border-radius: 0 0 8px 8px; }
+  .dd-list { position: absolute; top: calc(100% + 4px); left: 0; right: 0;
+             z-index: 30; display: none; max-height: 260px; overflow: auto;
+             background: #151a22; border: 1px solid var(--accent);
+             border-radius: 8px; box-shadow: 0 0 0 1px rgba(79, 140, 255, .18),
+             0 12px 40px rgba(0, 0, 0, .55); }
+  .dd.open .dd-list { display: block; }
+  .dd-list .dd-item { padding: 8px 10px; font-size: 13px; cursor: pointer;
+                      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dd-list .dd-item:hover { background: #1d2430; }
+  .dd-list .dd-item.cur { color: var(--accent); }
+  .dd-list .dd-item.dis { color: #6d737d; cursor: not-allowed; }
+  /* 音符配色下拉（MODEL 轨）：主显示区/列表项带 3 枚小色块（当前组的色） */
+  #rc-dd-main { display: flex; align-items: center; gap: 6px; }
+  #rc-dd-main .rc-name { flex: 1; min-width: 0; }
+  #rc-dd-sw { display: flex; gap: 2px; flex: none; }
+  .rc-sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
+  .dd-item.rc { display: flex; align-items: center; gap: 8px; }
+  .dd-item.rc .rc-swbox { display: flex; gap: 2px; flex: none; }
+  .dd-item.rc .rc-name { flex: 1; min-width: 0; }
+
+  /* ---- 移动端（≤760px）----
+     桌面版三条轨横排、悬停提示的设计在窄屏上放不下：
+     * 三条轨改竖排铺满宽度（strip 内部 头带/cfg/mix 三区网格不变）；
+     * 卷帘图例整体隐藏——触屏没有悬停，六项说明只挤占头部；
+     * 可聚焦控件字号 ≥16px——iOS Safari 聚焦小于 16px 的输入框会强制放大页面；
+     * 触控目标放大（卡头静音 radio / mini 按钮），body 关双击缩放
+       （#keyboard 保持 touch-action:none，弹奏不受影响） */
+  @media (max-width: 760px) {
+    body { padding: 10px; touch-action: manipulation;
+           -webkit-tap-highlight-color: transparent; }
+    h1 { font-size: 16px; margin: 0 0 10px; gap: 10px; }
+    .panel { padding: 10px; margin-bottom: 10px; }
+    .panel.tracks { flex-direction: column; align-items: stretch;padding: 0%; }
+    .strip { flex: none; }
+    .strip-cfg { min-width: 0; }
+    /* 长设备名/插件名在窄列里截断，别把卡片撑出屏；自绘控件同保底宽 */
+    .strip select { max-width: 100%; }
+    .strip select { text-overflow: ellipsis; }
+    .strip .dd { min-width: 0; }
+    /* 自绘控件是触屏上的主要控件：字号对齐 16px 规则，列表项加大触控目标 */
+    .dd-main { font-size: 16px; }
+    .dd-list .dd-item { padding: 10px 12px; font-size: 14px; }
+    select, .mv-head input[type=text] { font-size: 16px; }
+    .mix-top .mute-btn { min-width: 40px; padding: 3px 0; }
+    button.mini { padding: 5px 12px; }
+    .roll-legend { display: none; }
+    .roll-wrap { height: 150px; }
+    .roll-state { max-width: 60%; }
+    #keyboard { height: 165px; }
+    .mv-panel { width: 96vw; max-height: 90vh; }
+    .mv-path { max-width: 42vw; }
+  }
+  @media (max-width: 420px) {
+    .roll-wrap { height: 130px; }
+    #keyboard { height: 150px; }
+  }
 </style>
 </head>
 <body>
@@ -290,50 +493,177 @@
 <div class="app">
 <h1>Web Piano</h1>
 
-<div class="panel">
-  <div class="toolbar">
-    <select id="devices" style="min-width:200px" title="输出设备：选择即连接"></select>
-    <select id="vstlist" style="min-width:180px" title="音源（USER 槽：页面 + MIDI 键盘弹奏）"></select>
-    <select id="vstlist2" style="min-width:180px" title="音源（MODEL 槽：只接复述回弹，可不加载）"></select>
-    <select id="midilist" style="min-width:160px" title="MIDI 输入 1：选择即接入"></select>
-    <select id="midilist2" style="min-width:160px" title="MIDI 输入 2：第二路，可与第一路不同设备（同一设备不能两路同开）"></select>
-    <select id="programs" style="min-width:130px" title="音色（USER 槽）"><option value="">（音色）</option></select>
-  </div>
-  <div class="info">
-    <div class="cell" id="c-driver" data-state="idle" data-act="panel"
-         data-hint="点击打开 ASIO 控制面板（采样率/缓冲在这里改）">
-      <div class="k"><i class="dot"></i>驱动</div>
-      <div class="v" id="i-driver">-</div>
-      <div class="v sub" id="i-sr">-</div>
+<div class="panel tracks">
+  <!-- 三条轨（strip）= 头带（通栏+静音radio）+ 上配置（音源/MIDI/ckpt）+ 下混音（表/推子）。
+       给喇叭听的是 MASTER（推子后），给模型/硬盘的是各轨直出（推子前） -->
+  <div class="strip strip-user">
+      <div class="strip-head" title="乐器轨：直出（推子前）同时喂 MASTER 与 REC"><span class="strip-name">USER</span><span class="strip-role">乐器轨</span>
+      </div>
+      <div class="strip-cfg info">
+        <div class="cell" id="c-vst" data-state="idle"
+             data-hint="USER 轨音源（页面 + MIDI 键盘弹奏）。点左侧当前音源名打开插件界面（Kontakt 在这里加载音色库），点右侧箭头下拉切换音源（选择即加载）">
+          <div class="k"><i class="dot"></i>音源</div>
+          <div class="dd" id="vst-dd">
+            <div class="dd-main" id="vst-dd-main"
+                 title="打开插件界面（Kontakt 在这里加载音色库）"><span id="vst-dd-item">（音源）</span></div>
+            <div class="dd-arrow" id="vst-dd-arrow" title="下拉切换音源（选择即加载）">▼</div>
+            <div class="dd-list" id="vst-dd-list"></div>
+          </div>
+          <select id="vstlist" style="display:none" title="音源（USER 槽，状态源，选项由 refreshVstList 维护）"></select>
+          <select id="programs" style="display:none" title="音色（USER 槽，状态源，选项由 buildPrograms 维护；界面已移除音色选择）"><option value="">（音色）</option></select>
+        </div>
+        <div class="cell" id="c-midi" data-state="idle" data-act="midi"
+             data-hint="点击卡片重新扫描 MIDI 输入设备（两路物理输入与 WebUI 键盘在引擎侧同归 PORT_USER）。点左侧设备名重新扫描并接入，点右侧箭头下拉切换设备">
+          <div class="k"><i class="dot"></i>MIDI 输入 1</div>
+          <div class="dd" id="midi-dd">
+            <div class="dd-main" id="midi-dd-main" title="重新扫描并接入 MIDI 设备"><span id="midi-dd-item">（未接入）</span></div>
+            <div class="dd-arrow" id="midi-dd-arrow" title="下拉切换 MIDI 设备">▼</div>
+            <div class="dd-list" id="midi-dd-list"></div>
+          </div>
+          <select id="midilist" style="display:none" title="MIDI 输入 1（状态源，选项由 refreshMidiList 维护）"></select>
+        </div>
+        <div class="cell" id="c-midi2" data-state="idle" data-act="midi2"
+             data-hint="第二路 MIDI 输入：点击卡片重新扫描设备（可与第一路不同设备，同一设备不能两路同开）。点左侧设备名重新扫描并接入，点右侧箭头下拉切换设备">
+          <div class="k"><i class="dot"></i>MIDI 输入 2</div>
+          <div class="dd" id="midi2-dd">
+            <div class="dd-main" id="midi2-dd-main" title="重新扫描并接入 MIDI 设备（第二路）"><span id="midi2-dd-item">（未接入）</span></div>
+            <div class="dd-arrow" id="midi2-dd-arrow" title="下拉切换 MIDI 设备（第二路）">▼</div>
+            <div class="dd-list" id="midi2-dd-list"></div>
+          </div>
+          <select id="midilist2" style="display:none" title="第二路（状态源，选项由 refreshMidiList 维护）"></select>
+        </div>
+      </div>
+      <div class="strip-mix">
+        <div class="mix-top">
+          <button type="button" class="mini mute-btn" id="mute-u"
+                  title="静音：该轨监听哑掉（REC 母线照常出信号，不影响喂模型）">M</button>
+        </div>
+        <div class="mix-mid">
+          <div class="vm-col" title="USER 轨内电平 L：直出（推子前）——MASTER 与 REC 吃的都是这份干净信号">
+            <div class="vmeter"><div class="fill" id="sf0"></div><div class="peak" id="sp0"></div></div>
+            <span class="vm-lbl">L</span>
+          </div>
+          <div class="vm-col" title="USER 轨内电平 R：直出（推子前）——MASTER 与 REC 吃的都是这份干净信号">
+            <div class="vmeter"><div class="fill" id="sf0r"></div><div class="peak" id="sp0r"></div></div>
+            <span class="vm-lbl">R</span>
+          </div>
+          <div class="vm-col" title="USER 轨监听音量（推子后）：只管听到什么，不影响 REC 母线">
+            <input type="range" id="mix-u" min="0" max="150" value="100">
+            <span class="fv" id="mix-u-v">100</span>
+          </div>
+        </div>
+        <div class="mix-bot">
+          <select id="send-u" title="Send：该轨喂不喂模型输入——Model=喂给模型（模型听得到你的弹奏）；Master=只进监听母线，不喂模型。与静音（M）互相独立">
+            <option value="master">Send To Master</option>
+            <option value="model" selected>Send To Model</option>
+          </select>
+        </div>
+      </div>
     </div>
-    <div class="meters" title="输出电平（写进驱动缓冲的数据）">
-      <div class="mini-meter"><span class="lbl">L</span>
-        <div class="track"><div class="fill" id="of0"></div><div class="peak" id="op0"></div>
-          <span class="db" id="od0">-inf dB</span></div></div>
-      <div class="mini-meter"><span class="lbl">R</span>
-        <div class="track"><div class="fill" id="of1"></div><div class="peak" id="op1"></div>
-          <span class="db" id="od1">-inf dB</span></div></div>
+
+    <div class="strip strip-model">
+      <div class="strip-head" title="乐器轨：直出（推子前）同时喂 MASTER 与 REC"><span class="strip-name">MODEL</span><span class="strip-role">乐器轨</span>
+      </div>
+      <div class="strip-cfg info">
+        <div class="cell" id="c-vst2" data-state="idle"
+             data-hint="MODEL 轨音源（只接复述回弹，两路互不打架）。点左侧当前音源名打开插件界面，点右侧箭头下拉切换音源（选择即加载）">
+          <div class="k"><i class="dot"></i>音源</div>
+          <div class="dd" id="vst2-dd">
+            <div class="dd-main" id="vst2-dd-main"
+                 title="打开 MODEL 槽插件界面"><span id="vst2-dd-item">（音源）</span></div>
+            <div class="dd-arrow" id="vst2-dd-arrow" title="下拉切换音源（选择即加载）">▼</div>
+            <div class="dd-list" id="vst2-dd-list"></div>
+          </div>
+          <select id="vstlist2" style="display:none" title="音源（MODEL 槽，状态源，选项由 refreshVstList 维护）"></select>
+          <div class="v sub" id="i-vst2-sub">默认加载首个音源，下拉可切换</div>
+        </div>
+        <div class="cell" id="c-echo" data-state="idle" data-act="echo"
+             data-hint="LLM 复述模型（回弹是 MIDI 事件 PORT_ECHO，先经本轨音源渲染成声音，再进 MASTER/REC）。点左侧当前模型名打开模型选择窗口（排序/过滤/全量参数），点右侧箭头直接下拉切换。自动复述的开关在下方「停手判定」一排">
+          <div class="k"><i class="dot"></i>选择模型</div>
+          <div class="dd" id="echo-dd">
+            <div class="dd-main" id="echo-dd-main"><span id="echo-dd-item">（未找到模型）</span></div>
+            <div class="dd-arrow" id="echo-dd-arrow" title="下拉直接切换模型">▼</div>
+            <div class="dd-list" id="echo-dd-list"></div>
+          </div>
+          <select id="echomodel" style="display:none" title="当前模型（状态源，选项由 echoModelsRender 维护）"></select>
+          <div class="v sub" id="i-echo-sub">点击加载</div>
+        </div>
+        <div class="cell" id="c-rcolor"
+             data-hint="MODEL 输出音符配色（每组 3 色）：卷帘里每批模型输出在这 3 色上循环，图例 MODEL OUTPUT 与键盘回弹高亮同步同色。切换立即生效，画面上已有的批次按各自批序整体换装">
+          <div class="k"><i class="dot"></i>音符配色</div>
+          <div class="dd" id="rc-dd">
+            <div class="dd-main" id="rc-dd-main"
+                 title="下拉切换音符配色"><span class="rc-name" id="rc-dd-item">（配色）</span><span id="rc-dd-sw"></span></div>
+            <div class="dd-arrow" id="rc-dd-arrow" title="下拉切换音符配色">▼</div>
+            <div class="dd-list" id="rc-dd-list"></div>
+          </div>
+        </div>
+      </div>
+      <div class="strip-mix">
+        <div class="mix-top">
+          <button type="button" class="mini mute-btn" id="mute-m"
+                  title="静音：该轨监听哑掉（REC 母线照常出信号，不影响喂模型）">M</button>
+        </div>
+        <div class="mix-mid">
+          <div class="vm-col" title="MODEL 轨内电平 L：直出（推子前）">
+            <div class="vmeter"><div class="fill" id="sf1"></div><div class="peak" id="sp1"></div></div>
+            <span class="vm-lbl">L</span>
+          </div>
+          <div class="vm-col" title="MODEL 轨内电平 R：直出（推子前）">
+            <div class="vmeter"><div class="fill" id="sf1r"></div><div class="peak" id="sp1r"></div></div>
+            <span class="vm-lbl">R</span>
+          </div>
+          <div class="vm-col" title="MODEL 轨监听音量（推子后）：只管听到什么，不影响 REC 母线">
+            <input type="range" id="mix-m" min="0" max="150" value="100">
+            <span class="fv" id="mix-m-v">100</span>
+          </div>
+        </div>
+        <div class="mix-bot">
+          <select id="send-m" title="Send：该轨喂不喂模型输入——Model=喂给模型（模型听得到回弹，用于续写上下文）；Master=只进监听母线，不喂模型。与静音（M）互相独立">
+            <option value="master" selected>Send To Master</option>
+            <option value="model">Send To Model</option>
+          </select>
+        </div>
+      </div>
     </div>
-    <div class="cell" id="c-vst" data-state="idle" data-act="editor"
-         data-hint="USER 槽音源（页面 + MIDI 键盘弹奏）。点击打开插件界面（Kontakt 需要在这里加载音色库）">
-      <div class="k"><i class="dot"></i>VST·USER</div><div class="v" id="i-vst">-</div>
-      <div class="v sub" id="i-program"></div></div>
-    <div class="cell" id="c-vst2" data-state="idle" data-act="editor2"
-         data-hint="MODEL 槽音源（只接复述回弹，两路互不打架）。点击打开插件界面；不加载时复述走 USER 槽">
-      <div class="k"><i class="dot"></i>VST·MODEL</div><div class="v" id="i-vst2">未加载</div>
-      <div class="v sub" id="i-vst2-sub">下拉框选择即加载</div></div>
-    <div class="cell" id="c-midi" data-state="idle" data-act="midi"
-         data-hint="点击重新扫描 MIDI 输入设备">
-      <div class="k"><i class="dot"></i>MIDI 输入</div><div class="v" id="i-midi">-</div></div>
-    <div class="cell" id="c-midi2" data-state="idle" data-act="midi2"
-         data-hint="第二路 MIDI 输入：点击重新扫描设备">
-      <div class="k"><i class="dot"></i>MIDI 输入 2</div><div class="v" id="i-midi2">-</div></div>
-    <div class="cell" id="c-echo" data-state="idle" data-act="echo"
-         data-hint="模型生命周期：未加载点击加载，已加载点击切换模型（前端不提供卸载）；自动复述的开关在下方「停手判定」一排">
-      <div class="k"><i class="dot"></i>LLM 模型</div>
-      <div class="v" id="i-echo">未加载</div>
-      <div class="v sub" id="i-echo-sub">点击加载</div></div>
-  </div>
+
+    <div class="strip strip-master">
+      <div class="strip-head"><span class="strip-name">MASTER</span><span class="strip-role">监听 · 推子后</span></div>
+      <div class="strip-cfg info">
+        <div class="cell" id="c-driver" data-state="idle" data-act="panel"
+             data-hint="点击卡片打开 ASIO 控制面板（采样率/缓冲在这里改）。点左侧设备名打开 ASIO 面板，点右侧箭头下拉切换输出设备（选择即连接）">
+          <div class="k"><i class="dot"></i>驱动</div>
+          <div class="dd" id="dev-dd">
+            <div class="dd-main" id="dev-dd-main" title="打开 ASIO 控制面板（采样率/缓冲在这里改）"><span id="dev-dd-item">（未选择设备）</span></div>
+            <div class="dd-arrow" id="dev-dd-arrow" title="下拉切换输出设备（选择即连接）">▼</div>
+            <div class="dd-list" id="dev-dd-list"></div>
+          </div>
+          <select id="devices" style="display:none" title="输出设备（状态源，选项由 refreshDevices 维护）"></select>
+          <div class="v sub" id="i-sr">-</div>
+        </div>
+      </div>
+      <div class="strip-mix">
+        <div class="mix-top">
+          <button type="button" class="mini mute-btn" id="mute-master"
+                  title="静音：母线整体哑掉（推子值保持不动，解除即恢复）">M</button>
+        </div>
+        <div class="mix-mid">
+          <div class="vm-col" title="输出电平 L（写进驱动缓冲的数据）">
+            <div class="vmeter"><div class="fill" id="of0"></div><div class="peak" id="op0"></div></div>
+            <span class="vm-lbl">L</span>
+          </div>
+          <div class="vm-col" title="输出电平 R（写进驱动缓冲的数据）">
+            <div class="vmeter"><div class="fill" id="of1"></div><div class="peak" id="op1"></div></div>
+            <span class="vm-lbl">R</span>
+          </div>
+          <div class="vm-col" title="全局监听推子（母线总增益）：逐槽推子相加之后、写驱动之前统一缩放。只管听到什么——取音在增益前，REC 母线不受影响">
+            <input type="range" id="mix-master" min="0" max="150" value="100">
+            <span class="fv" id="mix-master-v">100</span>
+          </div>
+        </div>
+        <div class="mix-bot"></div>
+      </div>
+    </div>
 </div>
 
 <div class="panel">
@@ -353,24 +683,7 @@
     </label>
     <label class="chk">力度 <input type="range" id="velocity" min="1" max="127" value="100"
       style="width:90px;vertical-align:middle"> <span id="velocity-val">100</span></label>
-    <span class="chk" title="混音台：USER/MODEL 两槽的音量与静音（管"听到什么"）；
-复述取音 = 复述/训练采集吃哪路信号（管"模型听到什么"，取增益前的干净信号）：
-user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听 MODEL 槽；mix=两槽相加">混音台
-      <span title="USER 槽音量">U</span><input type="range" id="mix-u" min="0" max="150" value="100"
-        style="width:64px;vertical-align:middle">
-      <span id="mix-u-v" style="min-width:26px;display:inline-block">100</span>
-      <button type="button" class="mini" id="mix-u-m" title="USER 槽静音（挂着的音不清，只是听不见）">静</button>
-      <span title="MODEL 槽音量">M</span><input type="range" id="mix-m" min="0" max="150" value="100"
-        style="width:64px;vertical-align:middle">
-      <span id="mix-m-v" style="min-width:26px;display:inline-block">100</span>
-      <button type="button" class="mini" id="mix-m-m" title="MODEL 槽静音">静</button>
-      <select id="mix-src" style="min-width:70px" title="复述/训练采集吃哪路信号（增益前）">
-        <option value="user" selected>取user</option>
-        <option value="model">取model</option>
-        <option value="mix">取mix</option>
-      </select>
-      <button type="button" class="mini" id="mix-duck" title="闪避（ducking）：模型回弹播放期间压制取音总线，防止模型把自己的声音又转写进去（回声反馈）。默认放开——取音=user 时模型声音本来就不进总线；取音=mix/model 时建议打开">闪</button>
-    </span>
+    <!-- 混音台已上移为第一 panel 的轨道 strip + MASTER/REC 母线卡 -->
     <label class="chk" title="卷帘时间跨度（纯视图，两侧各显示 (值+0.5) 秒）。REC范围是另一回事：= 模型输入窗，由模型定死（状态卡/REC框按它画），只能比它小">卷帘长度
       <select id="echo-sec" style="min-width:74px">
         <option value="3">3 秒</option>
@@ -400,7 +713,7 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
     <div class="roll-legend">
       <span class="rl"><i class="sw local"></i>WebUI</span>
       <span class="rl"><i class="sw midi"></i>MIDI 设备</span>
-      <span class="rl"><i class="sw pred-full"></i>MODEL OUTPUT</span>
+      <span class="rl" title="模型输出：每批在当前音符配色的 3 色上循环（相邻批次异色可分），键盘回弹高亮同批同色。音符配色在 MODEL 轨「音符配色」卡里换"><i class="sw pred" id="lg-mc0"></i><i class="sw pred" id="lg-mc1"></i><i class="sw pred" id="lg-mc2"></i>MODEL OUTPUT</span>
       <span class="rl" title="输入区：这次实际弹奏的音符占用宽度（含按住没抬起的开放音符），无填充、只虚线——它随你弹的多寡伸缩；模型 REC 窗是从它右端切出的最大 seconds 子窗"><i class="sw input"></i>USER PLAY</span>
       <span class="rl" title="MODEL INPUT区：从输入区右端切出的、最大 seconds 宽的窗口（淡填充 + 虚线）——真正送进模型复述的那段；实际弹不够 seconds 时它就只等于已弹的那段，不会画一整段空 REC；淡虚线 = 还在弹，实一点的虚线 = 已冻结（真提交）"><i class="sw eat"></i>MODEL INPUT</span>
       <span class="rl" title="停手判定区：REC区右边紧挨着的安静段（不填色、只虚线）——最后一个音（含松手）后停满 auto_gap 才提交复述；REC框 + 判定框 = 真正提交的整段"><i class="sw stop"></i>停手判定</span>
@@ -429,6 +742,7 @@ user=只听用户弹的（推荐，模型回弹不污染转写）；model=只听
       <table>
         <thead><tr>
           <th data-sort="mtime">训练时间<span class="ar">▼</span></th>
+          <th title="训练耗时 = 契约 lineage 各训练段（scratch/resume/warm）时长之和，不含段间空闲；悬停看逐段明细">训练耗时</th>
           <th title="ckpt 路径（只显示末两段，完整路径看悬停）">模型</th>
           <th data-sort="stage">阶段</th>
           <th data-sort="epoch">ep</th>
@@ -456,7 +770,8 @@ const LS = { dev: 'piano_dev', vst: 'piano_vst', vst2: 'piano_vst2', oct: 'piano
              midi2: 'piano_midi2', midi2name: 'piano_midi2_name',
              model: 'piano_model', auto: 'piano_echo_auto',
              ecsec: 'piano_echo_sec', gap: 'piano_echo_gap',
-             mixer: 'piano_mixer' };
+             mixer: 'piano_mixer', vstnames: 'piano_vst_names',
+             rcolors: 'piano_roll_colors' };
 // 两路 MIDI 输入的槽位配置：slot 是服务端引擎槽位（0/1），各自记住偏好
 const MIDI_SLOTS = [
   { slot: 0, sel: 'midilist',  lsIdx: LS.midi,  lsName: LS.midiname,   card: 'midi'  },
@@ -472,20 +787,16 @@ const KEY_SIZES = {
 let keySize = 61;
 let keyRange = KEY_SIZES[keySize];
 let engineState = 'closed';
-let appEntered = false;   // 是否已确认进入（enterApp 之后）——加载阶段不 start 流
 let vstLoaded = false;          // 服务端当前是否已加载 VST（USER 槽）
 let vst2Loaded = false;         // MODEL 槽音源是否已加载
 let wantVst = '';               // 用户期望的音源路径（'' = 不要音源）
-let wantVst2 = '';              // MODEL 槽音源路径（'' = 不加载，复述走 USER 槽）
+let wantVst2 = '';              // MODEL 槽音源路径（'' = 没有可选插件，复述回落 USER 槽）
 let midiBusy = false;           // MIDI 切换进行中（此时不要把下拉框重置掉）
-let lastNotReadyHint = 0;       // 上次"音频未就绪"卡片提示时刻（3s 节流用）
 let midiLostNotified = false;   // "MIDI 被接管/释放"只记一次
 // 本页成功接入过 MIDI 的槽位（0/1）：快照据此判断"该槽位是不是被释放/被接管"，
 // 按槽位记账 —— 重试期间两路是先后接入的，单一布尔会把后接的一路误清
 const midiOpenedSlots = new Set();
 let latest = null, lastState = null;
-let outHold = [0, 0];   // 峰值标记的位置（0~1，dB 刻度），新峰值直接顶上去
-let outVel = [0, 0];    // 峰值标记的下落速度（刻度/秒）
 let pointerNote = null;
 const heldKeys = new Map();   // e.code -> note
 // ---- 键盘按下状态：按输入源分层，各记各的，互不干扰 ----
@@ -521,11 +832,13 @@ function modelNoteOn(note, batch, ts, vel) {
   let e = m.get(id);
   if (!e) {
     e = { n: 0, rgb: (batch && batch.rgb) || MODEL_RGB_DEFAULT,
+          ci: (batch && batch.colorIdx != null) ? batch.colorIdx : null,
           ts: ts || Date.now(), vel: vel || MODEL_VEL_DEFAULT };
     m.set(id, e);
   }
   e.n += 1;
   if (batch && batch.rgb) e.rgb = batch.rgb;
+  if (batch && batch.colorIdx != null) e.ci = batch.colorIdx;
   if (ts) e.ts = ts;              // 同音重按（reattack）刷新层序时间戳
   if (vel) e.vel = vel;
   applyActive();
@@ -652,6 +965,30 @@ function pickVst(pref, plugins) {
   return plugins.length ? plugins[0].path : '';
 }
 
+// 下拉显示名：枚举刻意不加载 DLL（只为列表去实例化每个插件不安全也慢），
+// 只给文件名；插件加载后状态帧会带自报名 + is_synth——按 path 记进
+// localStorage（跨重启有效），下拉与卡片从此同名同口径。
+// 没加载过的插件兜底显示去 .dll 的文件名。
+let vstNames = {};
+try { vstNames = JSON.parse(lsGet(LS.vstnames, '{}')) || {}; } catch (e) { vstNames = {}; }
+function vstDisplay(path, fallback) {
+  return vstNames[path] || String(fallback || '').replace(/\.dll$/i, '');
+}
+function rememberVstName(path, name, isSynth) {
+  if (!path || !name) return;
+  const disp = name + (isSynth ? ' (VSTi)' : '');
+  if (vstNames[path] === disp) return;
+  vstNames[path] = disp;
+  try { localStorage.setItem(LS.vstnames, JSON.stringify(vstNames)); } catch (e) { /* ignore */ }
+  // 已渲染的下拉同步改名（状态帧晚于列表构建时）
+  for (const sel of [$('vstlist'), $('vstlist2')]) {
+    const o = sel && sel.querySelector(`option[value="${CSS.escape(path)}"]`);
+    if (o) o.textContent = disp;
+  }
+  updateVstDDText();       // 自绘控件的显示区跟着换真名
+  updateVst2DDText();
+}
+
 // 纯决策：MIDI 设备索引会随插拔变化，所以「名称优先、索引其次」，
 // 都对不上（首次使用 / 换了设备）就自动接第一个 —— 打开页面即可弹。
 // 没有「不接入」选项（不接 MIDI 键盘没法弹）；设备列表为空才允许空着。
@@ -664,30 +1001,14 @@ function pickMidi(pref, prefName, devices) {
   return String(devices[0].index);                      // 首次使用 / 设备已换：自动接入
 }
 
-// 请求超时：服务端引擎/UI 线程卡死时 fetch 会无限挂着（"切驱动半天没反应"
-// 的一环）。超时/网络错误统一返回 {ok:false}，走既有的 if (!j.ok) 报错分支，
-// 不抛异常打断调用方。慢操作（VST/模型加载、开关驱动）单独传长超时。
-async function get(path, timeoutMs) {
-  return _fetch('GET', path, null, timeoutMs);
+async function get(path) {
+  const r = await fetch(path);
+  return r.json();
 }
-async function post(path, body, timeoutMs) {
-  return _fetch('POST', path, body, timeoutMs);
-}
-async function _fetch(method, path, body, timeoutMs) {
-  const ms = timeoutMs || 30000;
-  try {
-    const r = await fetch(path, {
-      method,
-      headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
-      body: method === 'POST' ? JSON.stringify(body || {}) : undefined,
-      signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined
-    });
-    return await r.json();
-  } catch (e) {
-    const timedOut = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
-    return { ok: false, error: (timedOut ? '请求超时(' + ms + 'ms)' : '请求失败')
-                        + (e && e.message ? ': ' + e.message : '') };
-  }
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: {'Content-Type': 'application/json'},
+                                body: JSON.stringify(body || {}) });
+  return r.json();
 }
 
 function baseNote() { return 12 * (parseInt($('octave').textContent, 10) + 1); }
@@ -827,6 +1148,8 @@ let rollPhraseStart = 0;                 // 本句起点（存档 meta 用）
 let rollPhraseEchoId = null;               // 当前这句关联的复述批 id（没配上=null）
 const rollPhrase = [];                   // 本句的音符（归档缓冲；显示用 rollRects)
 let rollSinceSeq = 0;                    // /api/notes/log 游标（记账序号 seq）
+let srvClockOff = 0;                     // 服务端钟偏 ms（电平帧 f.t 实测，随帧修正）：
+                                         // 音符事件 t = e.t + srvClockOff，对端锚打歪也能自愈
 let rollLastEchoT = 0;                   // 已见过的 last.t（兜底去重）
 // 模型输出**按批**存：一次复述结果 = 一批 = 一份独立状态（音符、正在响的
 // 音、是否已存档）。卷帘右半屏可能同时叠着两批（旧批还没滑出窗、新批已经
@@ -835,15 +1158,31 @@ let rollLastEchoT = 0;                   // 已见过的 last.t（兜底去重�
 const rollPreds = [];                    // 批次（新的在后）
 const rollBatchIds = new Set();          // 已建批的 request_id（同一批可能从
                                          // SSE / 触发响应 / config 响应三条路进来）
-const ROLL_BATCH_RGB = [
-  '197,146,255',   // 紫（默认）
-  '150,190,255',   // 蓝
-  '255,160,215',   // 粉
-  '150,235,205',   // 青
-  '255,205,140',   // 橙
-  '180,230,130',   // 黄绿
-];                                            // 每批一色：叠着的几批要能分开看
-let rollBatchColorIdx = 0;                    // 配色单调递增（不因旧批出窗而撞色）
+// 图例颜色组：每组 3 色，MODEL 轨「音符配色」卡切换——批次在这 3 色上循环
+// （相邻叠批永远异色），卷帘批次条/区域框、图例 MODEL OUTPUT、键盘回弹
+// 高亮三处同组同色。默认组前 3 色 = 旧版 6 色调色板前 3 色，视觉延续。
+const ROLL_COLOR_GROUPS = [
+  { name: '霓虹', rgb: ['197,146,255', '150,190,255', '255,160,215'] },
+  { name: '青碧', rgb: ['150,235,205', '150,190,255', '180,230,130'] },
+  { name: '暖阳', rgb: ['255,205,140', '255,160,215', '180,230,130'] },
+  { name: '果糖', rgb: ['255,160,215', '150,235,205', '255,205,140'] },
+];
+let rollColorGroup = 0;                    // 当前组下标（localStorage 恢复，rcDDPaint 同步）
+let rollBatchColorIdx = 0;                 // 配色单调递增（不因旧批出窗而撞色）
+function rollGroupRGB(i) { return ROLL_COLOR_GROUPS[rollColorGroup].rgb[((i % 3) + 3) % 3]; }
+// 换组：卷帘里已有批次按各自建批时的循环位（colorIdx）整体换装，
+// 正在回弹的键盘高亮同换（modelNotes 条目记 ci），图例 3 色块同步。
+function rollColorGroupSet(gi) {
+  if (!(gi >= 0 && gi < ROLL_COLOR_GROUPS.length)) gi = 0;
+  rollColorGroup = gi;
+  try { localStorage.setItem(LS.rcolors, String(gi)); } catch (e) { /* ignore */ }
+  for (const b of rollPreds) if (b.colorIdx != null) b.rgb = rollGroupRGB(b.colorIdx);
+  for (const m of modelNotes.values())
+    for (const e of m.values())
+      if (e.ci != null) e.rgb = rollGroupRGB(e.ci);
+  applyActive();                           // 键盘高亮按新色重画
+  rcDDPaint();                             // 下拉主显示 + 图例 3 色块
+}
 let rollAutoGapMs = 700;                 // 停手判定：#echo-gap 下拉框驱动（复述开着时与服务端 auto_gap 同步）
 const rollSaveQ = [];                    // 保存中的句子排队（payload 在入队时抓好）
 let rollSaving = false;
@@ -1095,9 +1434,13 @@ function rollLogEvent(e) {
   // seq 游标去重：SSE 连上时的近史帧与之后的增量帧可能重叠（同一事件既在
   // 近史里、还躺在服务端的待推缓冲中），按 seq 跳过已见过的，避免"同音出现
   // 多个随流副本"
-  if (e.seq !== undefined && e.seq <= rollSinceSeq) return;
+  if (e.seq !== undefined && e.seq <= rollSinceSeq) {
+    console.log('[drop-seq]', 'ev.seq=', e.seq, 'cursor=', rollSinceSeq);
+    return;
+  }
   if (e.seq !== undefined) rollSinceSeq = e.seq;
-  const t = e.t * 1000, note = e.note;
+  // t 过钟偏修正：e.t 与帧头 f.t 同一把服务端尺子，加回实测偏移即得本机墙钟
+  const t = e.t * 1000 + srvClockOff, note = e.note;
   // 键盘按下状态分层记账（与卷轴绘制无关，旧事件也要记：加载重放靠它恢复
   // 各层最新状态；下面对"停止状态的迟到旧事件"的丢弃只影响画条，不影响层）
   if (e.port === 1 || e.port === 2) {
@@ -1109,7 +1452,11 @@ function rollLogEvent(e) {
   rollEnsureRange(note);
   // 停止状态下迟到的旧事件不开新句：它所属的那一句已经存过了（页面加载时
   // 会一次性拉回最近 10s 历史，不做"加载即存档"的意外行为）
-  if (!rollActive && t < Date.now() - (ROLL_IDLE_MS + 500)) return;
+  if (!rollActive && t < Date.now() - (ROLL_IDLE_MS + 500)) {
+    console.log('[drop-stale]', 'ev.t=', Math.round(t), 'now=', Date.now(),
+                'lag=', Math.round(Date.now() - t), 'seq=', e.seq);
+    return;
+  }
   if (e.on) {
     if (e.port === 3) {
       // 模型这一批的音：归属到**具体那一批**（按播放区间，见 rollBatchAt），
@@ -1270,12 +1617,14 @@ function rollBatchAdd(b) {
     tMin = Math.min(tMin, r.t0);
     tMax = Math.max(tMax, r.t1 === null ? r.t0 : r.t1);
   }
+  const ci = rollBatchColorIdx++;           // 组内循环位：换音符配色时旧批按位换装
   const batch = {
     id, t: b.t || 0, playT0: base,
     seconds: b.seconds || 0,
     notes, inNotes, playing: new Set(), saved: false, path: '',
     gap: b.gap || null,
-    rgb: ROLL_BATCH_RGB[(rollBatchColorIdx++) % ROLL_BATCH_RGB.length],
+    colorIdx: ci % 3,
+    rgb: rollGroupRGB(ci),
     // 实际发声区间：整批（这一批的输出从 now+lead 起整块回弹）。
     // 右缘 = 完整模型输出窗（模型帧同步、输出与输入等长 = seconds），
     // 不随音符收窄——空输出批也占满整窗，肉眼可见「模型什么都没出」。
@@ -1399,6 +1748,7 @@ function drawRoll() {
       now - rollListen.t1 > rollAutoGapMs) {
     rollListen.live = false;
     rollListen.submitT = now;
+    echoFire(now);   // 前端驱动复述：句边界此刻确定，马上提交（带窗口/rid）
   }
   if (rollActive) { rollNow = now; rollSweep(now); rollUpdate(now); }
   rollPendingSweep(now);   // 过了边界还在等关联复述批的句子：宽限到期就丢弃
@@ -1475,15 +1825,7 @@ async function press(note, vel) {
     // 切换/启动过程中按下的键会被服务端拒掉（防爆音），这属于正常情况：只记日志。
     // 真没音源时 VST 卡片的灯本来就是红的，不做任何自动补救。
     if (String(j.error).indexOf('尚未加载') >= 0) cardErr('vst', j.error);
-    else if (String(j.error).indexOf('音频未就绪') >= 0) {
-      // 流没起来（切驱动后/异常停止）：不提示的话用户只看到"按了没声、卷轴
-      // 也不出音"。驱动卡片亮一次错（3s 节流防连按刷屏）；流恢复后随
-      // 状态帧自动刷掉
-      if (Date.now() - lastNotReadyHint > 3000) {
-        lastNotReadyHint = Date.now();
-        cardErr('driver', 'note 被拒：音频未就绪（流未启动，详见服务端日志）');
-      }
-    } else console.warn('note on 被忽略:', j.error);
+    else console.warn('note on 被忽略:', j.error);
   }
 }
 
@@ -1502,6 +1844,7 @@ function panic() {
   modelNotes.clear();
   heldKeys.clear();
   pointerNote = null;
+  pointerNotes.clear();
   applyActive();
   // 卷轴侧不本地收尾：/api/notes/off 会让引擎按各音自己的 port 补 off
   // （_panic_notes），日志到了自然闭上，时间戳还是引擎的
@@ -1517,7 +1860,7 @@ function panic() {
 function syncNotesFromServer(byPort) {
   const nowPerf = performance.now(), nowWall = Date.now();
   const held = new Set(heldKeys.values());
-  if (pointerNote !== null) held.add(pointerNote);
+  for (const n of pointerNotes.values()) if (n !== null) held.add(n);
   let changed = false;
   for (const [port, layer, isLocal] of [[2, localNotes, true], [1, midiNotes, false]]) {
     const srv = new Set((byPort && byPort[String(port)]) || []);
@@ -1561,34 +1904,48 @@ function velFromPoint(e, key) {
   const ratio = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
   return 1 + Math.round(126 * ratio);
 }
+// 每根接触独立记账（pointerId -> note）：手机上多指按和弦、单指滑奏走同一套
+// 逻辑。pointerNote 保留 = 任意一根还在按的音，供旧的单指状态读取（初始 null）
+const pointerNotes = new Map();
 kb.addEventListener('pointerdown', e => {
   const key = e.target.closest('.wkey, .bkey');
   if (!key) return;
   e.preventDefault();
   kb.setPointerCapture(e.pointerId);
-  pointerNote = parseInt(key.dataset.note, 10);
-  press(pointerNote, velFromPoint(e, key));
+  const note = parseInt(key.dataset.note, 10);
+  pointerNotes.set(e.pointerId, note);
+  pointerNote = note;
+  press(note, velFromPoint(e, key));
 });
 kb.addEventListener('pointermove', e => {
-  if (pointerNote === null) return;
+  if (!pointerNotes.has(e.pointerId)) return;
+  const cur = pointerNotes.get(e.pointerId);
   const el = document.elementFromPoint(e.clientX, e.clientY);
   const key = el && el.closest ? el.closest('.wkey, .bkey') : null;
   const n = key ? parseInt(key.dataset.note, 10) : null;
-  if (n !== pointerNote) {
-    const old = pointerNote;
-    pointerNote = n;
-    release(old);
+  if (n !== cur) {
+    pointerNotes.set(e.pointerId, n);
+    release(cur);
     // 滑奏换键：每个新键按当时指针在它上面的高度取力度（按住期间同键
     // 内移动不重按，力度在按下瞬间定死）
-    if (n !== null) press(n, key ? velFromPoint(e, key) : undefined);
+    if (n !== null) { pointerNote = n; press(n, key ? velFromPoint(e, key) : undefined); }
   }
 });
-window.addEventListener('pointerup', () => {
-  if (pointerNote !== null) { release(pointerNote); pointerNote = null; }
-});
-window.addEventListener('pointercancel', () => {
-  if (pointerNote !== null) { release(pointerNote); pointerNote = null; }
-});
+function pointerDone(e) {
+  if (!pointerNotes.has(e.pointerId)) return;
+  const n = pointerNotes.get(e.pointerId);
+  pointerNotes.delete(e.pointerId);
+  if (n !== null) release(n);
+  pointerNote = pointerNotes.size ? pointerNotes.values().next().value : null;
+}
+window.addEventListener('pointerup', pointerDone);
+window.addEventListener('pointercancel', pointerDone);
+// 八度/琴键数量切换等场景：把所有还按着的指针音全部放掉
+function releasePointers() {
+  for (const n of pointerNotes.values()) if (n !== null) release(n);
+  pointerNotes.clear();
+  pointerNote = null;
+}
 
 // 计算机键盘
 window.addEventListener('keydown', e => {
@@ -1621,7 +1978,7 @@ function setOctave(v) {
   // 先放掉当前按住的音（基准变了，旧音符必须显式 off）
   heldKeys.forEach(n => release(n));
   heldKeys.clear();
-  if (pointerNote !== null) { release(pointerNote); pointerNote = null; }
+  releasePointers();
   $('octave').textContent = nv;
   localStorage.setItem(LS.oct, String(nv));
   buildKeyboard();
@@ -1651,7 +2008,7 @@ function applyKeySize(size, quiet) {
 $('keysize').onchange = () => {
   heldKeys.forEach(n => release(n));
   heldKeys.clear();
-  if (pointerNote !== null) { release(pointerNote); pointerNote = null; }
+  releasePointers();
   applyKeySize(+$('keysize').value, false);
 };
 
@@ -1674,25 +2031,26 @@ async function refreshDevices() {
   });
   const last = lsGet(LS.dev, '');
   if (last !== '' && sel.querySelector(`option[value="${last}"]`)) sel.value = last;
+  updateDevDDText();      // 自绘控件的显示区跟随选项与当前值
 }
 
 // 状态快照 -> 界面。服务端推送（SSE）与首次拉取共用这一条路径，页面不再轮询 /api/state
 function applySnapshot(j) {
   lastState = j;
+  // 状态帧到了 = 命令已收尾，但流可能刚重启、电平帧尚未恢复节奏（HAR 实测
+  // status 后 ~425ms 看门狗再次误判）：不清零，改为续 2s 宽限，等第一帧
+  // 电平到达（下面 onmessage 里）才真正解除。正常运行时 netBusyUntil=0 不受影响
+  if (netBusyUntil) netBusyUntil = performance.now() + NET_STATUS_GRACE;
   engineState = j.state;
   if (j.driver && j.driver.name) {
-    $('i-driver').textContent = j.driver.name;
     $('i-sr').textContent = j.driver.sample_rate + ' Hz / ' + j.driver.buffer_size;
   } else {
-    $('i-driver').textContent = '-';
     $('i-sr').textContent = '-';
   }
   if (j.vst && j.vst.name) {
-    $('i-vst').textContent = j.vst.name + (j.vst.is_synth ? ' (VSTi)' : '');
+    rememberVstName(j.vst.path, j.vst.name, j.vst.is_synth);   // 真名入缓存，下拉同步改名
     ensurePrograms(j.vst);   // 会话复用/随设备加载的音源：这里才第一次拿到 programs
   } else {
-    $('i-vst').textContent = '-';
-    $('i-program').textContent = '';    // 没音源了，音色小字也清掉
     if (programsFor !== null) {         // 音源没了：音色下拉框归位
       programsFor = null;
       const sel = $('programs');
@@ -1701,13 +2059,13 @@ function applySnapshot(j) {
     }
   }
   vstLoaded = !!(j.vst && j.vst.name);   // 切换设备时用于决定是否恢复音源
-  // MODEL 槽卡片：名称 + 换模型失败/双实例提醒等附属信息
+  // MODEL 槽卡片：换模型失败/双实例提醒等附属信息（名称本身看下拉框）
   const v2 = j.vst2 || {};
   vst2Loaded = !!v2.name;
-  $('i-vst2').textContent = v2.name ? (v2.name + (v2.is_synth ? ' (VSTi)' : '')) : '未加载';
+  if (v2.name) rememberVstName(v2.path, v2.name, v2.is_synth);
   $('i-vst2-sub').textContent = v2.name
     ? [v2.error ? ('出错: ' + v2.error) : '', v2.warn || ''].filter(Boolean).join(' · ')
-    : '下拉框选择即加载';
+    : '未加载';
   if (j.mixer) paintMixer(j.mixer);
   // MIDI 绑定在会话+槽位上：服务端已无某路 MIDI（会话过期）或已换成别的设备
   // （被其他页面抢占）时，那一路的下拉框归位，避免界面显示与实际持有者不符
@@ -1719,6 +2077,7 @@ function applySnapshot(j) {
       // 首次接入成功前不下结论：那时服务端本来就可能还没有 MIDI
       if (midiOpenedSlots.has(slot) && mine !== '' && srvIdx !== mine) {
         $(sel).value = '';
+        (slot === 0 ? updateMidiDDText : updateMidi2DDText)();   // 显示区跟着归位
         if (!midiLostNotified) {
           midiLostNotified = true;
           setCard(card, srvIdx === '' ? 'idle' : 'err',
@@ -1729,8 +2088,6 @@ function applySnapshot(j) {
       }
     }
   }
-  $('i-midi').textContent = (j.midi && j.midi.name) ? j.midi.name : '-';
-  $('i-midi2').textContent = (j.midi2 && j.midi2.name) ? j.midi2.name : '-';
   // 服务端按 port 活动音兜底校正（SSE 每帧已在同步，这里防丢帧/防 stuck）
   syncNotesFromServer(j.active_by_port || {});
   updateCards();   // 每张卡片的状态灯都按真实快照刷新
@@ -1746,7 +2103,7 @@ function updateCards() {
   const vname = (j.vst && j.vst.name) || '';
   refreshCard('vst', vname ? (j.vst.error ? 'err' : 'ok') : (wantVst ? 'err' : 'idle'),
               vname ? vname : (wantVst ? '音源未加载' : '未选择音源'));
-  // MODEL 槽：没选（wantVst2 空）算正常空槽，选了没加载才算问题
+  // MODEL 槽：选了没加载才算问题（wantVst2 空仅发生在没有可选插件时）
   // （warn 只是提醒如双实例 CPU 开销，不算错，副标题里已显示）
   const v2name = (j.vst2 && j.vst2.name) || '';
   refreshCard('vst2', v2name ? (j.vst2.error ? 'err' : 'ok')
@@ -1782,24 +2139,18 @@ async function doConnect() {
   const i = +$('devices').value;
   // 服务端 open 只拆驱动：音源实例与 MIDI 都保留（不会 effClose）
   const restorePath = wantVst;
-  const j = await post('/api/open', { index: i }, 45000);
+  const j = await post('/api/open', { index: i });
   if (!j.ok) { cardErr('driver', '连接失败: ' + j.error); return false; }
   localStorage.setItem(LS.dev, String(i));
   setCard('driver', 'ok', '已连接 ' + j.driver.name);
-  // 切换前流在跑的话服务端已自动重启（open 响应带 restart）；失败要让
-  // 用户看见，否则切完"无声 + 卷轴不出音"还以为没切成功
-  if (j.restart && !j.restart.ok) {
-    cardErr('driver', '已连接，但自动重启音频流失败: ' + (j.restart.error || ''));
-  }
   await refreshState();
-  // 注意：加载阶段（bootstrap）只 open 不 start —— 用户还没确认进入，别占着
-  // 驱动开流；/api/start 挪到了 enterApp()（确认进入后才启动音频流）。
-  // 应用内切换由下面的兜底负责（服务端只对"切换前在跑"的情况自动重启）。
+  // 注意：这里只 open 不 start —— 用户还没确认进入，别占着驱动开流；
+  // /api/start 挪到了 enterApp()（确认进入后才启动音频流）
   // 正常情况下音源随设备切换原地保留（服务端只造 mains off + 按新参数重启），
   // 这里只在确实缺失时补加载（vst_load 在 running 时会自动 start）
   if (restorePath && !vstLoaded) {
     setCard('vst', 'busy', '正在加载音源');
-    const v = await post('/api/vst/load', { path: restorePath, slot: 0 }, 180000);
+    const v = await post('/api/vst/load', { path: restorePath, slot: 0 });
     if (v.ok) {
       setCard('vst', 'ok', '已加载音源: ' + v.vst.name);
       buildPrograms(v.vst);
@@ -1811,17 +2162,10 @@ async function doConnect() {
   // MODEL 槽同样补加载（两路互不影响，谁缺补谁）
   if (wantVst2 && !vst2Loaded) {
     setCard('vst2', 'busy', '正在加载 MODEL 槽音源');
-    const v = await post('/api/vst/load', { path: wantVst2, slot: 1 }, 180000);
+    const v = await post('/api/vst/load', { path: wantVst2, slot: 1 });
     if (v.ok) setCard('vst2', 'ok', '已加载音源: ' + v.vst.name);
     else cardErr('vst2', 'MODEL 槽加载失败: ' + v.error);
     await refreshState();
-  }
-  // 应用内切换的兜底：切换前流本来就没起来时（异常停止/更早的失败），
-  // 切完顺手拉起——state 停在 open 的话 note_on 全被"音频未就绪"拒掉
-  if (appEntered && engineState !== 'running') {
-    const s = await post('/api/start', { capture: false }, 45000);
-    if (!s.ok) cardErr('driver', '启动失败: ' + s.error);
-    else engineState = s.state || 'running';
   }
   return true;
 }
@@ -1854,7 +2198,7 @@ async function runCardAction(act) {
       $('mv-msg').textContent = '当前模型加载失败，请选择其他模型';
       mvOpen();
     } else {
-      const r = await post('/api/echo/model', { action: 'load', warmup: true }, 180000);
+      const r = await post('/api/echo/model', { action: 'load', warmup: true });
       if (!r || !r.ok) {
         $('mv-msg').textContent = '加载失败: ' + ((r && r.error) || '未知原因');
         mvOpen();
@@ -1862,8 +2206,13 @@ async function runCardAction(act) {
     }
   }
 }
-document.querySelectorAll('.info .cell[data-act]').forEach(el => {
-  el.addEventListener('click', () => { runCardAction(el.dataset.act); });
+document.querySelectorAll('[data-act]').forEach(el => {
+  el.addEventListener('click', e => {
+    // strip 化后卡片内嵌了下拉/按钮/自绘 .dd 控件：控件自己消化点击（.dd 的
+    // 左/右分区各有专属动作），不冒泡成卡片动作
+    if (el.classList.contains('cell') && e.target.closest('select, input, button, .dd')) return;
+    runCardAction(el.dataset.act);
+  });
 });
 
 // ---------------- VST（双槽：0=USER 用户弹奏，1=MODEL 复述回弹） ----------------
@@ -1876,7 +2225,7 @@ async function refreshVstList() {
   plugins.forEach(p => {
     const o = document.createElement('option');
     o.value = p.path;
-    o.textContent = p.name;
+    o.textContent = vstDisplay(p.path, p.name);
     sel0.appendChild(o);
   });
   if (!plugins.length) {
@@ -1891,14 +2240,14 @@ async function refreshVstList() {
   if (choice && sel0.querySelector(`option[value="${CSS.escape(choice)}"]`)) {
     sel0.value = choice;
   }
-  // MODEL 槽：首项空 = 不加载（复述走 USER 槽）；只在记住过时才预选——
-  // MODEL 槽不自动加载（省 CPU，且大多数时候复述跟着 USER 槽音色走就行）
+  // MODEL 槽：与 USER 槽同一口径——无「不加载」空项，默认选中第一个（记住过
+  // 的优先），bootstrap 据此自动加载；只有没有可选插件时才空着（复述回落 USER 槽）
   const sel1 = $('vstlist2');
-  sel1.innerHTML = '<option value="">（MODEL 槽：不加载）</option>';
+  sel1.innerHTML = '';
   plugins.forEach(p => {
     const o = document.createElement('option');
     o.value = p.path;
-    o.textContent = p.name;
+    o.textContent = vstDisplay(p.path, p.name);
     sel1.appendChild(o);
   });
   if (!plugins.length) {
@@ -1907,10 +2256,12 @@ async function refreshVstList() {
     o.textContent = '（未找到 VST 目录/插件）';
     sel1.appendChild(o);
   }
-  const pref1 = lsGet(LS.vst2, '');
-  if (pref1 && sel1.querySelector(`option[value="${CSS.escape(pref1)}"]`)) {
-    sel1.value = pref1;
+  const choice1 = pickVst(lsGet(LS.vst2, ''), plugins);
+  if (choice1 && sel1.querySelector(`option[value="${CSS.escape(choice1)}"]`)) {
+    sel1.value = choice1;
   }
+  updateVstDDText();     // 自绘音源控件的显示区跟随选项与当前值
+  updateVst2DDText();
 }
 
 async function doVstLoad(slot = 0) {
@@ -1919,7 +2270,7 @@ async function doVstLoad(slot = 0) {
   const path = sel.value;
   if (!path) { cardErr(card, '未选择 VST 插件'); return false; }
   setCard(card, 'busy', '正在加载 VST');
-  const j = await post('/api/vst/load', { path, slot }, 180000);
+  const j = await post('/api/vst/load', { path, slot });
   if (!j.ok) { cardErr(card, 'VST 加载失败: ' + j.error); return false; }
   localStorage.setItem(slot ? LS.vst2 : LS.vst, path);
   if (slot) wantVst2 = path; else wantVst = path;   // 切设备后按它补加载
@@ -1954,6 +2305,8 @@ async function refreshMidiList() {
     const pick = pickMidi(lsGet(cfg.lsIdx, ''), lsGet(cfg.lsName, ''), devs);
     if (pick !== '' && sel.querySelector(`option[value="${pick}"]`)) sel.value = pick;
   }
+  updateMidiDDText();     // 自绘控件的显示区跟随选项与当前值
+  updateMidi2DDText();
 }
 
 async function doMidiOpen(slot, auto) {
@@ -1973,11 +2326,11 @@ async function doMidiOpen(slot, auto) {
 }
 
 // ---------------- 下拉选项即操作："关旧的、开新的" ----------------
-// 设备：换设备 -> 服务端 open 内部先 close 旧驱动 -> 开新驱动（切换前流在跑
-// 则自动重启流）-> 音源/MIDI 原地保留；缺失的由 doConnect 兜底补加载/补 start
+// 设备：换设备 -> 服务端 open 内部先 close 旧驱动 -> 开新驱动+启动+恢复音源
 $('devices').onchange = async () => {
   const v = $('devices').value;
   localStorage.setItem(LS.dev, v);
+  updateDevDDText();              // 显示区立即跟随选择
   if (v === '') return;
   panic();                        // 先息音，避免旧驱动上留残音
   const opt = $('devices').selectedOptions[0];
@@ -1990,24 +2343,17 @@ $('vstlist').onchange = async () => {
   const path = $('vstlist').value;
   if (!path) return;              // （未找到插件）占位：没有可加载的
   localStorage.setItem(LS.vst, path);
+  updateVstDDText();              // 显示区立即跟随选择（真名等状态帧回填）
   panic();
   await doVstLoad(0);
 };
 
-// MODEL 槽音源：选空项 = 卸载（复述回落到 USER 槽）
+// MODEL 槽音源：换选即加载（没有「不加载」项——要独立回弹音色就选，不要就不动它）
 $('vstlist2').onchange = async () => {
   const path = $('vstlist2').value;
-  if (!path) {
-    localStorage.removeItem(LS.vst2);
-    wantVst2 = '';
-    panic();
-    setCard('vst2', 'busy', '正在卸载 MODEL 槽音源');
-    const j = await post('/api/vst/unload', { slot: 1 });
-    if (!j.ok) cardErr('vst2', 'MODEL 槽卸载失败: ' + j.error);
-    await refreshState();
-    return;
-  }
+  if (!path) return;              // （未找到插件）占位：没有可加载的
   localStorage.setItem(LS.vst2, path);
+  updateVst2DDText();             // 显示区立即跟随选择（真名等状态帧回填）
   panic();
   await doVstLoad(1);
 };
@@ -2018,6 +2364,7 @@ MIDI_SLOTS.forEach(({ slot, sel, lsIdx }) => {
     const idx = $(sel).value;
     if (idx === '') return;         // （未检测到设备）占位
     localStorage.setItem(lsIdx, idx);
+    (slot === 0 ? updateMidiDDText : updateMidi2DDText)();   // 显示区立即跟随选择
     panic();
     midiBusy = true;          // 期间刷新状态不要把下拉框重置掉
     try {
@@ -2055,9 +2402,6 @@ function buildPrograms(v) {
   const key = LS.prog + v.path;
   const last = lsGet(key, '');
   if (last !== '' && sel.querySelector(`option[value="${last}"]`)) sel.value = last;
-  // 音色不单独占卡片：插件支持音色时，把当前选中的名字并进 VST 卡片小字
-  const cur = sel.selectedOptions && sel.selectedOptions[0];
-  $('i-program').textContent = (v.programs || []).length && cur ? cur.textContent : '';
   sel.dataset.prev = sel.value;
   programsFor = v.path || v.name || '';
 }
@@ -2067,14 +2411,86 @@ $('programs').onchange = async e => {
   const j = await post('/api/vst/program', { index: +idx });
   if (j.ok) {
     localStorage.setItem(LS.prog + (lsGet(LS.vst, '')), idx);
-    const o = sel.selectedOptions && sel.selectedOptions[0];
-    $('i-program').textContent = o ? o.textContent : '';
   } else {
     sel.value = prev;                    // 切换失败：弹回原音色
     console.warn('切换音色失败:', j.error);
   }
   sel.dataset.prev = sel.value;
 };
+
+// ---------------- 卡片自绘控件（共用工厂）：[当前值 | ▼] ----------------
+// ckpt/音源/MIDI/驱动各卡统一用这一套 .dd 结构：
+//   点左边（显示区）= 该卡的"设置"动作（开窗口 / 插件界面 / 重扫接入 / ASIO 面板）；
+//   点右边箭头 = 真下拉列出选项，选择即走 select 原有 onchange 加载链路。
+// select（display:none）仍是状态源——选项由各 refresh* 维护、偏好与加载
+// 链路在各自 onchange 里，这里只读它并派发 change。音色（programs）不再有
+// 界面：Kontakt 类插件的音色库本就走插件界面加载，select 留着仅作状态源。
+// 全部自绘下拉（.dd，含 echo-dd）同屏只开一个：开新的先收其它的。
+// 箭头点击 stopPropagation 挡掉了各自的"点外关闭"，互斥要在这里显式做。
+function ddCloseOthers(exceptId) {
+  for (const el of document.querySelectorAll('.dd.open')) {
+    if (el.id !== exceptId) el.classList.remove('open');
+  }
+}
+// .dd-main 的值可选中复制后，拖选/双击选词的收尾 click 不能再当成"点左边开
+// 窗口"：本次点击的落点在非折叠选区内 = 是选择操作，让位
+function clickAfterSel(e) {
+  const s = window.getSelection();
+  return !!(s && !s.isCollapsed && e.target && s.containsNode(e.target, true));
+}
+function wireDD(ddId, selId, mainAct, emptyText) {
+  const main = $(ddId + '-main'), arrow = $(ddId + '-arrow');
+  const list = $(ddId + '-list'), sel = $(selId);
+  const close = () => $(ddId).classList.remove('open');
+  const updateText = () => {
+    const opt = sel.selectedOptions[0];
+    $(ddId + '-item').textContent = opt ? opt.textContent : emptyText;
+  };
+  main.addEventListener('click', e => {
+    if (clickAfterSel(e)) return;    // 拖选收尾：别开窗口
+    if ($(ddId).classList.contains('open')) close();   // 展开中点左边：动作照走，下拉收起
+    runCardAction(mainAct);
+  });
+  arrow.addEventListener('click', e => {
+    e.stopPropagation();                     // 别冒泡到 document 的"点外关闭"
+    const dd = $(ddId);
+    if (dd.classList.contains('open')) { close(); return; }
+    ddCloseOthers(ddId);                     // 开这个之前收起别的下拉
+    list.innerHTML = '';
+    for (const o of sel.options) {
+      const d = document.createElement('div');
+      d.className = 'dd-item' + (o.value === '' ? ' dis' : '') +
+                    (o.selected && o.value !== '' ? ' cur' : '');
+      d.textContent = o.textContent;
+      if (o.value !== '') {
+        d.onclick = () => {
+          close();
+          if (o.value !== sel.value) {
+            sel.value = o.value;
+            sel.dispatchEvent(new Event('change'));   // 复用 select 的加载链路
+          }
+        };
+      }
+      list.appendChild(d);
+    }
+    if (!sel.options.length) {
+      const d = document.createElement('div');
+      d.className = 'dd-item dis';
+      d.textContent = emptyText;
+      list.appendChild(d);
+    }
+    dd.classList.add('open');
+  });
+  document.addEventListener('click', e => {
+    if (!e.target.closest || !e.target.closest('#' + ddId)) close();
+  });
+  return updateText;
+}
+const updateVstDDText = wireDD('vst-dd', 'vstlist', 'editor', '（音源）');
+const updateVst2DDText = wireDD('vst2-dd', 'vstlist2', 'editor2', '（音源）');
+const updateMidiDDText = wireDD('midi-dd', 'midilist', 'midi', '（未接入）');
+const updateMidi2DDText = wireDD('midi2-dd', 'midilist2', 'midi2', '（未接入）');
+const updateDevDDText = wireDD('dev-dd', 'devices', 'panel', '（未选择设备）');
 
 // ---------------- 电平（SSE） ----------------
 // 断流遮罩：电平/状态全靠 /api/stream 推，断了页面会"看着正常但什么都不动"，
@@ -2084,11 +2500,31 @@ let netDown = false;     // 已判定断开：遮罩挂着的期间不做任何�
 let netES = null;        // 当前 EventSource（断了要 close，浏览器才会停止 retry）
 let srvSid = '';         // 服务端下发的会话标识（首帧带）
 let streamStarted = false;  // 本条流是否已收到过帧（看门狗只在收到帧后才计时判死）
+let frameCount = 0;      // 本条流累计收到的帧数：断流时对账"断在第几帧"
+
+function nowStr() {  // 本地时间带毫秒：与服务端 logs/server.log 的 asctime 对时用
+  const d = new Date();
+  return d.toLocaleTimeString('zh-CN', { hour12: false }) + '.' +
+    String(d.getMilliseconds()).padStart(3, '0');
+}
 
 function showNetMask(msg) {
   if (msg && $('netmsg').textContent !== msg) $('netmsg').textContent = msg;
   if (netDown) return;
   netDown = true;
+  // 断开诊断：每次盖遮罩必打一条（来源=msg 文本本身），并附判定证据——
+  // EventSource 状态、距上帧间隔、引擎状态、busy 豁免窗余量、会话 id、
+  // 是否后台页，与服务端 'SSE 退出' 逐条对账
+  const gapMs = lastFrameAt ? Math.round(performance.now() - lastFrameAt) : -1;
+  const limitMs = (lastState && lastState.state === 'running') ? FRAME_GAP_RUNNING : FRAME_GAP_IDLE;
+  console.warn('[net-down]', msg,
+    '| readyState=', netES ? netES.readyState : '(null)',
+    '| 距上帧=', gapMs, 'ms / 限', limitMs, 'ms',
+    '| 已收帧=', frameCount, '（第', frameCount + 1, '帧未到）',
+    '| engine=', (lastState && lastState.state) || '-',
+    '| busy剩=', Math.max(0, Math.round(netBusyUntil - performance.now())), 'ms',
+    '| sid=', srvSid || '-',
+    '| hidden=', document.hidden, '@', nowStr());
   // 关掉自动重连：EventSource 默认会一直 retry，这里必须掐掉——
   // 否则用户没点之前它自己连上了，遮罩撤掉，页面却还是半死的旧状态。
   if (netES) {
@@ -2105,11 +2541,23 @@ $('btn-retry').onclick = () => reconnect();   // 重走加载流程，不刷新�
 // 几十秒都可能毫无反应）。判据就是帧间隔：
 //   引擎在跑 -> 电平帧约 11ms 一帧，>400ms 没帧 = 已经死了（约 35 帧的量，不会误判）
 //   引擎空闲 -> 服务端每 0.5s 推一个 ping 数据帧，>1.2s 没帧 = 已经死了
-const FRAME_GAP_RUNNING = 400, FRAME_GAP_IDLE = 1200;
+// 调试期（断流排查）放宽到 5s：两档同值，先看断流能不能自愈/后续帧啥样，
+// 别让看门狗 0.4s 就盖遮罩打断现场；定位完改回 400/1200
+const FRAME_GAP_RUNNING = 5000, FRAME_GAP_IDLE = 5000;
+// 引擎长命令（切驱动/关驱动/停流/重配）开工时推 busy 帧：执行期间电平帧
+// 断档属预期，看门狗在窗内不判死（否则 500ms 心跳喂不满 running 态的
+// 400ms 门限，切 ASIO 必弹「连接已断开」）。收尾状态帧把豁免续 2s（流刚
+// 重启、电平帧未续上时防二次误判），第一帧电平到达才真正解除（onmessage
+// 清零）；命令卡死超窗则恢复判定——窗宽盖住最长的引擎
+// 命令即可（open 含拆驱动 + 自动重启流）
+const NET_BUSY_GRACE = 20000;
+const NET_STATUS_GRACE = 2000;   // busy 后收尾状态帧的续宽：盖住流重启到电平帧续上的间隙
+let netBusyUntil = 0;
 let lastFrameAt = 0;
 setInterval(() => {
   // 后台标签页不判定：浏览器会节流/冻结后台页，帧间隔没有意义；回来时重新起算
   if (!streamStarted || !lastFrameAt || netDown || document.hidden) return;
+  if (performance.now() < netBusyUntil) return;   // 引擎忙窗：500ms 心跳足证活着
   const gap = performance.now() - lastFrameAt;
   const limit = (lastState && lastState.state === 'running') ? FRAME_GAP_RUNNING : FRAME_GAP_IDLE;
   if (gap > limit) showNetMask('SSE disconnected.');
@@ -2118,18 +2566,48 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) lastFrameAt = performance.now();   // 回到前台重新计时
 });
 
+// 临时调试：任何未捕获异常都打出来（渲染路径被异常中断时定位用）
+window.addEventListener('error', e =>
+  console.error('[page-err]', e.message, '@line', e.lineno, e.error || ''));
+
 function connectSSE() {
   if (netES) {                         // 重连时先把上一条收掉，别留两个流
+    console.warn('[sse-close]', 'connectSSE：主动关闭旧 EventSource'
+      + '（readyState=' + netES.readyState + '）@', nowStr());
     try { netES.close(); } catch (e) { /* ignore */ }
     netES = null;
   }
   lastFrameAt = performance.now();     // 从"开始连"算起，超时同样算挂
+  frameCount = 0;                      // 帧号按本条流从 0 计
   const es = netES = new EventSource('/api/stream');
-  es.onopen = () => { lastFrameAt = performance.now(); };
+  // loading item 收尾：首帧到达（任意帧含 ping）= 流启动成功打勾；
+  // 失败/5s 超时也要落 warn 放行（断线遮罩接管），别把加载流程卡死在这
+  let ssoTimer = 0;
+  const stepDone = (ok, note) => {
+    clearTimeout(ssoTimer);
+    setStep('stream', ok ? 'done' : 'warn', note || '');
+  };
+  ssoTimer = setTimeout(() => { if (!streamStarted) stepDone(false, '超时'); }, 5000);
+  es.onopen = () => {
+    console.info('[sse-open]', 'EventSource 已连上 @', nowStr());
+    lastFrameAt = performance.now();
+  };
   es.onmessage = e => {
+    const first = !streamStarted;      // 首帧判定（置位前）
     streamStarted = true;
+    if (first) stepDone(true, '');     // loading item：首帧到达 = 事件流启动完成
+    frameCount++;
     const f = JSON.parse(e.data);
-    lastFrameAt = performance.now();   // 任何一帧（含 ping）都算"流还活着"
+    const nowMs = performance.now();
+    if (lastFrameAt) {
+      const g = Math.round(nowMs - lastFrameAt);
+      // 90Hz 电平流里正常帧距 ~11ms：单帧迟到 >200ms 必然异常（页面主线程
+      // 卡顿也会造成回调延迟，但那同样是要抓的现象）。只在恢复后的第一帧
+      // 打一条，不会刷屏
+      if (g > 200) console.warn('[frame-lag]', '第', frameCount, '帧迟到：距上帧',
+        g, 'ms @', nowStr());
+    }
+    lastFrameAt = nowMs;               // 任何一帧（含 ping）都算"流还活着"
     if (f.session !== undefined) {      // 首帧带会话标识：换了 = 旧会话已被回收
       if (srvSid && f.session !== srvSid) {
         showNetMask('会话已结束（或服务已重启），请重新连接。');
@@ -2141,6 +2619,12 @@ function connectSSE() {
     if (netDown) return;         // 已断开：别再用旧数据刷新界面
     // 状态帧（kind === 'state'）：服务端在所有状态变更点主动推，前端不轮询 /api/state
     if (f.kind === 'state') { applySnapshot(f); return; }
+    // busy 帧：引擎开始执行会停音频的长命令（切设备/关驱动/停流/驱动侧
+    // 重配），期间电平帧断档是预期——给看门狗挂豁免窗，别弹「连接已断开」
+    if (f.kind === 'busy') {
+      netBusyUntil = performance.now() + NET_BUSY_GRACE;
+      return;
+    }
     // 按键日志：连上时的近史帧（kind='log'）与之后电平帧里的增量同一格式，
     // 统一在这里处理（rollLogEvent 内部按 seq 游标去重）
     if (Array.isArray(f.log)) {
@@ -2175,11 +2659,29 @@ function connectSSE() {
     }
     // 电平帧（约 11ms）同时带按 port 的当前活动音：MIDI 输入的琴键高亮
     // 接近零延迟；分层对账只动自己层，不牵连别的层还在响的同名音
-    if (f.notes_by_port) syncNotesFromServer(f.notes_by_port);
-    if (f.rms || f.out_peak) latest = f;
+    if (f.notes_by_port) {
+      if (Object.keys(f.notes_by_port).length) {
+        console.log('[notes]', JSON.stringify(f.notes_by_port), 'log:', (f.log || []).length);
+      }
+      syncNotesFromServer(f.notes_by_port);
+    }
+    if (f.rms || f.out_peak || f.slot_peak || f.rec_peak != null) {
+      latest = f;
+      netBusyUntil = 0;   // 电平帧续上了 = 流真的在跑，看门狗恢复满灵敏度
+      // 时钟偏移随帧修正：f.t 是服务端发帧时的墙钟（time.time()），与本地
+      // Date.now() 的差就是服务端钟偏。音符事件的时间戳（log 里的 e.t）与
+      // f.t 同一把尺子，卷轴记 t 时统一加回偏移——服务端锚打歪（如切驱动
+      // 后 tw 落后）也不再影响渲染，自愈于每帧
+      if (typeof f.t === 'number') srvClockOff = f.t * 1000 - Date.now();
+    }
   };
   es.onerror = () => {
     streamStarted = false;
+    // 事件源报错打点：readyState 0=CONNECTING（浏览器还想重试），
+    // 2=CLOSED（连接已被彻底终止）。这里主动关流 + 盖遮罩。
+    console.warn('[sse-error]', 'EventSource error | readyState=',
+      es.readyState, '(0=CONNECTING,2=CLOSED)', '@', nowStr());
+    if (!streamStarted) stepDone(false, '连接失败');   // 还在 loading 期：步骤条记失败
     // 任何 error 都直接判定断开（不再让浏览器悄悄重连），交给用户点按钮。
     showNetMask(es.readyState === EventSource.CLOSED
       ? '与服务的实时连接已断开（服务没起来或端口不通）。'
@@ -2191,26 +2693,40 @@ let ticking = false;      // 电平动画只跑一个 rAF 循环（重连会再�
 const FALL_G = 1.8;       // 峰值标记的自由落体加速度（刻度/秒²，满刻度 = 1）
 let lastTickAt = 0;
 
+// 垂直电平表（DAW strip 式，底绿→顶红、白线=峰值标记）：
+// 0/1 = MASTER L/R（推子后）；2/3 = USER L/R；4/5 = MODEL L/R。
+// 三卡同构：每卡 LR 两表 + 推子。槽内信号是单峰（slot_peak 每槽一个值），
+// USER/MODEL 的 L/R 两表同值显示——信号本身进 MASTER 后双声道同响。
+// 需要电平帧带 slot_peak（旧 server 没有该字段时表停在底部，不影响其余功能）
+const VMETERS = [['of0', 'op0'], ['of1', 'op1'],
+                 ['sf0', 'sp0'], ['sf0r', 'sp0r'],
+                 ['sf1', 'sp1'], ['sf1r', 'sp1r']];
+const vHold = [0, 0, 0, 0, 0, 0], vVel = [0, 0, 0, 0, 0, 0];
+function paintVMeter(i, pk, dt) {
+  const fill = $(VMETERS[i][0]);
+  if (!fill) return;
+  const pos = dbPos(pk || 0);
+  if (pos >= vHold[i]) { vHold[i] = pos; vVel[i] = 0; }
+  else {                    // 自由落体：v += g·dt，位置 -= v·dt（越落越快）
+    vVel[i] += FALL_G * dt;
+    vHold[i] = Math.max(pos, vHold[i] - vVel[i] * dt);
+  }
+  fill.style.clipPath = 'inset(' + (100 - pos * 100).toFixed(1) + '% 0 0 0)';
+  $(VMETERS[i][1]).style.top = 'calc(' + ((1 - vHold[i]) * 100).toFixed(1) + '% - 1px)';
+}
+
 function tick(ts) {
   const now = ts || performance.now();
   const dt = lastTickAt ? Math.min(0.1, (now - lastTickAt) / 1000) : 0;  // 后台切回来别让 dt 爆掉
   lastTickAt = now;
   if (latest) {
-    for (let i = 0; i < 2; i++) {
-      const pk = (latest.out_peak && latest.out_peak[i]) || 0;
-      const pos = dbPos(pk);      // 条和数字都直接吃实时值：不做保持、不做平滑
-      if (pos >= outHold[i]) {    // 新高：标记顶到峰值，速度清零
-        outHold[i] = pos;
-        outVel[i] = 0;
-      } else {                    // 自由落体：v += g·dt，位置 -= v·dt（越落越快）
-        outVel[i] += FALL_G * dt;
-        outHold[i] = Math.max(pos, outHold[i] - outVel[i] * dt);
-      }
-      $('of' + i).style.clipPath =
-        'inset(0 ' + (100 - pos * 100).toFixed(1) + '% 0 0)';   // 裁右边，染色固定在轨道上
-      $('op' + i).style.left = 'calc(' + (outHold[i] * 100).toFixed(1) + '% - 2px)';
-      const d = db(pk);
-      $('od' + i).textContent = isFinite(d) ? d.toFixed(1) + ' dB' : '-inf dB';
+    paintVMeter(0, (latest.out_peak || [])[0], dt);   // MASTER L/R（推子后）
+    paintVMeter(1, (latest.out_peak || [])[1], dt);
+    if (latest.slot_peak) {                            // 直出（推子前）
+      paintVMeter(2, latest.slot_peak[0], dt);         // USER L/R（槽内单峰，两表同值）
+      paintVMeter(3, latest.slot_peak[0], dt);
+      paintVMeter(4, latest.slot_peak[1], dt);         // MODEL L/R（同上）
+      paintVMeter(5, latest.slot_peak[1], dt);
     }
   }
   drawRoll();       // MIDI 时间线（渲染位置居中，随传输推进）
@@ -2224,9 +2740,13 @@ const LOAD_STEPS = [
   ['vst', '加载 VST 音源'],
   ['midi', '接入 MIDI 输入'],
   ['echo', '加载 LLM 复述模型'],
+  ['stream', '事件流初帧确认'],
 ];
-// 可选步骤：失败不阻挡进入（比如用没装 torch 的 Python 启动 server）
-const OPTIONAL_STEPS = new Set(['echo']);
+// 可选步骤：失败不阻挡进入（比如用没装 torch 的 Python 启动 server）。
+// stream 也在其中：它的启动排在 bootstrap 的"未全绿"检查之后（enterApp 里），
+// 到达检查点时必然未 done——不放进来会被误判成失败挡住进入；它自己的
+// 成败在 enterApp 里落到步骤条上，失败由断线遮罩接管（可点重连）
+const OPTIONAL_STEPS = new Set(['echo', 'stream']);
 function renderSteps() {
   $('steps').innerHTML = LOAD_STEPS.map(([id, txt]) =>
     `<div class="step" id="step-${id}"><span class="ico"></span>` +
@@ -2273,10 +2793,17 @@ $('btn-retry-load').onclick = () => reconnect();  // 重试 = 整条加载流程
 // 阶段 3（并行）：加载音源 + 接入 MIDI。
 async function bootstrap() {
   renderSteps();
+  setStep('stream', 'active');   // 事件流项从 loading 一开始就转圈：它的启动动作
+                                 // 在 enterApp（最后一步）才发生，不提前点亮的话
+                                 // 它会暗着排几秒队，观感像"这项漏了"
   $('octave').textContent = lsGet(LS.oct, '4');
   $('velocity').value = lsGet(LS.vel, '100');
   $('velocity-val').textContent = $('velocity').value;
-  applyKeySize(lsGet(LS.size, '61'), true);   // 恢复上次琴键数量（内部会 buildKeyboard）
+  // 恢复上次琴键数量；从未选过且屏幕窄（手机）默认 25 键——61 键在 360px
+  // 宽度上白键只有 4px，没法点。选过就以用户选择为准（内部会 buildKeyboard）
+  const savedSize = localStorage.getItem(LS.size);
+  applyKeySize(savedSize === null && window.innerWidth <= 760 ? '25'
+               : (savedSize === null ? '61' : savedSize), true);
   // 复述参数（卷帘长度/停手判定）也和力度/琴键一样记住选择（默认值见
   // HTML 里的 selected 项）；存的值万一不在选项里（以后改过档位）就保持
   // 默认，别把下拉置空。卷帘长度是纯视图，不发服务端
@@ -2288,7 +2815,7 @@ async function bootstrap() {
 
   // 用户期望的音源先就位：doConnect 切驱动后要靠它恢复音源
   wantVst = vstPref();
-  wantVst2 = lsGet(LS.vst2, '');   // MODEL 槽：记住过才恢复，没记过就空着
+  wantVst2 = lsGet(LS.vst2, '');   // MODEL 槽偏好先就位；默认值随后由下拉补齐（见下）
 
   // 混音台：引擎内存里没有跨重启的状态，刷新/server 重启后按本地存档恢复
   // （发给服务端 + 状态帧回显到 UI；没存过就走引擎默认，用户全 100%/不静音）
@@ -2300,6 +2827,9 @@ async function bootstrap() {
         post('/api/mixer', m);
       }
     }
+    // 首次使用不预写任何状态：引擎默认值即设计默认（mutes 全关、
+    // model_send=[true,false]——模型听 USER 轨、三卡 M 全灭），状态帧回显后
+    // paintMixer 自动对齐 UI
   } catch (e) { /* 存档坏了就走默认 */ }
 
   // 自动复述开关：记住开着就恢复。模型没就绪也安全——/api/echo/config 只置
@@ -2369,6 +2899,9 @@ async function bootstrap() {
   const savedModel = lsGet(LS.model, '');
   const trackF = (async () => {
     setStep('echo', 'active');
+    // ckpt 下拉先填上（失败不挡加载流程）：await 到扫描完成——/api/models
+    // 要扫 runs/**/*.pt 全目录，是启动期的 IO 大户，别把它拖到 stream 之后
+    await refreshEchoModels().catch(() => {});
     const waitReady = async (path, t0) => {
       while (performance.now() - t0 < 40000) {
         await new Promise(res => setTimeout(res, 400));
@@ -2393,7 +2926,7 @@ async function bootstrap() {
         const cur = (((j0 || {}).state || {}).model) || {};
         if (cur.ckpt !== savedModel) {
           const r = await post('/api/echo/model',
-                               { action: 'load', path: savedModel }, 180000);
+                               { action: 'load', path: savedModel });
           if (r && r.ok && (await waitReady(savedModel, t0))) return;
           // 只有被明确拒绝（文件没了/契约不符）才清偏好；装到一半失败先保留
           if (!(r && r.ok)) localStorage.removeItem(LS.model);
@@ -2401,7 +2934,7 @@ async function bootstrap() {
           return;                               // 已在用：等到就绪即可
         }
       }
-      const r2 = await post('/api/echo/model', { action: 'load', warmup: true }, 180000);
+      const r2 = await post('/api/echo/model', { action: 'load', warmup: true });
       if (!r2 || !r2.ok) throw new Error((r2 && r2.error) || '模型加载请求失败');
       if (await waitReady('', performance.now())) return;
       // 默认模型也没装上（文件被删/契约不符/超时）：不弹窗打断进入——
@@ -2417,7 +2950,7 @@ async function bootstrap() {
 
   // 下拉框里的选择已校验过「插件是否还存在」
   wantVst = $('vstlist').value;
-  wantVst2 = $('vstlist2').value;   // 空串 = 不加载 MODEL 槽
+  wantVst2 = $('vstlist2').value;   // 空串 = 没有可选插件（复述回落 USER 槽）
 
   // 阶段 3：设备已就绪，这时加载音源 / 接入 MIDI 才不会被 open 踢掉
   const trackD = (async () => {
@@ -2487,17 +3020,19 @@ async function bootstrap() {
 // 有失败步骤时由用户拍板：「仍要进入」（界面照常连流）或「重试」（整条流程重跑）
 async function enterApp() {
   $('load-actions').classList.remove('show');
-  appEntered = true;
-  connectSSE();
   if (!ticking) { ticking = true; requestAnimationFrame(tick); }   // 只跑一个 rAF 循环
   // 确认进入才开音频流（加载阶段只 open 不 start）：
-  // 钢琴页只发声，不采集输入（capture=false 只创建输出缓冲）
+  // 钢琴页只发声，不采集输入（capture=false 只创建输出缓冲）。
+  // start 排在 connectSSE 之前：loading 期把 open/VST/MIDI/模型/start 全干完，
+  // 流已经稳定出帧了才连 SSE——连上即收到 60Hz 电平帧，消掉"先连流再等
+  // start、首屏只能吃 0.5s ping"的空窗（此前启动初期的帧距抖动就在这段）
   if (engineState !== 'running') {
-    const s = await post('/api/start', { capture: false }, 45000);
+    const s = await post('/api/start', { capture: false });
     if (!s.ok) cardErr('driver', '启动失败: ' + s.error);
     else engineState = s.state || 'running';   // 响应里带 state；完整刷新由紧随的 SSE 状态帧完成
   }
-  holdUntilConnected();   // 连上实时流之前继续盖着遮罩（第一帧到了才露出界面）
+  holdUntilConnected();   // 必须先置位再连流：首帧一到就撤遮罩（晚了首帧会白来）
+  connectSSE();           // 首帧 → step-stream 打勾；失败/超时 → warn + 断线遮罩接管
   updateCards();          // 卡片状态灯反映当前实际状态，不自动补救
 }
 
@@ -2511,6 +3046,7 @@ async function reconnect() {
   netDown = false;      // 允许重新判定
   srvSid = '';          // 新会话，重新认
   lastFrameAt = 0;
+  netBusyUntil = 0;     // 上一轮的引擎忙窗不作数
   // MIDI 判定标志复位：否则 applySnapshot 在重试的 stage1~3 之间拿到
   // 「服务端暂无 MIDI」的快照时（接入标记还是上一轮的）会把 midilist
   // 归位成空值，trackE 就误报「未检测到 MIDI 输入设备」——
@@ -2522,7 +3058,7 @@ async function reconnect() {
   streamStarted = false;
   latest = null;        // 旧电平帧：tick 在新帧到来前别拿旧值画条
   lastState = null;     // 旧快照：别再喂给看门狗/updateCards
-  outHold = [0, 0]; outVel = [0, 0];   // 峰值标记归零，别冻结在断线前的位置
+  vHold.fill(0); vVel.fill(0);   // 峰值标记归零，别冻结在断线前的位置
   // MIDI 时间线归零：新会话从零开始（引擎侧的按键日志仍在，重连后会再取到近况）
   rollRects.length = 0;
   rollPhrase.length = 0;
@@ -2613,7 +3149,8 @@ function echoLogErr(where, msg) {
   echoErrLogged = msg;
   console.warn('[echo] ' + where + ': ' + msg);
 }
-// 卡片只管模型生命周期（未加载/加载中/就绪/出错），点击=加载/卸载。
+// 卡片只管模型生命周期（未加载/加载中/就绪/出错）；模型选择走 #echomodel 下拉
+// （选择即加载），点卡片空白处（data-act="echo"）仍打开完整列表弹窗。
 // 自动复述的开关与结果/错误显示在工具栏（#echo-auto / #echo-status），
 // 与停手判定、复述一次这些触发侧的控件放在一起——两类状态不再混在一张卡上。
 let echoState = null;        // 最近一帧 echo 状态（卡片点击时判断加载/卸载）
@@ -2622,29 +3159,24 @@ function paintModelCard(st) {
   echoState = st;
   const svc = st.service || {};
   const m = st.model || {};
+  const sel = $('echomodel');
+  const syncSel = ck => {         // 外部加载（默认模型/热替换/弹窗切换）后回填下拉
+    if (ck && sel.querySelector(`option[value="${CSS.escape(ck)}"]`)) sel.value = ck;
+  };
   if (svc.starting) {
     refreshCard('echo', 'busy', '模型加载中…');
-    $('i-echo').style.display = '';
-    $('i-echo').textContent = '加载中…';
-    $('i-echo-sub').textContent = m.ckpt || '';
+    $('i-echo-sub').textContent = '加载中…' + (m.ckpt ? ' · ' + mvShort(m.ckpt) : '');
     return;
   }
   if (!st.service_ok) {
-    refreshCard('echo', 'err', svc.error || '模型未加载，点击卡片加载');
-    $('i-echo').style.display = '';
-    $('i-echo').textContent = svc.error ? '模型出错' : '未加载';
-    $('i-echo-sub').textContent = svc.error ? '看服务端控制台' : '点击加载';
+    refreshCard('echo', 'err', svc.error || '模型未加载，下拉选择或点击加载');
+    $('i-echo-sub').textContent = svc.error ? '看服务端控制台' : '未加载';
     echoLogErr('模型服务', svc.error || '模型未加载');
     return;
   }
-  refreshCard('echo', 'ok', '模型已就绪 · 点击切换模型');
-  // 与其他 card 一致：第一行 = 名称（就绪状态交给绿点），第二行 = 参数。
-  // 名称只取路径末两段（mvShort），全路径放 title。
-  const ck = m.ckpt || '';
-  const top = $('i-echo');
-  top.style.display = '';
-  top.textContent = mvShort(ck) || '已加载';
-  top.title = ck;
+  refreshCard('echo', 'ok', '模型已就绪 · 下拉切换模型');
+  syncSel(m.ckpt || '');
+  updateEchoDDText();   // 外部加载（默认模型/热替换/弹窗切换）后显示区跟着回填
   const w = m.watch || {};
   if (w.error) echoLogErr('热替换模型', w.error);
   // ctx = 输入帧 / 输出帧：ckpt args.window 就是模型能吃的最大帧数，模型
@@ -2694,7 +3226,10 @@ function paintAutoCtl(st, errText) {
     const rid = st.last.request_id;
     if (rid) echoAppliedId = rid;
     echoHadResult = true;
-    status.textContent = '已复述 · ' + echoGapText(g);
+    // spendMs = 这一批的总耗时（取音+推理+调度，total_ms；roundtrip_ms 同值）
+    const spend = st.last.total_ms != null ? st.last.total_ms : st.last.roundtrip_ms;
+    status.textContent = 'Infer: ' + echoGapText(g) +
+      (spend != null ? ' · spend ' + echoNum(spend, 0) + 'ms' : '');
   } else if (!echoHadResult) {
     status.textContent = on ? '等你弹…' : '';
   }
@@ -2717,6 +3252,30 @@ async function echoSet(on) {
   paintEchoCard(j && j.state);
   rollPrediction(j && j.state);   // 万一这一帧带着没见过的预测批（幂等去重）
   return j;
+}
+
+// 前端驱动复述：监听窗冻结（停手判定成立）= 句子边界确定。此刻提交
+// /api/echo/trigger 并带上窗口参数——服务端按 [now-win_ms, now] 取音，
+// 模型只听「这句话 + 停手判定的安静尾」，而不是整条 3s 滚动窗。这样：
+//   * 输出 t_sec 就是句子内坐标，回弹立即开始（不再按整窗深度延迟）；
+//   * INPUT/OUTPUT 两块在卷帘上自然对齐。
+// rid 前端生成（newRid，与服务端 p+8hex 同口径）：句归档 rollSavePhrase
+// 与复述批同 id 配对。end_ms=0 = 窗口右缘就是现在（冻结帧的 now）。
+// 服务端 auto 判定保留作兜底（页面隐藏/后台 rAF 暂停时整窗续拍）；正常
+// 情况下前端 rAF(~16ms) 比服务端 0.2s 巡检先到，busy + _echoed_to 游标
+// 保证同句不会两拍。
+function echoFire(now) {
+  if (!echoOn || netDown) return;
+  const L = rollListen;
+  const win_ms = Math.max(500, Math.round(now - L.t0));
+  post('/api/echo/trigger', { request_id: newRid(), win_ms, end_ms: 0 })
+    .then(r => {
+      if (r && !r.ok && r.error && !r.starting && !r.busy) {
+        // 取音/推理被拒（音频不足、静音、未就绪）：就地提示，不打断弹奏
+        $('echo-status').textContent = '跳过: ' + r.error;
+      }
+    })
+    .catch(() => {});              // 断线自有遮罩兜底，这里不重复报
 }
 
 $('echo-sec').onchange = () => {
@@ -2743,6 +3302,29 @@ function mvTime(t) {
   const p = n => String(n).padStart(2, '0');
   return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
          p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+// 训练耗时（ckpt 契约里嵌着：contract.lineage 各训练段 started/ended）。
+// 取各段时长之和（scratch/resume/warm 分段累加，不含段间空闲）——比
+// 首末差更接近真实算力占用（分段跑训练是常态，见 AGENTS §3.0 --resume）。
+// 悬停给出逐段明细。旧 ckpt 无契约/无 lineage 显示 '-'。
+function mvDur(m) {
+  const lin = m.contract && m.contract.lineage;
+  if (!Array.isArray(lin) || !lin.length) return { txt: '-', tip: '' };
+  let ms = 0;
+  const seg = [];
+  for (const f of lin) {
+    const a = Date.parse(f.started_at || ''), b = Date.parse(f.ended_at || '');
+    if (isNaN(a) || isNaN(b) || b <= a) continue;
+    ms += b - a;
+    seg.push((f.kind || '?') + ' ' + Math.round((b - a) / 60000) + 'm');
+  }
+  if (!ms) return { txt: '-', tip: '' };
+  const h = Math.floor(ms / 3600000), mn = Math.round((ms % 3600000) / 60000);
+  return {
+    txt: h ? (h + 'h' + String(mn).padStart(2, '0') + 'm') : (mn + 'm'),
+    tip: '逐段（kind 时长）：\n' + seg.join('\n'),
+  };
 }
 
 // 模型名：路径末两段（runs/bridge/minimal_b2/last.pt → minimal_b2/last.pt）
@@ -2872,6 +3454,7 @@ function mvRender() {
       (cls ? ' class="' + cls + '"' : '') +
       ' title="' + mvEsc(mvParams(m)) + '">' +
       '<td>' + mvTime(m.mtime) + '</td>' +
+      '<td title="' + mvDur(m).tip + '">' + mvDur(m).txt + '</td>' +
       '<td class="mv-path" title="' + m.path + '">' + mvShort(m.path) + '</td>' +
       '<td><span class="' + (usable ? 'mv-ok' : 'mv-no') + '">●</span> ' + m.stage + warn + '</td>' +
       '<td>' + (m.epoch === null || m.epoch === undefined ? '-' : m.epoch) + '</td>' +
@@ -2879,7 +3462,7 @@ function mvRender() {
       '<td>' + p + '</td>' +
       '<td class="mv-metric">' + metric + '</td>' +
       '<td>' + m.size_mb + 'MB</td></tr>';
-  }).join('') || '<tr><td colspan="8" style="color:var(--dim);padding:14px">' +
+  }).join('') || '<tr><td colspan="9" style="color:var(--dim);padding:14px">' +
     (MV.tab === 'ok' ? '没有可用模型——切到「全部」看不可用的原因'
                      : '没有匹配的模型') + '</td></tr>';
   document.querySelectorAll('#models-ov th[data-sort]').forEach(th => {
@@ -2901,16 +3484,165 @@ async function mvLoad(force) {
     MV.cur = (j && j.current) || '';
     $('mv-msg').textContent = (j && j.ok === false)
       ? ('失败: ' + (j.error || '')) : (MV.list.length + ' 个模型');
+    echoModelsRender();
     mvRender();
   } catch (e) {
     $('mv-msg').textContent = '读取失败: ' + e;
   }
 }
 
+// ckpt 卡的「下拉」（#echomodel）：只作当前模型的显示位，不弹原生下拉——
+// 点击直接打开模型选择窗口（排序/过滤/全量参数都在窗口里做）。
+// 选项仍从 /api/models 填充（可用的正常名、契约没过的标注原因），当前模型回填
+function echoModelsRender() {
+  const sel = $('echomodel');
+  if (!sel) return;
+  const want = lsGet(LS.model, '') || MV.cur || '';
+  sel.innerHTML = '';
+  if (!MV.list.length) {
+    const o = document.createElement('option');
+    o.value = ''; o.textContent = '（未找到模型）';
+    sel.appendChild(o);
+    return;
+  }
+  const sorted = MV.list.slice().sort((a, b) => String(a.path).localeCompare(String(b.path)));
+  for (const m of sorted) {
+    const o = document.createElement('option');
+    o.value = m.path;
+    const c = m.compat || {};
+    const usable = (c.ok !== false) && !m.error;
+    o.textContent = usable ? mvShort(m.path)
+      : mvShort(m.path) + '（不可用: ' + (m.error || (c.errors && c.errors[0]) || '未知').slice(0, 40) + '）';
+    if (!usable) o.disabled = true;
+    sel.appendChild(o);
+  }
+  if (want && sel.querySelector(`option[value="${CSS.escape(want)}"]:not([disabled])`)) {
+    sel.value = want;
+  }
+  updateEchoDDText();   // 自绘下拉的显示区跟随选项与当前值
+}
+// 页面加载/断线重连时也填一次（不开弹窗）
+function refreshEchoModels() { return mvLoad(false); }
+
+// ---------------- ckpt 卡自绘下拉：[当前模型 | ▼] ----------------
+// 显示层与交互全自绘；#echomodel（display:none）仍是状态源——选项由
+// echoModelsRender 维护、当前值由 paintModelCard.syncSel 回填，这里只读它。
+// 点左边（显示区）= 打开模型选择窗口；点右边箭头 = 弹出真下拉直接切换。
+function updateEchoDDText() {
+  const sel = $('echomodel');
+  const opt = sel.selectedOptions[0];
+  const el = $('echo-dd-item');
+  el.textContent = opt ? opt.textContent : '（未找到模型）';
+  el.style.color = (opt && opt.disabled) ? 'var(--err)' : '';
+  $('echo-dd').title = (opt && sel.value ? sel.value + '\n' : '') +
+    '左：打开模型选择窗口（排序/过滤/全量参数）；右箭头：直接下拉切换';
+}
+function renderEchoDDList() {
+  const sel = $('echomodel');
+  const list = $('echo-dd-list');
+  list.innerHTML = '';
+  for (const o of sel.options) {
+    if (o.disabled) continue;     // 契约没过/加载失败的不进下拉（原因看模型窗口）
+    const d = document.createElement('div');
+    d.className = 'dd-item' + (o.selected && o.value ? ' cur' : '');
+    d.textContent = o.textContent;
+    if (o.value) {
+      d.onclick = () => { echoDDClose(); mvPick(o.value); };
+    }
+    list.appendChild(d);
+  }
+  if (!list.children.length) {
+    const d = document.createElement('div');
+    d.className = 'dd-item dis';
+    d.textContent = '（未找到模型）';
+    list.appendChild(d);
+  }
+}
+function echoDDOpen() {
+  ddCloseOthers('echo-dd');                  // 开这个之前收起别的下拉
+  renderEchoDDList();
+  $('echo-dd').classList.add('open');
+}
+function echoDDClose() { $('echo-dd').classList.remove('open'); }
+$('echo-dd-main').addEventListener('click', e => {
+  if (clickAfterSel(e)) return;   // 拖选收尾：别开模型窗口
+  if ($('echo-dd').classList.contains('open')) echoDDClose();   // 展开中点左边：动作照走，下拉收起
+  mvOpen();
+});
+$('echo-dd-arrow').addEventListener('click', e => {
+  e.stopPropagation();                       // 别冒泡到 document 的"点外关闭"
+  $('echo-dd').classList.contains('open') ? echoDDClose() : echoDDOpen();
+});
+document.addEventListener('click', e => {
+  if (!e.target.closest || !e.target.closest('#echo-dd')) echoDDClose();
+});
+
+// ---------------- 音符配色下拉（MODEL 轨）：图例颜色组选择 ----------------
+// 每组 3 色，主显示区/列表项都带 3 枚小色块；选择即换组——卷帘里模型输出
+// 批次、图例 MODEL OUTPUT、正在回弹的键盘高亮全部同步（见 rollColorGroupSet）。
+// 纯前端偏好（不动服务端任何状态），localStorage 记住选择。
+function rcSwatches(el, rgb) {
+  el.innerHTML = '';
+  for (const c of rgb) {
+    const i = document.createElement('i');
+    i.className = 'rc-sw';
+    i.style.background = 'rgba(' + c + ',.8)';
+    el.appendChild(i);
+  }
+}
+function rcDDPaint() {
+  const g = ROLL_COLOR_GROUPS[rollColorGroup];
+  $('rc-dd-item').textContent = g.name;
+  rcSwatches($('rc-dd-sw'), g.rgb);
+  for (let k = 0; k < 3; k++)
+    $('lg-mc' + k).style.background = 'rgba(' + g.rgb[k] + ',.75)';
+}
+function rcDDRender() {
+  const list = $('rc-dd-list');
+  list.innerHTML = '';
+  ROLL_COLOR_GROUPS.forEach((g, gi) => {
+    const d = document.createElement('div');
+    d.className = 'dd-item rc' + (gi === rollColorGroup ? ' cur' : '');
+    const name = document.createElement('span');
+    name.className = 'rc-name';
+    name.textContent = g.name;
+    const sw = document.createElement('span');
+    sw.className = 'rc-swbox';
+    rcSwatches(sw, g.rgb);
+    d.appendChild(name); d.appendChild(sw);   // 与主显示区同排布：名在左、3 色块靠右
+    d.onclick = () => { rcDDClose(); if (gi !== rollColorGroup) rollColorGroupSet(gi); };
+    list.appendChild(d);
+  });
+}
+function rcDDOpen() { ddCloseOthers('rc-dd'); rcDDRender(); $('rc-dd').classList.add('open'); }
+function rcDDClose() { $('rc-dd').classList.remove('open'); }
+// 左边显示区没有别的动作（不开窗口不进插件）：点它就是开/收下拉
+$('rc-dd-main').addEventListener('click', e => {
+  if (clickAfterSel(e)) return;   // 拖选收尾：别动下拉
+  $('rc-dd').classList.contains('open') ? rcDDClose() : rcDDOpen();
+});
+$('rc-dd-arrow').addEventListener('click', e => {
+  e.stopPropagation();                       // 别冒泡到 document 的"点外关闭"
+  $('rc-dd').classList.contains('open') ? rcDDClose() : rcDDOpen();
+});
+document.addEventListener('click', e => {
+  if (!e.target.closest || !e.target.closest('#rc-dd')) rcDDClose();
+});
+// 启动：恢复上次的组（无记录 = 默认组「霓虹」），图例 3 色块刷成本组色
+rollColorGroupSet(parseInt(lsGet(LS.rcolors, '0'), 10) || 0);
+
+// 旧「#echomodel 点整块开窗口」监听已随自绘下拉退役：select 隐藏后不再
+// 接收事件，左/右分区行为见上面 echo-dd 的接线。
+
 async function mvPick(path) {
   $('mv-msg').textContent = '切换中…';
-  const r = await post('/api/echo/model', { path }, 180000);
-  if (!r || !r.ok) { $('mv-msg').textContent = '失败: ' + ((r && r.error) || ''); return; }
+  setCard('echo', 'busy', '模型切换中');
+  const r = await post('/api/echo/model', { path });
+  if (!r || !r.ok) {
+    cardErr('echo', '切换失败: ' + ((r && r.error) || '未知原因'));
+    $('mv-msg').textContent = '失败: ' + ((r && r.error) || '');
+    return;
+  }
   $('mv-msg').textContent = '加载中…';
   const t0 = Date.now();
   while (Date.now() - t0 < 40000) {
@@ -2927,8 +3659,13 @@ async function mvPick(path) {
       setTimeout(() => $('models-ov').classList.remove('show'), 500);
       return;
     }
-    if (m.error) { $('mv-msg').textContent = '失败: ' + m.error; return; }
+    if (m.error) {
+      cardErr('echo', '切换失败: ' + m.error);
+      $('mv-msg').textContent = '失败: ' + m.error;
+      return;
+    }
   }
+  cardErr('echo', '切换超时（模型可能还在加载）');
   $('mv-msg').textContent = '超时（模型可能还在加载）';
 }
 
@@ -2966,7 +3703,12 @@ $('models-ov').addEventListener('click', (e) => {
   if (e.target.id === 'models-ov') $('models-ov').classList.remove('show');
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') $('models-ov').classList.remove('show');
+  if (e.key === 'Escape') {
+    $('models-ov').classList.remove('show');
+    for (const id of ['echo-dd', 'vst-dd', 'vst2-dd', 'midi-dd', 'midi2-dd', 'dev-dd']) {
+      $(id).classList.remove('open');
+    }
+  }
 });
 $('echo-stop').onclick = async () => {
   try { await post('/api/echo/panic', {}); $('echo-status').textContent = '已停止发声'; }
@@ -2977,11 +3719,9 @@ $('echo-stop').onclick = async () => {
 $('echo-auto').onclick = () => echoSet(!echoOn);
 
 // ---------------- 混音台 ----------------
-// 状态在服务端引擎里（SSE 每帧回显），前端只是控制面：拖 fader/点静音/换取音
+// 状态在服务端引擎里（SSE 每帧回显），前端只是控制面：拖 fader/换监听去向
 // 口径都 POST /api/mixer，改完由状态帧把真实值刷回来。
 // 回显时不动正被拖着的控件（activeElement 判断），否则会跟手指打架。
-// 本地权威副本：点击时读它发请求，不等服务端状态帧回来（旧值回帧竞态）
-const mixUI = { duck: false };
 function paintMixer(m) {
   const put = (input, label, val) => {
     if (document.activeElement !== input) input.value = Math.round(val * 100);
@@ -2990,24 +3730,36 @@ function paintMixer(m) {
   if (!Array.isArray(m.gains) || m.gains.length < 2) return;
   put($('mix-u'), $('mix-u-v'), m.gains[0]);
   put($('mix-m'), $('mix-m-v'), m.gains[1]);
+  // MASTER 全局推子：服务端 mixer.master（缺字段=旧 server，回显 100 让它弹回，
+  // 明示"这条推子还没接到服务端"——不假装已生效）
+  put($('mix-master'), $('mix-master-v'), m.master ?? 1);
   const mu = Array.isArray(m.mutes) && m.mutes[0];
   const mm = Array.isArray(m.mutes) && m.mutes[1];
-  $('mix-u-m').classList.toggle('on', !!mu);
-  $('mix-m-m').classList.toggle('on', !!mm);
-  $('mix-u-m').textContent = mu ? '哑' : '静';
-  $('mix-m-m').textContent = mm ? '哑' : '静';
-  if (m.echo_src && document.activeElement !== $('mix-src')) {
-    $('mix-src').value = m.echo_src;
-  }
-  const duck = !!m.echo_duck;
-  mixUI.duck = duck;          // 本地权威副本：按钮点击读它，不等状态帧回来
-  $('mix-duck').classList.toggle('on', duck);
-  $('mix-duck').textContent = duck ? '闪开' : '闪';
-  // 服务端权威状态 -> 本地存档（值变化才写，别每帧都写 localStorage）
+  // Mute 与 Send 是两套独立开关，各刷各的：
+  //   M = 标准静音（mutes / master_mute），只管监听哑掉，send 照常；
+  //   send（model_send）= 该轨喂不喂模型输入，与是否静音无关。
+  const setMuteBtn = (id, on) => { $(id).classList.toggle('on', !!on); };
+  setMuteBtn('mute-u', mu);
+  setMuteBtn('mute-m', mm);
+  setMuteBtn('mute-master', !!m.master_mute);
+  const setSendSel = (id, on) => {
+    const el = $(id);
+    if (el && document.activeElement !== el) el.value = on ? 'model' : 'master';
+  };
+  if (Array.isArray(m.model_send)) {
+    setSendSel('send-u', m.model_send[0]);
+    setSendSel('send-m', m.model_send[1]);
+  }   // 旧 server 没有该字段：保持下拉 HTML 默认（USER=model，MODEL=master）
+  // 服务端权威状态 -> 本地存档（值变化才写，别每帧都写 localStorage）。
+  // echo_src/echo_duck 一并存档：REC 卡的 UI 已撤，恢复存档时把取音路由
+  // 原样发回服务端（路由本身仍在服务端生效，只是不再有界面开关）
   try {
     const snap = JSON.stringify({ gains: [m.gains[0], m.gains[1]],
                                   mutes: [!!mu, !!mm], echo_src: m.echo_src,
-                                  echo_duck: duck });
+                                  echo_duck: !!m.echo_duck, master: m.master ?? 1,
+                                  master_mute: !!m.master_mute,
+                                  model_send: [$('send-u').value === 'model',
+                                               $('send-m').value === 'model'] });
     if (snap !== lsGet(LS.mixer, '')) localStorage.setItem(LS.mixer, snap);
   } catch (e) { /* ignore */ }
 }
@@ -3029,13 +3781,52 @@ function mixerFader(slot) {
 }
 mixerFader(0);
 mixerFader(1);
-$('mix-u-m').onclick = () =>
-  sendMixer({ mutes: [!$('mix-u-m').classList.contains('on'), $('mix-m-m').classList.contains('on')] });
-$('mix-m-m').onclick = () =>
-  sendMixer({ mutes: [$('mix-u-m').classList.contains('on'), !$('mix-m-m').classList.contains('on')] });
-$('mix-src').onchange = () => sendMixer({ echo_src: $('mix-src').value });
-// 闪避：开 = 模型播放期间压制取音总线（取音=mix/model 时防自激）；默认放开
-$('mix-duck').onclick = () => sendMixer({ echo_duck: !mixUI.duck });
+// MASTER 全局推子：母线总增益（推子后相加、写驱动前），只管监听不影响 REC
+let mixSendingM = null;
+function mixerFaderMaster() {
+  const input = $('mix-master'), label = $('mix-master-v');
+  input.addEventListener('input', () => {
+    label.textContent = input.value;
+    clearTimeout(mixSendingM);
+    mixSendingM = setTimeout(() => sendMixer({ master: +input.value / 100 }), 80);
+  });
+  input.addEventListener('change', () =>
+    sendMixer({ master: +input.value / 100 }));
+}
+mixerFaderMaster();
+// 混音区顶部标准静音（M）：三卡各一枚，DAW 通道条惯例。USER/MODEL 静该槽
+// 监听（mutes，REC 母线照常出信号）；MASTER 静母线（master_mute，推子值
+// 不动、解除即恢复）。每个控件**只写自己那一位**（mutes 数组另一位发 null =
+// 引擎不动该槽），绝不重发兄弟槽位的状态——否则本地状态与服务端真值有
+// 偏差时（另一页签改过/存档恢复/帧时序），点击就会把兄弟槽位改掉
+function wireMuteBtn(id, slot) {
+  $(id).addEventListener('click', () => {
+    const el = $(id);
+    const on = !el.classList.contains('on');
+    el.classList.toggle('on', on);
+    if (slot === 'master') {
+      sendMixer({ master_mute: on });
+      return;
+    }
+    const patch = [null, null];
+    patch[slot] = on;
+    sendMixer({ mutes: patch });
+  });
+}
+wireMuteBtn('mute-u', 0);
+wireMuteBtn('mute-m', 1);
+wireMuteBtn('mute-master', 'master');
+// 底部去向下拉（send）：该轨喂不喂模型输入（model_send，per-slot），与
+// 静音互相独立。同样只写自己那一位（另一位发 null）
+function wireSendSel(id, slot) {
+  $(id).addEventListener('change', () => {
+    const patch = [null, null];
+    patch[slot] = $(id).value === 'model';
+    sendMixer({ model_send: patch });
+  });
+}
+wireSendSel('send-u', 0);
+wireSendSel('send-m', 1);
 
 bootstrap();
 </script>
