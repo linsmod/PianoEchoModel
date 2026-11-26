@@ -3,9 +3,8 @@
 一句话：把"听到的钢琴声"复述成 MIDI 事件——声学模型固化 VST 钢琴的声学
 特性，ECHO 模型在此基础上从音频实时输出音符事件；页面 App 提供采集、
 渲染、复述的全流程操作。
-
+![alt text](image.png)
 ## App（应用侧）
-
 - **`server.py` + `static/piano.html`**：单页应用，模型应用的唯一进程入口。
   - ASIO 音频引擎（`asio_engine.py`）+ VST3 宿主（`vst_host.py`，默认
     Pianoteq 6）+ MIDI 键盘输入（`midi_input.py`）；
